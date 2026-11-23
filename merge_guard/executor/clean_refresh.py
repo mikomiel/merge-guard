@@ -1,4 +1,13 @@
-_CLEAN_REFRESH_MAX_MERGES = 8
+from __future__ import annotations
+
+import hashlib
+
+from .contracts import GIT_PATH, SHA_RE, WorktreeContext, refusal_code
+
+# The most merge commits that a refresh may add to a reviewed head and still count
+# as clean. Each added commit costs two more git calls, so this bounds cost, not
+# policy: a head that was refreshed more often goes back to review.
+CLEAN_REFRESH_MAX_MERGES = 8
 
 
 class CleanRefreshMixin:
@@ -48,12 +57,15 @@ class CleanRefreshMixin:
         refused too: the file is different even when the lane's content is not.
 
         Fail-closed in every failure mode: a non-zero return, malformed
-        output, or any ``GateError``/``OSError``/``ValueError`` raised by
+        output, or any refusal, ``OSError`` or ``ValueError`` raised by
         the runner (``run_command`` turns a timeout into ``COMMAND_TIMEOUT``
         and a missing binary into ``COMMAND_UNAVAILABLE``) answers ``False``
-        rather than propagating. A probe that could not run must degrade to
-        "no reuse", not to a hard refusal of a PR that would otherwise fail
-        cleanly with ``PR_REVIEW_NOT_APPROVED``.
+        rather than propagating. A refusal is any exception that carries a
+        string ``code`` (``refusal_code``), whether or not the host's class
+        derives from ``GateError``. Any other exception propagates: it is a
+        defect, not a probe that could not run. A probe that could not run
+        must degrade to "no reuse", not to a hard refusal of a PR that would
+        otherwise fail cleanly with ``PR_REVIEW_NOT_APPROVED``.
         """
         try:
             return self._clean_refresh_probe(
@@ -63,7 +75,13 @@ class CleanRefreshMixin:
                 head_sha=head_sha,
                 base_sha=base_sha,
             )
-        except (GateError, OSError, ValueError):
+        except (OSError, ValueError):
+            return False
+        except Exception as exc:
+            # A host may raise its own refusal class, so read the code rather
+            # than test for GateError. An exception with no code is a defect.
+            if refusal_code(exc) is None:
+                raise
             return False
 
     def _clean_refresh_probe(
@@ -105,7 +123,7 @@ class CleanRefreshMixin:
         if listed.returncode != 0 or not isinstance(listed.stdout, str):
             return False
         added = [line.strip().lower() for line in listed.stdout.splitlines() if line.strip()]
-        if not added or len(added) > _CLEAN_REFRESH_MAX_MERGES:
+        if not added or len(added) > CLEAN_REFRESH_MAX_MERGES:
             return False
         if any(not SHA_RE.fullmatch(sha) for sha in added):
             return False

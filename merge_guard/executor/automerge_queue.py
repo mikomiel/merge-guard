@@ -18,8 +18,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Generator, Iterable
 
-from .repository import _validate_lock_fd
-
 STATE_PATH = Path("/var/lib/merge-guard/automerge.json")
 EXECUTOR_LOCK_PATH = STATE_PATH.with_name("automerge.lock")
 LOCK_POLL_SECONDS = 1.0
@@ -203,6 +201,23 @@ def _regular_private(path: Path) -> None:
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
             or info.st_uid != os.geteuid() or info.st_mode & 0o077):
         raise QueueStateError("AUTOMERGE_STATE_FILE_UNSAFE")
+
+
+def _validate_lock_fd(fd: int, euid: int) -> bool:
+    """True when an open lock file is a regular file that only its owner can use.
+
+    The owner is root or the effective user, never a third account, and the
+    mode is exactly 0600. A descriptor that cannot be read is not sound.
+    """
+    try:
+        info = os.fstat(fd)
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode):
+        return False
+    if info.st_uid not in (0, euid):
+        return False
+    return (info.st_mode & 0o777) == 0o600
 
 
 def _validate(state: Any, repositories: frozenset[str]) -> dict[str, Any]:
