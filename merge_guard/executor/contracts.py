@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import NoReturn, Protocol, runtime_checkable
 
 # -- git and commit ids ---------------------------------------------------------
 
@@ -129,6 +129,42 @@ def refusal_code(exc: BaseException) -> str | None:
     """
     code = getattr(exc, "code", None)
     return code if isinstance(code, str) else None
+
+
+def refusal_context(exc: BaseException) -> dict[str, object]:
+    """The diagnostic context of a refusal, as a new dict.
+
+    Duck-typed like `refusal_code`. An exception that is no refusal, or a
+    refusal whose ``context`` is not a dict, gives an empty dict.
+    """
+    context = getattr(exc, "context", None)
+    if refusal_code(exc) is None or not isinstance(context, dict):
+        return {}
+    return dict(context)
+
+
+def fail(code: str) -> NoReturn:
+    """Raise the refusal *code*, with no context."""
+    raise GateError(code)
+
+
+def fail_with(code: str, **context: object) -> NoReturn:
+    """Raise the refusal *code* with additive diagnostic context.
+
+    A separate name from `fail` on purpose: most refusals carry no context, and
+    the split keeps that the default.
+    """
+    raise GateError(code, context)
+
+
+# A host behaviour that the executor needs and that no host has set. The
+# refusal's context names the seam in ``seam``.
+EXECUTOR_PORT_UNCONFIGURED = "EXECUTOR_PORT_UNCONFIGURED"
+
+
+def port_unconfigured(seam: str) -> NoReturn:
+    """Refuse because the host has not set the seam *seam*."""
+    fail_with(EXECUTOR_PORT_UNCONFIGURED, seam=seam)
 
 
 # -- structural types -----------------------------------------------------------

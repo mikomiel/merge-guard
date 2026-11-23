@@ -7,6 +7,11 @@ package does not hold. The names that the modules share live in
 
 A module under test loads inside its test, so a module that does not load fails
 its own test and does not stop the collection of this file.
+
+Where a module uses a behaviour that its host supplies, it holds a seam: a
+module-level name that the host sets. An unset seam refuses with one code and
+names itself, except the deploy reads and the private review, whose unset
+answer is that no deploy is in flight and that there is no private review.
 """
 
 from __future__ import annotations
@@ -14,10 +19,13 @@ from __future__ import annotations
 import ast
 import importlib
 import importlib.util
+import json
 import os
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,7 +34,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "merge_guard.executor"
 # The modules that load without a host. A module joins this tuple when it does.
-BOUNDARY_MODULES = ("contracts", "ci", "automerge_queue", "review_followups", "clean_refresh")
+BOUNDARY_MODULES = ("contracts", "ci", "automerge_queue", "review_followups", "clean_refresh",
+                    "merge_open_prs", "train")
 
 GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
@@ -381,3 +390,283 @@ def test_a_lock_descriptor_is_sound_only_for_a_private_regular_file(tmp_path):
     finally:
         os.close(directory)
     assert validate(-1, euid) is False
+
+
+def test_fail_raises_a_bare_refusal_and_fail_with_one_with_context():
+    contracts = _load("contracts")
+    with pytest.raises(contracts.GateError) as bare:
+        contracts.fail("SOME_CODE")
+    assert (bare.value.code, bare.value.context) == ("SOME_CODE", {})
+    with pytest.raises(contracts.GateError) as detailed:
+        contracts.fail_with("SOME_CODE", step="probe", park=True)
+    assert (detailed.value.code, detailed.value.context) == ("SOME_CODE", {"step": "probe", "park": True})
+
+
+class HostRefusalWithContext(HostRefusal):
+    """A host refusal that also carries a context."""
+
+    def __init__(self, code, context):
+        super().__init__(code)
+        self.context = context
+
+
+class NoRefusalWithContext(Exception):
+    """An exception with a context attribute but no code: no refusal."""
+
+    def __init__(self):
+        super().__init__("no refusal")
+        self.context = {"step": "probe"}
+
+
+@pytest.mark.parametrize(("make", "expected"), [
+    (lambda contracts: contracts.GateError("PRODUCT_CODE", {"step": "probe"}), {"step": "probe"}),
+    (lambda contracts: contracts.GateError("PRODUCT_CODE"), {}),
+    (lambda contracts: HostRefusalWithContext("HOST_CODE", {"park": True}), {"park": True}),
+    (lambda contracts: HostRefusalWithContext("HOST_CODE", ["not", "a", "dict"]), {}),
+    (lambda contracts: HostRefusal("HOST_CODE"), {}),
+    (lambda contracts: NoRefusalWithContext(), {}),
+    (lambda contracts: ValueError("no code"), {}),
+])
+def test_the_context_of_any_refusal_is_read_by_duck_typing(make, expected):
+    contracts = _load("contracts")
+    error = make(contracts)
+    context = contracts.refusal_context(error)
+    assert context == expected
+    context["added"] = True
+    assert "added" not in (getattr(error, "context", None) or {}), "the reader returned the original"
+
+
+# -- host seams -------------------------------------------------------------------
+# A host configures a seam by setting a name on the module, so a process that has
+# loaded a host, or a test harness, holds configured modules. The unset answers
+# are therefore read in a fresh isolated interpreter, where nothing has set them.
+
+SHA_A, SHA_B = "a" * 40, "b" * 40
+
+# Runs in an isolated interpreter. It evaluates each expression and prints its
+# value, or the code and context of the refusal that it raised, as JSON.
+UNSET = """
+import json
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, sys.argv[1])
+from merge_guard.executor import contracts, merge_open_prs as mop, train
+
+tmp = Path("unused-checkout")
+repository = mop.Repository("core-repo", tmp, "forgejo", "acme/core-repo")
+pull = mop.Pull(number=7, title="change", head_ref="task/change", head_sha="a" * 40,
+                base_ref="main", labels=(), is_draft=False)
+completed = subprocess.CompletedProcess(["forge"], 0, stdout="", stderr="HTTP/1.1 200 OK")
+answers = {}
+for key, source in json.loads(sys.argv[2]).items():
+    try:
+        answers[key] = {"value": eval(source)}
+    except contracts.GateError as exc:
+        answers[key] = {"code": exc.code, "context": exc.context}
+print(json.dumps(answers))
+"""
+
+# (id, module, seam, an expression that reaches the seam). An expression through
+# a caller shows that the caller looks the seam up when it runs.
+REFUSING_SEAMS = [
+    ("load_catalog_document", "merge_open_prs", "load_catalog_document",
+     'mop.load_catalog_document(tmp / "catalog")'),
+    ("load_repositories", "merge_open_prs", "load_catalog_document",
+     'mop.load_repositories(tmp / "catalog")'),
+    ("main", "merge_open_prs", "load_catalog_document", 'mop.main(["--dry-run"])'),
+    ("_diff_paths", "merge_open_prs", "_diff_paths",
+     'mop._diff_paths(str(tmp), "b" * 40, "a" * 40, merge_base=True)'),
+    ("changed_paths", "merge_open_prs", "_diff_paths", "mop.changed_paths(pull, str(tmp))"),
+    ("_head_adds_nothing", "merge_open_prs", "_diff_paths",
+     'mop._head_adds_nothing(repository, {"head_sha": "a" * 40, "base_sha": "b" * 40})'),
+    ("merge_pr", "merge_open_prs", "merge_pr",
+     ('mop.merge_pr(lambda argv, cwd: completed, tmp, "acme/core-repo", 7, "a" * 40, '
+      'login="executor")')),
+    ("merge_open_prs._http_status", "merge_open_prs", "_http_status", "mop._http_status(completed)"),
+    ("forge_for", "merge_open_prs", "forge_for", "mop.forge_for(repository)"),
+    ("_gate_application", "merge_open_prs", "_gate_application", "mop._gate_application()"),
+    ("ForgejoForge", "merge_open_prs", "FORGEJO_LOGIN", "mop.ForgejoForge(repository)"),
+    ("merge_train_mode", "train", "merge_train_mode",
+     'train.merge_train_mode(SimpleNamespace(merge_batch_policy="train-v1"))'),
+    ("_train_mode_of", "train", "merge_train_mode",
+     'train._train_mode_of(SimpleNamespace(merge_batch_policy="train-v1"))'),
+    ("review_reuse_enabled", "train", "review_reuse_enabled",
+     "train.review_reuse_enabled(SimpleNamespace())"),
+    ("train._http_status", "train", "_http_status", "train._http_status(completed)"),
+    ("train._response_is_2xx", "train", "_response_is_2xx", "train._response_is_2xx(completed)"),
+]
+
+# (id, expression, its unset value). No deploy is in flight, there is no private
+# review, nobody is trusted, and the trace does nothing.
+UNSET_ANSWERS = [
+    ("probe_deploy_lock", "mop.probe_deploy_lock()", ["absent", ""]),
+    ("DEPLOY_MARKER_PATH", "mop.DEPLOY_MARKER_PATH", None),
+    ("_deploy_in_progress", "mop._deploy_in_progress()", None),
+    ("_deploy_source_applied", "mop._deploy_source_applied()", False),
+    ("private_reopen_review",
+     ('{key: value for key, value in mop.private_reopen_review(["core-repo", "7", "a" * 40, '
+      '"b" * 40]).items() if key != "detail"}'),
+     {"ok": False, "code": "REVIEW_REOPEN_UNAVAILABLE"}),
+    ("logins", "[mop.FORGEJO_LOGIN, mop.FORGEJO_OPERATOR_LOGIN]", [None, None]),
+    ("CATALOG_ERRORS", "[error.__name__ for error in mop.CATALOG_ERRORS]",
+     ["RuntimeError", "OSError"]),
+    ("_lock_phase", 'train._lock_phase("train-base")', None),
+]
+
+
+@pytest.fixture(scope="module")
+def unset():
+    """What each expression answers in an interpreter where no host set a seam."""
+    sources = {key: source for key, _module, _seam, source in REFUSING_SEAMS}
+    sources.update({key: source for key, source, _value in UNSET_ANSWERS})
+    done = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", UNSET, str(ROOT), json.dumps(sources)],
+        capture_output=True, text=True, check=False, timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+@pytest.mark.parametrize(("key", "seam"),
+                         [(key, seam) for key, _module, seam, _source in REFUSING_SEAMS],
+                         ids=[key for key, _module, _seam, _source in REFUSING_SEAMS])
+def test_an_unset_seam_refuses_with_one_code_and_names_itself(unset, key, seam):
+    assert unset[key] == {"code": "EXECUTOR_PORT_UNCONFIGURED", "context": {"seam": seam}}
+
+
+@pytest.mark.parametrize(("key", "value"),
+                         [(key, value) for key, _source, value in UNSET_ANSWERS],
+                         ids=[key for key, _source, _value in UNSET_ANSWERS])
+def test_an_unset_read_gives_its_absent_answer(unset, key, value):
+    assert unset[key] == {"value": value}
+
+
+def _refusing_seams_in_source(module: str) -> set[str]:
+    path = ROOT / "merge_guard" / "executor" / f"{module}.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    return {node.args[0].value for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "port_unconfigured"
+            and node.args and isinstance(node.args[0], ast.Constant)}
+
+
+@pytest.mark.parametrize("module", ["merge_open_prs", "train"])
+def test_every_refusing_seam_in_a_module_has_a_refusal_test(module):
+    tested = {seam for _key, owner, seam, _source in REFUSING_SEAMS if owner == module}
+    assert _refusing_seams_in_source(module) == tested
+
+
+def _repository(mop, tmp_path):
+    return mop.Repository("core-repo", tmp_path, "forgejo", "acme/core-repo")
+
+
+def _pull(mop):
+    return mop.Pull(number=7, title="change", head_ref="task/change", head_sha=SHA_A,
+                    base_ref="main", labels=(), is_draft=False)
+
+
+def test_a_set_diff_seam_is_looked_up_when_it_runs(monkeypatch, tmp_path):
+    mop = _load("merge_open_prs")
+    seen = []
+
+    def diff(checkout, before, after, *, merge_base=False):
+        seen.append((checkout, before, after, merge_base))
+        return set()
+
+    monkeypatch.setattr(mop, "_diff_paths", diff)
+    assert mop._head_adds_nothing(_repository(mop, tmp_path),
+                                  {"head_sha": SHA_A, "base_sha": SHA_B}) is True
+    assert seen == [(str(tmp_path), SHA_B, SHA_A, True)]
+
+    def broken(checkout, before, after, *, merge_base=False):
+        raise mop.DiffError("git diff failed")
+
+    monkeypatch.setattr(mop, "_diff_paths", broken)
+    assert mop._head_adds_nothing(_repository(mop, tmp_path),
+                                  {"head_sha": SHA_A, "base_sha": SHA_B}) is False
+    with pytest.raises(RuntimeError, match="cannot diff against its base"):
+        mop.changed_paths(_pull(mop), str(tmp_path))
+
+
+def test_only_a_catalog_error_is_reported(monkeypatch, capsys):
+    mop = _load("merge_open_prs")
+
+    class CatalogSyntaxError(Exception):
+        """The error type of a host's catalog loader."""
+
+    def load(path):
+        raise CatalogSyntaxError("the catalog is not valid")
+
+    monkeypatch.setattr(mop, "load_catalog_document", load)
+    monkeypatch.setattr(mop, "CATALOG_ERRORS", (RuntimeError, OSError))
+    with pytest.raises(CatalogSyntaxError):
+        mop.main(["--dry-run"])
+    monkeypatch.setattr(mop, "CATALOG_ERRORS", (RuntimeError, OSError, CatalogSyntaxError))
+    assert mop.main(["--dry-run"]) == 2
+    assert "FATAL: the catalog is not valid" in capsys.readouterr().err
+
+
+def test_a_set_deploy_marker_path_is_read_when_the_pass_asks(monkeypatch, tmp_path):
+    mop = _load("merge_open_prs")
+    marker = tmp_path / "marker.json"
+    claimed = datetime.fromtimestamp(time.time() - 60, tz=UTC).isoformat()
+    marker.write_text(json.dumps({"schema": "deploy-marker.v1", "state": "running",
+                                  "claimed_at": claimed}), encoding="utf-8")
+    monkeypatch.setattr(mop, "DEPLOY_MARKER_PATH", marker)
+    assert mop._deploy_in_progress() == {
+        "reason": "DEPLOY_IN_PROGRESS", "deploy": {"claimed_at": claimed, "state": "running"}}
+    assert mop._deploy_source_applied() is False
+    marker.write_text(json.dumps({"schema": "deploy-marker.v1", "state": "running",
+                                  "claimed_at": claimed, "applied_at": claimed}),
+                      encoding="utf-8")
+    assert mop._deploy_in_progress() is None
+    assert mop._deploy_source_applied() is True
+
+
+# -- trust ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("actor", "login", "fold_case", "matches"), [
+    ("operator", "operator", False, True),
+    ("Operator", "operator", False, False),
+    ("Operator", "operator", True, True),
+    ("", None, False, False),
+    ("", "", False, False),
+    ("", "", True, False),
+    (None, None, False, False),
+    (None, "operator", False, False),
+    ("operator", None, True, False),
+    ("operator", "", True, False),
+])
+def test_an_unset_login_matches_no_account(actor, login, fold_case, matches):
+    assert _load("merge_open_prs")._is_login(actor, login, fold_case=fold_case) is matches
+
+
+def _high_label_by(actor):
+    return {"labels": {"1": ["queue/high"]},
+            "queue_label_events": {"1": {"queue/high": {"actor": actor, "added": True}}}}
+
+
+@pytest.mark.parametrize("operator", [None, ""])
+@pytest.mark.parametrize("actor", ["", "operator"])
+def test_a_high_label_is_untrusted_while_the_operator_login_is_unset(monkeypatch, operator, actor):
+    mop = _load("merge_open_prs")
+    monkeypatch.setattr(mop, "FORGEJO_OPERATOR_LOGIN", operator)
+    ranks, unverified, untrusted = mop._queue_priorities(_high_label_by(actor), [1])
+    assert (ranks, unverified, untrusted) == ({1: mop.PRIORITY_NORMAL}, [], [1])
+
+
+def test_a_high_label_counts_when_the_set_operator_login_added_it(monkeypatch):
+    mop = _load("merge_open_prs")
+    monkeypatch.setattr(mop, "FORGEJO_OPERATOR_LOGIN", "operator")
+    assert mop._queue_priorities(_high_label_by("Operator"), [1]) == ({1: mop.PRIORITY_HIGH}, [], [])
+    assert mop._queue_priorities(_high_label_by("someone"), [1]) == ({1: mop.PRIORITY_NORMAL}, [], [1])
+
+
+def test_a_forge_client_reads_the_login_when_it_is_built(monkeypatch, tmp_path):
+    mop = _load("merge_open_prs")
+    monkeypatch.setattr(mop, "FORGEJO_LOGIN", "executor")
+    assert mop.ForgejoForge(_repository(mop, tmp_path)).LOGIN == "executor"

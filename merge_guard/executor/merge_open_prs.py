@@ -88,32 +88,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Callable
 
-import yaml
-
-# Imported, never re-declared: each backend module's docstring states it is the
-# sole place its binary path (and the login) is written down.  A second
-# literal "/usr/bin/tea" here is how one of them silently stops tracking the
-# other.  The backends are ordinary submodules of the gate package, so the
-# gate needs no by-path loader for its forge boundary; the package resolves as
-# a normal package once this file's directory is on sys.path.
-# The merge mutation is delegated to the backend's own `merge_pr`, so the tea
-# merge argv is also written down exactly once.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-from deploy_chain.catalog import load_repos_yaml  # noqa: E402
-from deploy_chain.host import HostDeployError  # noqa: E402
-from deploy_chain.host import changed_paths as _diff_paths  # noqa: E402
-from deploy_chain.state import (  # noqa: E402
-    DEPLOY_MARKER_PATH,
-    DEPLOY_MARKER_TTL_SECONDS,
-    probe_deploy_lock,
-)
-from deploy_chain.transport import LocalRunner  # noqa: E402
-from gate_server_estate import (  # noqa: E402
-    PRIVATE_REVIEW_SUBPROCESS_TIMEOUT_SECONDS,
-    private_reopen_review,
-)
-from git_gate.automerge_queue import (  # noqa: E402
+from .automerge_queue import (
     HOLD_ID,
     PARK_OWNERS,
     QUEUE_CODE,
@@ -121,24 +96,102 @@ from git_gate.automerge_queue import (  # noqa: E402
     QueueStore,
     parked_details,
 )
-from git_gate.ci import STRONGEST_PROFILE, TERMINAL_FAILURE_CONCLUSIONS  # noqa: E402
-from git_gate.contracts import (  # noqa: E402
+from .ci import STRONGEST_PROFILE, TERMINAL_FAILURE_CONCLUSIONS
+from .contracts import (
+    CLAIM_ERROR_CODES,
     HOLD_LABEL,
     QUEUE_BACKPRESSURE_THRESHOLD,
+    QUEUE_DONE,
+    QUEUE_HELD,
     QUEUE_HIGH_LABEL,
     QUEUE_LOW_LABEL,
     QUEUE_NORMAL_LABEL,
     GateError,
-)
-from git_gate.forge import (  # noqa: E402
-    CLAIM_ERROR_CODES,
-    QUEUE_DONE,
-    QUEUE_HELD,
-    _http_status,
     claim_validation_succeeded,
+    port_unconfigured,
+    refusal_code,
+    refusal_context,
 )
-from git_gate.gate_backend_forgejo import FORGEJO_LOGIN, FORGEJO_OPERATOR_LOGIN  # noqa: E402
-from git_gate.gate_backend_tea import TEA_PATH, merge_pr  # noqa: E402
+
+# -- host seams -----------------------------------------------------------------
+# Each name below stands where the executor uses a behaviour that its host
+# supplies. A host sets the name on this module, as a test patches it, and
+# every caller looks the name up when it runs. An unset seam refuses with
+# EXECUTOR_PORT_UNCONFIGURED and names itself in the refusal's ``seam``. Two
+# kinds answer instead of refusing, because their absence is a plain fact: the
+# deploy reads answer that no deploy is in flight, and the private review
+# answers that there is none.
+
+# The forge account that the executor acts as, and the operator's own account.
+# Only a `queue/high` label that the operator's account added counts. Unset (None
+# or empty), a login matches no account, so nobody is trusted.
+FORGEJO_LOGIN: str | None = None
+FORGEJO_OPERATOR_LOGIN: str | None = None
+# The `tea` program of the Forgejo forge client. The product carries the system
+# path only; a host with another location sets this attribute.
+TEA_PATH = "/usr/bin/tea"
+# The hard bound of one private review, in seconds. A pass deadline keeps this
+# much time, plus a margin, before it starts a review.
+PRIVATE_REVIEW_SUBPROCESS_TIMEOUT_SECONDS = 1330
+# The deploy marker that pauses automerge while a deploy runs. None: there is
+# no marker, so no deploy is in flight.
+DEPLOY_MARKER_PATH: Path | None = None
+# How long a running deploy marker stays authoritative.
+DEPLOY_MARKER_TTL_SECONDS = 2 * 60 * 60
+# The errors that the catalog loader raises for a catalog that cannot be read.
+# The commands report them and exit 2.
+CATALOG_ERRORS: tuple[type[BaseException], ...] = (RuntimeError, OSError)
+
+
+class DiffError(RuntimeError):
+    """A diff between two revisions that git could not compute."""
+
+
+def load_catalog_document(path: Path) -> dict[str, Any]:
+    """The repository catalog document at *path*, as a mapping."""
+    port_unconfigured("load_catalog_document")
+
+
+def _diff_paths(checkout: str, before: str, after: str, *,
+                merge_base: bool = False) -> set[str]:
+    """The paths that change from *before* to *after* in *checkout*.
+
+    With *merge_base*, the diff runs from the merge base. A diff that git cannot
+    compute raises DiffError.
+    """
+    port_unconfigured("_diff_paths")
+
+
+def merge_pr(runner: Callable[..., subprocess.CompletedProcess[str]], cwd: Path,
+             forge_repo: str, index: int, expected_head_sha: str,
+             login: str | None = None, *,
+             merge_message: str | None = None) -> subprocess.CompletedProcess[str]:
+    """Merge one pull request at its expected head through the forge client."""
+    port_unconfigured("merge_pr")
+
+
+def _http_status(result: subprocess.CompletedProcess[str]) -> int | None:
+    """The HTTP status of one forge client call, or None when unreadable."""
+    port_unconfigured("_http_status")
+
+
+def probe_deploy_lock() -> tuple[str, str]:
+    """The state of the outer deploy lock, and a detail: no lock is absent."""
+    return "absent", ""
+
+
+def private_reopen_review(arguments: list[str]) -> dict[str, Any]:
+    """The private review owner's operator reopen. There is no private review."""
+    return {"ok": False, "code": "REVIEW_REOPEN_UNAVAILABLE",
+            "detail": "no private review is configured"}
+
+
+def _is_login(actor: object, login: str | None, *, fold_case: bool = False) -> bool:
+    """True when *actor* is the account *login*. An unset login matches nobody."""
+    if not login or not isinstance(actor, str):
+        return False
+    return actor.lower() == login.lower() if fold_case else actor == login
+
 
 # Resolved from this file rather than from a hardcoded install path, so a run out
 # of a checkout reads that checkout's own catalog.  Testing a change to
@@ -360,7 +413,7 @@ def _queue_priorities(
                     or event.get("added") is not True):
                 unverified.append(number)
                 rank = PRIORITY_NORMAL
-            elif event["actor"].lower() != FORGEJO_OPERATOR_LOGIN.lower():
+            elif not _is_login(event["actor"], FORGEJO_OPERATOR_LOGIN, fold_case=True):
                 untrusted.append(number)
                 rank = PRIORITY_NORMAL
         ranks[number] = rank
@@ -561,7 +614,7 @@ def load_repositories(repos_yaml: Path = REPOS_YAML) -> dict[str, Repository]:
     nothing this can act on, and `resolve_selection` reports it as unknown when
     someone asks for it.
     """
-    document = load_repos_yaml(repos_yaml)
+    document = load_catalog_document(repos_yaml)
     records: dict[str, Repository] = {}
     for section in ("canonical_repos", "standalone_repos"):
         for entry in document.get(section) or []:
@@ -675,10 +728,14 @@ class ForgejoForge:
 
     # Which configured `tea` login this forge authenticates as, and therefore
     # which instance it reaches. The Forgejo account: no default may point at
-    # another forge instance.
-    LOGIN = FORGEJO_LOGIN
+    # another forge instance. Read from FORGEJO_LOGIN when the forge is built,
+    # so that a host which sets it after import is heard; unset, the forge refuses.
+    LOGIN: str
 
     def __init__(self, repository: Repository) -> None:
+        if not FORGEJO_LOGIN:
+            port_unconfigured("FORGEJO_LOGIN")
+        self.LOGIN = FORGEJO_LOGIN
         self.repository = repository
         self.cwd = str(repository.path)
         self._base = [
@@ -786,12 +843,8 @@ FORGES: dict[str, type[ForgejoForge]] = {
 
 
 def forge_for(repository: Repository) -> Forge:
-    if repository.forge not in FORGES:
-        raise RuntimeError(
-            f"{repository.name}: the repository catalog declares forge "
-            f"{repository.forge!r}, which nothing here can merge on"
-        )
-    return FORGES[repository.forge](repository)
+    """The forge of *repository*: a host seam. Unset, it refuses."""
+    port_unconfigured("forge_for")
 
 
 # ------------------------------------------------------------ local git facts
@@ -847,11 +900,8 @@ def changed_paths(pull: Pull, cwd: str) -> set[str]:
     if not pull.head_sha:
         raise RuntimeError(f"#{pull.number}: the forge reported no head commit")
     try:
-        return _diff_paths(
-            LocalRunner(), cwd, f"origin/{pull.base_ref}", pull.head_sha,
-            merge_base=True,
-        )
-    except HostDeployError as exc:
+        return _diff_paths(cwd, f"origin/{pull.base_ref}", pull.head_sha, merge_base=True)
+    except DiffError as exc:
         raise RuntimeError(f"#{pull.number}: cannot diff against its base: {exc}") from exc
 
 
@@ -1352,11 +1402,8 @@ def run_one(repository: Repository, args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _gate_application() -> Any:
-    """Load the gate API and its fixed operations adapter."""
-    from gate_server.application import GateApplication
-    from gate_server_estate import EstateGateOperations
-
-    return GateApplication(EstateGateOperations())
+    """The gate API with its operations adapter: a host seam. Unset, it refuses."""
+    port_unconfigured("_gate_application")
 
 
 # A fresh failed run returns REVIEW_INCOMPLETE and is left for the next pass;
@@ -2001,10 +2048,10 @@ def _candidate_exception(pr: int, exc: Exception) -> dict[str, Any]:
     """Retain a candidate failure without hiding a gate authority refusal."""
     if isinstance(exc, QueueStateError):
         raise exc
-    code = exc.code if isinstance(exc, GateError) else None
+    code = refusal_code(exc)
     record = {"pr": pr, "outcome": "retained",
               "reason": code or f"CANDIDATE_ERROR:{type(exc).__name__}"}
-    claim_error = exc.context.get("claim_error") if isinstance(exc, GateError) else None
+    claim_error = refusal_context(exc).get("claim_error")
     if isinstance(claim_error, str) and claim_error in CLAIM_ERROR_CODES:
         record["claim_error"] = claim_error
     return record
@@ -3180,7 +3227,8 @@ def _note_renovate_bypass(
                            repository.name, key, inspected.get("code"))
             continue
         merged_by = inspected.get("merged_by")
-        if inspected.get("pr_state") == "merged" and (key in held or merged_by != FORGEJO_LOGIN):
+        if inspected.get("pr_state") == "merged" and (
+                key in held or not _is_login(merged_by, FORGEJO_LOGIN)):
             LOGGER.warning("automerge: renovate hold merged outside the queue %s#%s by %s",
                            repository.name, key, merged_by or "unknown")
 
@@ -3550,8 +3598,8 @@ def _head_adds_nothing(repository: Repository, inspected: dict[str, Any]) -> boo
             and SHA_RE.fullmatch(head) and SHA_RE.fullmatch(base)):
         return False
     try:
-        return not _diff_paths(LocalRunner(), str(repository.path), base, head, merge_base=True)
-    except HostDeployError:
+        return not _diff_paths(str(repository.path), base, head, merge_base=True)
+    except DiffError:
         return False
 
 
@@ -4191,6 +4239,8 @@ def _deploy_in_progress() -> dict[str, Any] | None:
     examined, when it records a failed deploy, when it records that source is
     applied (an offset-aware ISO `applied_at`), or when it is older than DEPLOY_MARKER_TTL_SECONDS.
     """
+    if DEPLOY_MARKER_PATH is None:
+        return None
     try:
         mtime = DEPLOY_MARKER_PATH.stat().st_mtime
     except FileNotFoundError:
@@ -4243,6 +4293,8 @@ def _deploy_source_applied() -> bool:
     failed marker included, may mean a new deploy holds the outer lock and
     waits for the executor lock, so the pass must still yield to it.
     """
+    if DEPLOY_MARKER_PATH is None:
+        return False
     try:
         marker = json.loads(DEPLOY_MARKER_PATH.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -5344,7 +5396,7 @@ def _queue_command(args: argparse.Namespace) -> int:
         managed = automerge_selection(records)
         names = [repository.name for repository in
                  resolve_selection(args.repository or managed, records)]
-    except (RuntimeError, OSError, yaml.YAMLError) as exc:
+    except CATALOG_ERRORS as exc:
         print(f"FATAL: {exc}", file=sys.stderr)
         return 2
     outside = [name for name in names if name not in managed]
@@ -5436,7 +5488,7 @@ def _reopen_command(args: argparse.Namespace) -> int:
         records = load_repositories()
         managed = automerge_selection(records)
         (name,) = [repository.name for repository in resolve_selection(args.repository, records)]
-    except (RuntimeError, OSError, yaml.YAMLError) as exc:
+    except CATALOG_ERRORS as exc:
         print(f"FATAL: {exc}", file=sys.stderr)
         return 2
     if name not in managed:
@@ -5657,7 +5709,7 @@ def main(argv: list[str] | None = None) -> int:
         records = load_repositories()
         requested = automerge_selection(records) if args.automerge else args.repository
         selected = resolve_selection(requested, records)
-    except (RuntimeError, OSError, yaml.YAMLError) as exc:
+    except CATALOG_ERRORS as exc:
         print(f"FATAL: {exc}", file=sys.stderr)
         if args.automerge:
             # An unprefixed stderr line reaches the journal at info, so

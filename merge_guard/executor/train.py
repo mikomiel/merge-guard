@@ -43,25 +43,59 @@ from collections.abc import Iterable
 from dataclasses import replace
 from typing import NoReturn
 
-from .. import catalog, ci
-from ..contracts import (
+from . import ci
+from .contracts import (
     GIT_PATH,
     MAIN_BRANCH,
     PAGE_SIZE,
     SHA_RE,
     TRAIN_BUILD,
     TRAIN_CLOSE,
+    TRAIN_LABEL,
     TRAIN_MEMBER_MERGE,
     TRAIN_V1_POLICY,
     TRAIN_V2_POLICY,
     GateError,
+    PullRequest,
+    WorktreeContext,
     fail,
     fail_with,
+    port_unconfigured,
+    recorded_base,
+    refusal_code,
+    refusal_context,
 )
-from ..forge import _http_status, _response_is_2xx
-from ..pr_labels import TRAIN_LABEL
-from ..repository import PullRequest, WorktreeContext, _lock_phase
-from .landing import _recorded_base
+
+# -- host seams -----------------------------------------------------------------
+# Each function below stands where the train uses a behaviour that its host
+# supplies. A host sets the name on this module, and every caller looks it up
+# when it runs. An unset seam refuses with EXECUTOR_PORT_UNCONFIGURED, except
+# `_lock_phase`, which only traces.
+
+
+def merge_train_mode(policy: object) -> str:
+    """The batched-merge contract that *policy* admits, or "" for the serial queue."""
+    port_unconfigured("merge_train_mode")
+
+
+def review_reuse_enabled(policy: object) -> bool:
+    """Whether *policy* lets an approval survive a clean refresh."""
+    port_unconfigured("review_reuse_enabled")
+
+
+def _http_status(result: subprocess.CompletedProcess[str]) -> int | None:
+    """The HTTP status of one forge client call, or None when unreadable."""
+    port_unconfigured("_http_status")
+
+
+def _response_is_2xx(result: object) -> bool:
+    """Whether the status line of one forge client response was 2xx."""
+    port_unconfigured("_response_is_2xx")
+
+
+def _lock_phase(phase: str) -> None:
+    """Name the phase that holds the repository lock, for diagnostics. A no-op here."""
+
 
 TRAIN_POLICY = TRAIN_V1_POLICY
 TRAIN_BRANCH_PREFIX = "train/"
@@ -201,7 +235,7 @@ def _train_chain_is(
 
 
 def _train_mode_of(policy: object) -> str:
-    mode = catalog.merge_train_mode(policy)
+    mode = merge_train_mode(policy)
     if not mode:
         fail("TRAIN_POLICY_DISABLED")
     return mode
@@ -331,8 +365,8 @@ class TrainOperationsMixin:
                 recovery = ({"train_pr": pull.index, "train_branch": branch,
                              "base_sha": base, "members": kept}
                             if pull is not None else {})
-                fail_with("TRAIN_BUILD_FAILED", **exc.context, **recovery,
-                          cleanup_failed=cleanup.code, cleanup_detail=cleanup.context)
+                fail_with("TRAIN_BUILD_FAILED", **refusal_context(exc), **recovery,
+                          cleanup_failed=cleanup.code, cleanup_detail=refusal_context(cleanup))
             raise
         assert pull is not None
         prefixes.sort(key=lambda row: int(row["position"]))
@@ -558,14 +592,14 @@ class TrainOperationsMixin:
         ``TRAIN_INVALID`` and a runner exception included, parks with its step
         (``reconcile_failed`` when it has none) and its code as the ``cause``.
         """
-        context = exc.context if isinstance(exc, GateError) else {}
+        context = refusal_context(exc)
         if (context.get("park") is True or context.get("serial_only") is True
                 or context.get("step") == "open_pr"):
             raise exc
         step = context.get("step")
         fail_with("TRAIN_BUILD_FAILED", park=True,
                   step=step if isinstance(step, str) else "reconcile_failed",
-                  cause=exc.code if isinstance(exc, GateError) else type(exc).__name__,
+                  cause=refusal_code(exc) or type(exc).__name__,
                   **{key: context[key] for key in ("branch", "train_pr", "refs") if key in context})
 
     def _train_open_v2(
@@ -769,14 +803,14 @@ class TrainOperationsMixin:
                 self._train_cleanup_family(context, family, "TRAIN_BUILD_RECOVERY",
                                            expected=generations[family])
             except (GateError, OSError, subprocess.SubprocessError) as exc:
-                if isinstance(exc, GateError) and exc.context.get("park") is True:
+                if refusal_context(exc).get("park") is True:
                     raise
                 # A retirement that stopped part-way is no verdict on this
                 # batch: the stem may still hold a live generation, so the
                 # members must not start serial CI beside it.
                 fail_with("TRAIN_BUILD_FAILED", step="generation_retire_failed", park=True,
                           branch=family,
-                          cause=exc.code if isinstance(exc, GateError) else type(exc).__name__)
+                          cause=refusal_code(exc) or type(exc).__name__)
 
     def _train_generation_refs(
         self, context: WorktreeContext, stem: str
@@ -955,10 +989,10 @@ class TrainOperationsMixin:
         try:
             if mode == TRAIN_V2_POLICY:
                 native = self._read_pr_state(context, pr)
-                recorded_base = _recorded_base(native)
+                forge_base = recorded_base(native)
                 inspected = (
-                    self.inspect_pr_by_index(context, pr, review_base=recorded_base)
-                    if recorded_base is not None else self.inspect_pr_by_index(context, pr)
+                    self.inspect_pr_by_index(context, pr, review_base=forge_base)
+                    if forge_base is not None else self.inspect_pr_by_index(context, pr)
                 )
             else:
                 inspected = self.inspect_pr_by_index(context, pr)
@@ -1241,7 +1275,7 @@ class TrainOperationsMixin:
             self._fetch_main(context.cwd, "PR_MERGE_POSTCONDITION_FETCH_FAILED")
         except GateError as exc:
             # Integrity stop either way; see `_rewrite_evidence`.
-            rewrite = ({"main_history_rewritten": True, **exc.context}
+            rewrite = ({"main_history_rewritten": True, **refusal_context(exc)}
                        if exc.code == "MAIN_HISTORY_REWRITTEN" else {})
             fail_with("PR_MERGE_POSTCONDITION_FETCH_FAILED", pull_index=member_index,
                       pre_merge_origin_main_sha=main_before, reviewed_head_sha=member_head,
@@ -2110,7 +2144,7 @@ class TrainOperationsMixin:
         if reviewed_head == member_head:
             basis = "exact"
         else:
-            if not catalog.review_reuse_enabled(context.policy):
+            if not review_reuse_enabled(context.policy):
                 return None
             fork = self._runner([GIT_PATH, "merge-base", member_head, before], context.cwd)
             fork_point = fork.stdout.strip().lower() if isinstance(fork.stdout, str) else ""
