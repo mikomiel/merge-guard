@@ -7509,7 +7509,7 @@ def test_a_masked_pending_run_without_a_stale_base_failure_still_spends_the_slot
     assert row["active"] is None
     assert row["parked"]["1"]["reason"] == "renovate_changes_requested"
     assert row["agent_streak"] == merge_open_prs.RENOVATE_SLOT_EVERY
-    assert merge_open_prs._failed_head(gate.responses[("inspect", "core-repo", 1)]) is False
+    assert merge_open_prs.failed_head(gate.responses[("inspect", "core-repo", 1)]) is False
 
 
 def test_a_red_renovate_head_does_not_reset_a_streak_that_is_not_due(tmp_path):
@@ -11869,7 +11869,7 @@ def test_a_train_with_an_externally_closed_leader_displays_the_next_queued_membe
     _train_pass(tmp_path, gate, store)
     row = store.read()["repositories"]["core-repo"]
 
-    descriptions = merge_open_prs._queue_descriptions(row, [2, 3, 4], "waiting_ci")
+    descriptions = merge_open_prs.queue_descriptions(row, [2, 3, 4], "waiting_ci")
 
     assert descriptions[2][0] == "queue=active reason=waiting_ci owner=queue pos=1"
     assert descriptions[3][0].endswith("pos=2")

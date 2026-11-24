@@ -384,7 +384,7 @@ _PRIORITY_RANKS = {QUEUE_HIGH_LABEL: PRIORITY_HIGH, QUEUE_NORMAL_LABEL: PRIORITY
                    QUEUE_LOW_LABEL: PRIORITY_LOW}
 
 
-def _queue_priorities(
+def queue_priorities(
     listed: dict[str, Any], numbers: list[int]
 ) -> tuple[dict[int, int], list[int], list[int]]:
     """Each listed PR's priority rank, the `queue/high` PRs left unverified,
@@ -2088,7 +2088,7 @@ _CI_NOT_STARTED = frozenset({"CI_RUN_MISSING", "CI_RUN_QUEUED"})
 # TRAIN_OWNER_RED or parks on the base proof. A run whose failed job left its
 # route, c1 and c2 cancelled can keep reading so; parking it without a
 # bound would hold the only slot until main moved.
-_TRAIN_OWNER_LOST = frozenset(
+TRAIN_OWNER_LOST = frozenset(
     {"CI_RUN_CANCELED", "CI_RUN_SKIPPED", "CI_RUN_MISSING", "CI_RUN_FAILED"})
 # What `progress` holds once `_end_lost_run` has ended a lost-run interval, or
 # once an owner's first reading was not a lost one. A fixed code, not the
@@ -2141,7 +2141,7 @@ def _failed_run(inspected: dict[str, Any]) -> bool:
             and inspected.get("ci_state") in {"red", "unavailable"})
 
 
-def _failed_head(inspected: dict[str, Any]) -> bool:
+def failed_head(inspected: dict[str, Any]) -> bool:
     """True when the PR's head has a failed run, as the Renovate slot accounting reads it.
 
     Adds the stale-base projection to `_failed_run`: a trusted run that failed
@@ -2484,9 +2484,9 @@ def _end_lost_run(active: dict[str, Any], reading: str | None,
     """
     held = active.get("progress")
     if held is None:
-        ended = reading not in _TRAIN_OWNER_LOST
+        ended = reading not in TRAIN_OWNER_LOST
     else:
-        ended = held[0] in _TRAIN_OWNER_LOST and held[0] != reading
+        ended = held[0] in TRAIN_OWNER_LOST and held[0] != reading
     if ended:
         active["progress"] = [_TRAIN_OWNER_LOSS_ENDED, now()]
 
@@ -2683,7 +2683,7 @@ def _queue_row(state: dict[str, Any], name: str) -> dict[str, Any]:
 def _slot_order(numbers: list[int], renovate: set[int], row: dict[str, Any],
                 priorities: dict[int, int]) -> list[int]:
     """The queue order for the next selection: high, normal, then low PRs
-    (`_queue_priorities`), and inside each group the Renovate slot moves
+    (`queue_priorities`), and inside each group the Renovate slot moves
     Renovate first.
 
     Once `agent_streak` non-Renovate PRs were selected in a row (a selection
@@ -2724,7 +2724,7 @@ def _select_candidate(
 
     Inspects `_slot_order` up to `SELECTION_INSPECTIONS` PRs without a park,
     and every parked PR on the way, which is released as before. Ranks by
-    the `queue/*` priority (`_queue_priorities`), then `_readiness`, then
+    the `queue/*` priority (`queue_priorities`), then `_readiness`, then
     the Renovate slot (`_slot_order`), then queue position, and stops at the
     first PR nothing can outrank: `order` is sorted by priority, so the scan
     also ends at the first PR of a lower priority than the best one. A PR
@@ -2835,7 +2835,7 @@ def _answer_change_request(
     return None, False
 
 
-def _queue_descriptions(
+def queue_descriptions(
     row: dict[str, Any], queued: list[int], active_reason: str,
     eligible_reasons: dict[int, str] | None = None,
 ) -> dict[int, tuple[str, str | None]]:
@@ -2967,7 +2967,7 @@ def _publish_hold(
                 trains = _train_numbers(listed, numbers)
                 queued = [number for number in numbers if number not in trains]
                 row = _queue_row(state, repository.name)
-                descriptions = _queue_descriptions(row, queued, "-")
+                descriptions = queue_descriptions(row, queued, "-")
                 for pr in queued:
                     parked = row["parked"].get(str(pr))
                     if parked is None or PARK_OWNERS[parked["reason"]] == "queue":
@@ -3358,7 +3358,7 @@ def _rotating_order(numbers: list[int], cursor: int, priorities: dict[int, int])
     """*numbers* from just after *cursor*, wrapping: a bounded scan resumes where the last one stopped.
 
     The rotation runs inside each `queue/*` priority group
-    (`_queue_priorities`), higher groups first, so a scan reaches every
+    (`queue_priorities`), higher groups first, so a scan reaches every
     `queue/high` PR before any other.
     """
     start = numbers.index(cursor) + 1 if cursor in numbers else 0
@@ -3726,7 +3726,7 @@ def _form_train(
     for a conflict is parked like a refresh conflict, except the active PR on
     a failed build: the serial refresh that follows parks it itself.
     `no_seat` names the PRs that never ride: Renovate's, and a `queue/low`
-    PR the pass defers while the queue is deep (`_queue_priorities`).
+    PR the pass defers while the queue is deep (`queue_priorities`).
     A `max_members` below `TRAIN_MAX_MEMBERS` is journaled as `member_cap`
     with its reason, whatever the outcome.
     """
@@ -4059,7 +4059,7 @@ def _advance_train(
                 _end_lost_run(active, None, now)
                 return release("TRAIN_OWNER_RED", "closed")
             reason = str(observed.get("blocking_reason") or "PR_CI_NOT_GREEN")
-            if reason in _TRAIN_OWNER_LOST:
+            if reason in TRAIN_OWNER_LOST:
                 # the park below would hold the one slot for good. The
                 # loss is dated from its first reading, kept in `progress` (a
                 # missing run is already dated there by `_note_progress`, from
@@ -4501,7 +4501,7 @@ def _run_automerge_pass(
         renovate_by_repo: dict[str, set[int]] = {}
         renovate_branches_by_repo: dict[str, set[int]] = {}
         holds_by_repo: dict[str, dict[int, str]] = {}
-        # each PR's priority rank (`_queue_priorities`), and the
+        # each PR's priority rank (`queue_priorities`), and the
         # `queue/low` PRs that take no review ahead, lookahead review or train
         # seat while the queue is deeper than `QUEUE_BACKPRESSURE_THRESHOLD`.
         priorities_by_repo: dict[str, dict[int, int]] = {}
@@ -4531,7 +4531,7 @@ def _run_automerge_pass(
                     RENOVATE_LABELS_UNKNOWN))
                 holds.update(_author_holds(listed, numbers))
                 summary = summaries[repository.name]
-                priorities, unverified, untrusted = _queue_priorities(listed, numbers)
+                priorities, unverified, untrusted = queue_priorities(listed, numbers)
                 priorities_by_repo[repository.name] = priorities
                 if unverified:
                     summary["priority_unverified"] = unverified
@@ -4630,7 +4630,7 @@ def _run_automerge_pass(
                 active_reasons[name] = "reviewing"
             else:
                 reasons[pr] = "reviewing"
-            descriptions = _queue_descriptions(row, queued_by_repo[name], active_reasons.get(name, "-"), reasons)
+            descriptions = queue_descriptions(row, queued_by_repo[name], active_reasons.get(name, "-"), reasons)
             descriptions[pr] = (descriptions[pr][0], head)
             _publish_queue(application, repository, row, descriptions)
             save()
@@ -4694,7 +4694,7 @@ def _run_automerge_pass(
                 save()  # A crash during publication must not restore the old marker.
                 checkpoint()
                 _publish_queue(application, repository, row,
-                               _queue_descriptions(row, queued_by_repo[repository.name], "-"))
+                               queue_descriptions(row, queued_by_repo[repository.name], "-"))
                 save()
 
         # A train closed in this pass is not formed again in it: its members
@@ -4874,7 +4874,7 @@ def _run_automerge_pass(
                         # it made every next election a Renovate PR and no other
                         # agent PR reached the slot.
                         took_agent_slot = True
-                    elif not _failed_head(inspected):
+                    elif not failed_head(inspected):
                         row["agent_streak"] = 0
                     save()  # Selection is durable before refresh/review/merge.
                 elif "train" in active:
@@ -5361,7 +5361,7 @@ def _run_automerge_pass(
             if repository.name not in queued_by_repo:
                 continue
             row = _queue_row(state, repository.name)
-            descriptions = _queue_descriptions(
+            descriptions = queue_descriptions(
                 row, queued_by_repo[repository.name], active_reasons.get(repository.name, "-"),
                 eligible_reasons.get(repository.name))
             summaries[repository.name]["queue_depth"] = len(descriptions)

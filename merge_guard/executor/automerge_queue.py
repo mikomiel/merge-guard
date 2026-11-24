@@ -126,7 +126,7 @@ def empty_state() -> dict[str, Any]:
     return {"version": VERSION, "repositories": {}, "cursor": 0}
 
 
-def _private_directory(path: Path) -> None:
+def private_directory(path: Path) -> None:
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
         raise QueueStateError("AUTOMERGE_STATE_DIRECTORY_UNSAFE")
@@ -370,7 +370,7 @@ def executor_lock(
     open until the command's descendants have settled.
     """
     try:
-        _private_directory(lock_path.parent)
+        private_directory(lock_path.parent)
     except (FileNotFoundError, PermissionError) as exc:
         raise QueueStateError("AUTOMERGE_STATE_DIRECTORY_UNAVAILABLE") from exc
     try:
@@ -430,7 +430,7 @@ class QueueStore:
 
     def read(self) -> dict[str, Any]:
         try:
-            _private_directory(self.path.parent)
+            private_directory(self.path.parent)
         except FileNotFoundError as exc:
             raise QueueStateError("AUTOMERGE_STATE_DIRECTORY_UNAVAILABLE") from exc
         try:
@@ -449,7 +449,7 @@ class QueueStore:
         payload = json.dumps(state, separators=(",", ":"), sort_keys=True).encode()
         if len(payload) > MAX_BYTES:
             raise QueueStateError("AUTOMERGE_STATE_FULL")
-        _private_directory(self.path.parent)
+        private_directory(self.path.parent)
         temporary = None
         try:
             fd, temporary = tempfile.mkstemp(prefix=".automerge-", dir=self.path.parent)

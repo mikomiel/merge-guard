@@ -128,7 +128,7 @@ _TRAIN_LINK_CLAIM_RE = re.compile(r"^Train-Claim: ([0-9a-f]{64})$", re.MULTILINE
 _TRAIN_LINK_REVIEW_RE = re.compile(r"^Train-Review: ([0-9a-f]{64})$", re.MULTILINE)
 _CLOSE_REASON_RE = re.compile(r"[A-Za-z0-9_#:,. -]{1,200}\Z")
 # the reason the executor closes a v2 owner with once its CI run is
-# lost (`merge_open_prs._TRAIN_OWNER_LOST`); the code names which loss it read.
+# lost (`merge_open_prs.TRAIN_OWNER_LOST`); the code names which loss it read.
 _TRAIN_OWNER_LOST_CLOSE_RE = re.compile(
     r"TRAIN_OWNER_CI_LOST: CI_RUN_(?:CANCELED|SKIPPED|MISSING|FAILED)\Z")
 # A fixed identity: the managed checkout carries no committer of its own.

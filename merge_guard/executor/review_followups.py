@@ -14,8 +14,8 @@ from typing import Any
 from .automerge_queue import (
     STATE_PATH,
     QueueStateError,
-    _private_directory,
     _regular_private,
+    private_directory,
 )
 
 ROOT = STATE_PATH.parent / "review-followups"
@@ -32,7 +32,7 @@ def request_path(repository: str, pull_request: int, root: Path = ROOT) -> Path:
 
 
 def read(path: Path) -> dict[str, Any] | None:
-    _private_directory(path.parent)
+    private_directory(path.parent)
     try:
         _regular_private(path)
         if path.stat().st_size > MAX_BYTES:
@@ -65,7 +65,7 @@ def save(path: Path, value: dict[str, Any]) -> None:
     payload = json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8")
     if len(payload) > MAX_BYTES:
         raise ValueError("REVIEW_FOLLOWUPS_OVERFLOW")
-    _private_directory(path.parent)
+    private_directory(path.parent)
     temporary = None
     try:
         fd, temporary = tempfile.mkstemp(prefix=".followups-", dir=path.parent)
@@ -89,9 +89,9 @@ def save(path: Path, value: dict[str, Any]) -> None:
 
 
 def record_request(repository: str, pull_request: int, *, root: Path = ROOT) -> Path:
-    _private_directory(root.parent)
+    private_directory(root.parent)
     root.mkdir(mode=0o700, exist_ok=True)
-    _private_directory(root)
+    private_directory(root)
     path = request_path(repository, pull_request, root)
     # The inert request object stays in the v1 schema so existing records still load.
     value = read(path) or {"schema": SCHEMA, "repository": repository, "pull_request": pull_request,
@@ -101,9 +101,9 @@ def record_request(repository: str, pull_request: int, *, root: Path = ROOT) -> 
 
 
 def discovery_checkpoint(root: Path = ROOT) -> tuple[Path, dict[str, Any]]:
-    _private_directory(root.parent)
+    private_directory(root.parent)
     root.mkdir(mode=0o700, exist_ok=True)
-    _private_directory(root)
+    private_directory(root)
     path = root / "discovery.json"
     try:
         _regular_private(path)

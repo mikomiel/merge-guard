@@ -2640,7 +2640,7 @@ def test_v2_closed_red_batch_does_not_forbid_a_different_head_set(world_v2, monk
 # Built from the executor's own set, so a code it adds without the gate's reason
 # pattern following fails here.
 _LOST_OWNER_CLOSES = [
-    f"TRAIN_OWNER_CI_LOST: {code}" for code in sorted(merge_open_prs._TRAIN_OWNER_LOST)]
+    f"TRAIN_OWNER_CI_LOST: {code}" for code in sorted(merge_open_prs.TRAIN_OWNER_LOST)]
 
 
 @pytest.mark.parametrize("reason", ["TRAIN_OWNER_RED", *_LOST_OWNER_CLOSES])

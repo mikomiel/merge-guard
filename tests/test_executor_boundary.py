@@ -655,15 +655,15 @@ def _high_label_by(actor):
 def test_a_high_label_is_untrusted_while_the_operator_login_is_unset(monkeypatch, operator, actor):
     mop = _load("merge_open_prs")
     monkeypatch.setattr(mop, "FORGEJO_OPERATOR_LOGIN", operator)
-    ranks, unverified, untrusted = mop._queue_priorities(_high_label_by(actor), [1])
+    ranks, unverified, untrusted = mop.queue_priorities(_high_label_by(actor), [1])
     assert (ranks, unverified, untrusted) == ({1: mop.PRIORITY_NORMAL}, [], [1])
 
 
 def test_a_high_label_counts_when_the_set_operator_login_added_it(monkeypatch):
     mop = _load("merge_open_prs")
     monkeypatch.setattr(mop, "FORGEJO_OPERATOR_LOGIN", "operator")
-    assert mop._queue_priorities(_high_label_by("Operator"), [1]) == ({1: mop.PRIORITY_HIGH}, [], [])
-    assert mop._queue_priorities(_high_label_by("someone"), [1]) == ({1: mop.PRIORITY_NORMAL}, [], [1])
+    assert mop.queue_priorities(_high_label_by("Operator"), [1]) == ({1: mop.PRIORITY_HIGH}, [], [])
+    assert mop.queue_priorities(_high_label_by("someone"), [1]) == ({1: mop.PRIORITY_NORMAL}, [], [1])
 
 
 def test_a_forge_client_reads_the_login_when_it_is_built(monkeypatch, tmp_path):
