@@ -6,7 +6,6 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 import pytest
-from gate_estate_fixtures import _status_row
 from merge_open_prs_fixtures import (
     FakeGateApplication,
     _core_repo,
@@ -103,33 +102,6 @@ def test_budget_exhaustion_reports_waiting_review_without_dispatch(tmp_path):
                                     queue_store=_queue_store(tmp_path), max_reviews=0)
     assert not any(call[0] == "review" for call in gate.calls)
     assert gate.statuses[-1][1][1] == "queue=active reason=waiting_review owner=queue pos=1"
-
-
-@pytest.mark.parametrize(("extra", "action", "owner"), [
-    ({"claim_error": None}, "wait_for_queue", "queue"),
-    ({"claim_error": None, "blocking_reason": "PR_REVIEW_CHANGES_REQUESTED",
-      "next_action": "address_review_findings"}, "address_review_findings", "author"),
-    ({"claim_error": None, "blocking_reason": "PR_NOT_MERGEABLE",
-      "next_action": "resolve_conflict"}, "resolve_conflict", "author"),
-    ({"claim_sha": None, "claim_error": "PR_CLAIM_OUTDATED_HEAD"}, "correct_pr_claim", "author"),
-    ({}, "correct_pr_claim", "author"),
-    ({"claim_error": "UNKNOWN"}, "correct_pr_claim", "author"),
-    ({"head_sha": "d" * 40, "claim_error": None}, "wait_for_queue", "queue"),
-    ({"claim_error": None, "blocking_reason": "CI_RUN_IN_PROGRESS",
-      "next_action": "wait_for_trusted_ci"}, "wait_for_trusted_ci", "queue"),
-    ({"claim_error": None, "blocking_reason": "UNKNOWN_BLOCKER",
-      "next_action": "operator_recovery"}, "operator_recovery", "operator"),
-])
-def test_stale_claim_park_uses_current_validation_and_preserves_author_findings(
-        monkeypatch, extra, action, owner):
-    row = _status_row(monkeypatch, {
-        "ci_state": "green", "blocking_reason": "PR_REVIEW_NOT_APPROVED",
-        "next_action": "review", **extra,
-    }, queue_status="queue=parked reason=claim_unavailable owner=author pos=-")
-    assert (row["next_action"], row["action_owner"]) == (action, owner)
-    if action == "wait_for_queue":
-        assert row["scheduling"]["state"] == "eligible"
-        assert row["scheduling"]["owner"] == "queue"
 
 
 @pytest.mark.parametrize("ahead", [False, True])

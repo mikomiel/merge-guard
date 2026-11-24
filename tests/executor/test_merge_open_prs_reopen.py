@@ -9,9 +9,7 @@ reopen ends a `review_execution_failed` park.
 from __future__ import annotations
 
 import json
-import subprocess
 
-import gate_server_estate
 import pytest
 from merge_open_prs_fixtures import merge_open_prs
 
@@ -253,23 +251,3 @@ def test_reopen_flags_refuse_an_ambiguous_command(argv, capsys):
     with pytest.raises(SystemExit) as exc:
         merge_open_prs.main(argv)
     assert exc.value.code == 2
-
-
-@pytest.mark.parametrize(("stdout", "code"), [
-    ('{"ok": false, "code": "USAGE"}', "REVIEW_REOPEN_UNAVAILABLE"),
-    ("not json", "REVIEW_REOPEN_UNAVAILABLE"),
-    ('{"ok": true, "code": "REVIEW_REOPENED"}', "REVIEW_REOPENED"),
-])
-def test_the_bridge_reads_an_undeployed_owner_as_unavailable(monkeypatch, stdout, code):
-    seen = []
-
-    def run(argv, **kwargs):
-        seen.append((argv, kwargs["timeout"]))
-        return subprocess.CompletedProcess(argv, 0, stdout=stdout, stderr="")
-
-    monkeypatch.setattr(gate_server_estate.subprocess, "run", run)
-
-    assert gate_server_estate.private_reopen_review(["core-repo", "1"])["code"] == code
-    assert seen == [([gate_server_estate.MCP_PYTHON, gate_server_estate.SNAPSHOT_REVIEW,
-                      "reopen", "core-repo", "1"],
-                     gate_server_estate.PRIVATE_REOPEN_TIMEOUT_SECONDS)]

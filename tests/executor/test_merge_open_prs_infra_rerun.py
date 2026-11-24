@@ -12,11 +12,8 @@ from __future__ import annotations
 import fcntl
 import os
 from pathlib import Path
-from types import SimpleNamespace
 
-import deploy_chain.state as deploy_state
 import pytest
-from gate_server_estate import EstateGateOperations
 from merge_open_prs_fixtures import (
     FakeGateApplication,
     _core_repo,
@@ -214,6 +211,8 @@ def test_the_gate_is_never_asked_for_a_pr_parked_for_another_reason(tmp_path, fi
 
 @pytest.fixture
 def deploy_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    import deploy_chain.state as deploy_state
+
     path = tmp_path / "deploy.lock"
     path.write_text("")
     path.chmod(0o644)
@@ -353,95 +352,3 @@ def test_a_deploy_arriving_before_the_review_ahead_rerun_yields_the_pass(tmp_pat
     assert summary["hold"]["reason"] == "DEPLOY_WAITING"
     assert _asked(gate) == []
     assert _row(store)["parked"] == {}
-
-
-# The server adapter seam: the executor's application reaches the gate through this class.
-
-
-def _operations(gate, authority=(True, ""), uid=0):
-    return EstateGateOperations(gate_factory=lambda **kwargs: gate,
-                                executor_authority=lambda: authority,
-                                effective_uid=lambda: uid)
-
-
-@pytest.mark.parametrize(("authority", "uid"), [((False, "not selected"), 0), ((True, ""), 1000)])
-def test_rerun_lost_requires_the_same_mutation_authority_as_merge(authority, uid):
-    operations = EstateGateOperations(
-        gate_factory=lambda **kwargs: (_ for _ in ()).throw(AssertionError("gate called")),
-        private_review=lambda argv: (_ for _ in ()).throw(AssertionError("review called")),
-        executor_authority=lambda: authority,
-        effective_uid=lambda: uid,
-    )
-    assert operations.rerun_lost("core-repo", 7) == {"ok": False, "code": "EXECUTOR_HOST_REQUIRED"}
-
-
-def test_rerun_lost_dispatches_the_rerun_with_the_automatic_flag():
-    captured = []
-    gate = SimpleNamespace(execute=lambda *args, **kwargs: captured.append((args, kwargs)) or {
-        "ok": True, "code": "RERUN_STARTED", "run_id": 11, "_internal": object()})
-
-    result = _operations(gate).rerun_lost("core-repo", 7)
-
-    assert result == {"ok": True, "code": "RERUN_STARTED", "run_id": 11}
-    assert captured == [(("rerun-ci", "core-repo", "7"), {"rerun_lost": True})]
-
-
-def test_rerun_lost_reports_a_gate_refusal_by_code_only():
-    from git_gate.contracts import fail_with
-
-    def refuse(*_args, **_kwargs):
-        fail_with("RERUN_NOT_LOST", job_id=3)
-
-    assert _operations(SimpleNamespace(execute=refuse)).rerun_lost("core-repo", 7) == {
-        "ok": False, "code": "RERUN_NOT_LOST"}
-
-
-@pytest.mark.parametrize(("authority", "uid"), [((False, "not selected"), 0), ((True, ""), 1000)])
-def test_rerun_lost_main_requires_the_same_mutation_authority_as_merge(authority, uid):
-    operations = EstateGateOperations(
-        gate_factory=lambda **kwargs: (_ for _ in ()).throw(AssertionError("gate called")),
-        private_review=lambda argv: (_ for _ in ()).throw(AssertionError("review called")),
-        executor_authority=lambda: authority,
-        effective_uid=lambda: uid,
-    )
-    assert operations.rerun_lost_main("core-repo") == {"ok": False, "code": "EXECUTOR_HOST_REQUIRED"}
-
-
-def test_rerun_lost_main_dispatches_the_rerun_for_main_with_the_automatic_flag():
-    captured = []
-    record = {"ok": True, "code": "RERUN_STARTED", "run_id": 11, "head_sha": "a" * 40,
-              "rerun_jobs": JOBS}
-    gate = SimpleNamespace(execute=lambda *args, **kwargs: captured.append((args, kwargs)) or {
-        **record, "_internal": object()})
-
-    result = _operations(gate).rerun_lost_main("core-repo")
-
-    # main has no PR audit comment: the caller gets the run, the head and the jobs.
-    assert result == record
-    assert captured == [(("rerun-ci", "core-repo", "main"), {"rerun_lost": True})]
-
-
-def test_rerun_lost_main_reports_a_gate_refusal_by_code_only():
-    from git_gate.contracts import GateError, fail_with
-
-    def refuse(*_args, **_kwargs):
-        fail_with("RERUN_NOT_LOST", job_id=3)
-
-    def refuse_before_any_start(*_args, **_kwargs):
-        raise GateError("RERUN_REFUSED", {"http_status": 403, "job_id": 3, "rerun_started": []})
-
-    assert _operations(SimpleNamespace(execute=refuse)).rerun_lost_main("core-repo") == {
-        "ok": False, "code": "RERUN_NOT_LOST"}
-    assert _operations(SimpleNamespace(execute=refuse_before_any_start)).rerun_lost_main("core-repo") == {
-        "ok": False, "code": "RERUN_REFUSED"}
-
-
-def test_rerun_lost_main_names_the_jobs_a_refused_rerun_had_already_started():
-    from git_gate.contracts import GateError
-
-    def refuse_after_two_starts(*_args, **_kwargs):
-        raise GateError("RERUN_REFUSED", {"http_status": 403, "job_id": 7, "rerun_started": [5, 6]})
-
-    # No PR holds a partial audit comment for main, so the refusal is the only record.
-    assert _operations(SimpleNamespace(execute=refuse_after_two_starts)).rerun_lost_main("core-repo") == {
-        "ok": False, "code": "RERUN_REFUSED", "rerun_started": [5, 6]}

@@ -39,7 +39,6 @@ and no test would otherwise notice.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import logging
 import os
@@ -53,12 +52,6 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
-
-try:  # Python 3.11+
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover — < 3.11 venv fallback
-    import tomli as tomllib  # type: ignore[no-redef]
-
 from gitfixtures import DETERMINISTIC_GIT_ENV, commit_file, git, make_origin
 from merge_open_prs_fixtures import (
     QUEUE_STORE_TYPE,
@@ -528,87 +521,6 @@ def test_ensure_head_local_fast_forwards_the_base_and_fetches_the_head(fetched_c
     _git(checkout, "cat-file", "-e", f"{head}^{{commit}}")
 
 
-# ------------------------------------------------------------- CI exclusion
-
-
-def test_checks_workflow_classifies_renovate_once_and_narrows_it_like_any_pr():
-    """Both Renovate signals feed one trusted classification output.
-
-    That output no longer branches the ordinary jobs --
-    a Renovate head gets the same affected-group narrowing as any other PR.
-    It still routes the additional `example-lane` lane.
-    """
-    workflow = yaml.safe_load(CHECKS_WORKFLOW.read_text(encoding="utf-8"))
-    jobs = workflow["jobs"]
-    classifier = "\n".join(
-        str(step.get("run", "")) + str(step.get("env", ""))
-        for step in jobs["classify"]["steps"]
-    )
-    assert (
-        f"startsWith(github.head_ref, '{merge_open_prs.RENOVATE_BRANCH_PREFIX}')"
-        in classifier
-    )
-    assert (
-        "contains(github.event.pull_request.labels.*.name, "
-        f"'{merge_open_prs.RENOVATE_LABEL}')" in classifier
-    )
-    for name in (
-        "leaf-01",
-        "leaf-02",
-        "leaf-03",
-        "leaf-04",
-        "leaf-05",
-        "leaf-06",
-        "leaf-07",
-        "leaf-08",
-        "leaf-13",
-        "leaf-14",
-        "leaf-15",
-        "leaf-16",
-        "leaf-17",
-        "leaf-test-1",
-        "leaf-test-2",
-        "leaf-test-3",
-        "leaf-18",
-        "leaf-19",
-        "leaf-20",
-    ):
-        job = jobs[name]
-        condition = job["if"]
-        assert "needs.classify.outputs.renovate" not in condition, name
-        assert "\n" not in condition, name
-    assert "needs.classify.outputs.renovate == 'true'" in jobs[
-        "example-lane"
-    ]["if"]
-
-
-# ------------------------------------------------------------ type coverage
-
-
-def test_ty_actually_checks_this_script():
-    """`uv run ty check` must be evidence about this file, not merely near it.
-
-    ty's `src.include` *is* the checked surface, so a module outside it is
-    invisible: a script left out of the list is never read, and the suite
-    reports `Success` regardless.
-    A green run that structurally cannot see the code under review is worse
-    than no run, because it is quoted as though it could.
-
-    The tea engine backend is asserted alongside it for a second reason.
-    This script imports it for its pinned binary path, and under mypy --
-    which follows imports and reports outside its `files` list -- naming
-    only this script would have let that unlisted module turn the config red
-    from outside the declared surface. `src.include` is a hard boundary, so
-    ty inverts the failure: an unnamed module is never reported at all, and
-    the tea engine would silently return to being checked by nothing. Both
-    names are load-bearing under either checker, for opposite reasons.
-    """
-    config = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
-    include = config["tool"]["ty"]["src"]["include"]
-    assert "scripts/merge_open_prs.py" in include
-    assert "scripts/git_gate/gate_backend_tea.py" in include
-
-
 # ------------------------------------------------------------------- preflight
 
 
@@ -1062,8 +974,8 @@ def test_refused_refresh_parks_after_deadline_and_queue_advances(tmp_path, code)
 
 
 def test_queue_save_os_error_is_a_named_state_error(tmp_path, monkeypatch):
-    from git_gate import automerge_queue
-    from git_gate.automerge_queue import QueueStateError
+    from merge_guard.executor import automerge_queue
+    from merge_guard.executor.automerge_queue import QueueStateError
 
     store = _queue_store(tmp_path)
 
@@ -1126,7 +1038,7 @@ def test_parked_unknown_mergeability_reenters_when_resolved(tmp_path):
 
 
 def test_queue_lock_preserves_body_errors_and_refuses_missing_directory(tmp_path):
-    from git_gate.automerge_queue import QueueStateError
+    from merge_guard.executor.automerge_queue import QueueStateError
 
     store = _queue_store(tmp_path)
     for error in (FileNotFoundError, PermissionError):
@@ -1483,7 +1395,7 @@ def test_missing_active_pr_is_reconciled_before_next_selection(tmp_path):
 
 
 def test_queue_state_rejects_corruption_and_overlapping_pass(tmp_path):
-    from git_gate.automerge_queue import QueueStateError
+    from merge_guard.executor.automerge_queue import QueueStateError
 
     store = _queue_store(tmp_path)
     with store.locked() as state:
@@ -1505,7 +1417,7 @@ def test_queue_state_round_trips_a_product_row_and_rejects_an_unmanaged_one(tmp_
     the two gate-managed checkouts, so its row must survive a save and a read.
     A row for a repository outside the selection still invalidates the state.
     """
-    from git_gate.automerge_queue import QueueStateError
+    from merge_guard.executor.automerge_queue import QueueStateError
 
     store = _queue_store(tmp_path, repositories=("core-repo", "docs-repo", "billing-repo"))
     row = {
@@ -2966,7 +2878,7 @@ def test_automerge_cli_reports_enumeration_failure_after_other_repository_runs(
 
 
 def test_automerge_cli_skips_busy_pass_without_error_alert(monkeypatch, tmp_path, capsys, caplog):
-    from git_gate.automerge_queue import QueueStateError
+    from merge_guard.executor.automerge_queue import QueueStateError
 
     repositories = {name: merge_open_prs.Repository(
         name, tmp_path / name, "forgejo", f"acme/{name}")
@@ -3696,7 +3608,7 @@ def test_an_integrity_stop_on_a_listing_is_logged_once_as_an_integrity_stop(
 def test_a_pass_level_failure_keeps_its_one_existing_error_line(
     monkeypatch, tmp_path, caplog, capsys, failure
 ):
-    from git_gate.automerge_queue import QueueStateError
+    from merge_guard.executor.automerge_queue import QueueStateError
 
     def failing(*args, **kwargs):
         raise RuntimeError("pass failed") if failure == "runtime" else QueueStateError(
@@ -3729,52 +3641,6 @@ def test_a_candidate_level_integrity_stop_adds_no_repository_error_line(
     # The two lines this stop has always left; no third, repository-level one.
     assert errors == ["automerge review failed: core-repo#42 REVIEW_SUPERVISOR_UNAVAILABLE",
                       "automerge integrity stop: core-repo#42 REVIEW_SUPERVISOR_UNAVAILABLE"]
-
-
-class _AcceptingOperations:
-    """The gate operations behind the gate API, answering every read."""
-
-    def candidates(self, repository):
-        return {"ok": True, "pull_requests": []}
-
-    def inspect(self, repository, pull_request):
-        return {"ok": True}
-
-
-def test_every_automerge_alias_passes_the_gate_and_review_watch_validators():
-    """A catalog alias that either validator refuses fails every pass,
-    so check the real catalog, not a list."""
-    from gate_server.application import GateApplication
-    from git_gate.catalog import policy_for
-
-    records = merge_open_prs.load_repositories()
-    repositories = merge_open_prs.resolve_selection(
-        merge_open_prs.automerge_selection(records), records)
-    aliases = [repository.name for repository in repositories]
-
-    assert aliases
-    assert any("." in alias for alias in aliases)  # example.org
-    monitor_spec = importlib.util.spec_from_file_location(
-        "ci_status_monitor_alias_contract",
-        REPO_ROOT / "tools-config" / "scripts" / "harness_ci_status.py")
-    assert monitor_spec is not None and monitor_spec.loader is not None
-    monitor = importlib.util.module_from_spec(monitor_spec)
-    monitor_spec.loader.exec_module(monitor)
-    application = GateApplication(_AcceptingOperations())
-    # The validators are live: a malformed alias is refused by both.
-    with pytest.raises(ValueError):
-        application.candidates("a..b")
-    assert monitor._review_target(
-        {"ci_evidence": {"repository": "acme/a..b", "pull_request": 1}}) is None
-
-    for repository in repositories:
-        alias = repository.name
-        assert policy_for(alias).name.rsplit("/", 1)[-1] == alias
-        assert application.candidates(alias)["ok"] is True
-        assert application.inspect(alias, 1)["ok"] is True
-        assert monitor._review_target(
-            {"ci_evidence": {"repository": repository.forge_repository,
-                             "pull_request": 1}}) == (alias, 1)
 
 
 def test_max_reviews_requires_automerge(capsys):
@@ -4773,7 +4639,7 @@ def test_an_active_row_without_the_settle_marker_loads_and_runs(tmp_path):
     ["a" * 40, "b" * 40, 1.0, 2.0], "a" * 40,
 ])
 def test_a_malformed_settle_marker_is_corrupt_state(tmp_path, marker):
-    from git_gate.automerge_queue import QueueStateError
+    from merge_guard.executor.automerge_queue import QueueStateError
 
     store = _queue_store(tmp_path)
     with store.locked() as state:
@@ -5272,7 +5138,7 @@ def test_a_ci_run_missing_park_ends_when_ci_appears_or_the_head_changes(tmp_path
     ("refreshed", "a"), ("refreshed", None),
 ])
 def test_recovery_markers_round_trip_and_malformed_ones_are_corrupt(tmp_path, field, value):
-    from git_gate.automerge_queue import QueueStateError
+    from merge_guard.executor.automerge_queue import QueueStateError
 
     store = _queue_store(tmp_path)
     active = {"pr": 7, "head": "a" * 40, "base": "b" * 40, "run": [11, 1],
@@ -5388,7 +5254,7 @@ def test_ci_waits_and_the_review_family_never_park_as_stuck(tmp_path, responses,
     ("retained", "FETCH_FAILED"), ("code", "fetch failed"),
 ])
 def test_a_malformed_stuck_count_or_code_is_corrupt_state(tmp_path, field, value):
-    from git_gate.automerge_queue import QueueStateError
+    from merge_guard.executor.automerge_queue import QueueStateError
 
     store = _queue_store(tmp_path)
     row = {"active": {"pr": 1, "head": "a" * 40, "base": "b" * 40, "run": [11, 1],
@@ -5957,7 +5823,7 @@ def test_a_park_from_before_since_is_timed_from_first_sight(tmp_path):
 
 @pytest.mark.parametrize("since", ["1000", -1.0, float("nan"), True])
 def test_queue_state_rejects_a_malformed_park_time(tmp_path, since):
-    from git_gate.automerge_queue import QueueStateError
+    from merge_guard.executor.automerge_queue import QueueStateError
 
     store = _queue_store(tmp_path)
     with store.locked() as state:
@@ -6572,7 +6438,7 @@ def test_queue_state_accepts_a_non_negative_agent_streak(tmp_path, streak):
 
 @pytest.mark.parametrize("streak", [-1, True, False, 1.0, "3", None])
 def test_queue_state_rejects_an_invalid_agent_streak(tmp_path, streak):
-    from git_gate.automerge_queue import QueueStateError
+    from merge_guard.executor.automerge_queue import QueueStateError
 
     store = _queue_store(tmp_path)
     with store.locked() as state:
@@ -7167,7 +7033,7 @@ def test_queue_state_accepts_a_consent_and_rejects_a_malformed_one(tmp_path):
 
 
 def test_consent_reasons_are_the_label_hold_reasons():
-    from git_gate.automerge_queue import CONSENT_REASONS, PARK_OWNERS
+    from merge_guard.executor.automerge_queue import CONSENT_REASONS, PARK_OWNERS
 
     assert CONSENT_REASONS == merge_open_prs.RENOVATE_LABEL_HOLD_REASONS
     assert {PARK_OWNERS[reason] for reason in merge_open_prs.RENOVATE_HOLD_REASONS} == {
@@ -8771,7 +8637,7 @@ def test_v2_journal_round_trips_the_owner_phase_and_selected_attempt(tmp_path, p
     ("prefix_candidate", "f" * 40),
 ])
 def test_v2_journal_refuses_mixed_generations_and_legacy_prefix_inventory(tmp_path, field, value):
-    from git_gate.automerge_queue import QueueStateError
+    from merge_guard.executor.automerge_queue import QueueStateError
 
     store = _queue_store(tmp_path)
     _election_pass(tmp_path, _v2_election_gate(), store, policy="train-v2")
@@ -9233,7 +9099,7 @@ def test_v2_owner_that_is_not_lost_is_never_retired_however_long_it_waits(tmp_pa
 
 
 def test_v2_lost_owner_close_that_fails_keeps_a_storable_reason_and_warns_once(tmp_path, caplog):
-    from git_gate.automerge_queue import TRAIN_CLOSE_REASON
+    from merge_guard.executor.automerge_queue import TRAIN_CLOSE_REASON
 
     clock, store = [1000.0], _queue_store(tmp_path)
     gate = _v2_election_gate({("train_close", "core-repo"): [
@@ -10035,7 +9901,7 @@ def test_a_train_whose_members_all_left_is_closed_not_merged(tmp_path):
                  {"pr": 2, "head": "2" * 40, "candidate": "d" * 40}], "extra": True},
 ])
 def test_a_malformed_train_row_is_corrupt_state_and_stops_the_pass(tmp_path, train):
-    from git_gate.automerge_queue import QueueStateError
+    from merge_guard.executor.automerge_queue import QueueStateError
 
     store = _queue_store(tmp_path)
     row = {"active": {"pr": 1, "head": "1" * 40, "base": "b" * 40, "run": [None, None],
@@ -10070,7 +9936,7 @@ def test_a_well_formed_train_row_round_trips(tmp_path):
 
 @pytest.mark.parametrize("malformed", [[3], [1, 1], "1", [[1]], [True]])
 def test_a_train_row_records_the_members_the_executor_merged(tmp_path, malformed):
-    from git_gate.automerge_queue import QueueStateError
+    from merge_guard.executor.automerge_queue import QueueStateError
 
     store = _queue_store(tmp_path)
     train = {"pr": 900, "branch": "train/bbbbbbbbbbbb-1", "base": "b" * 40, "started": 1.0,
@@ -11721,7 +11587,7 @@ REBASED_STAMPS = (
 def test_rebase_shifts_every_stamp_the_state_validator_knows():
     """downtime must not count against the stall budget (`progress`)
     or a train's own start, as it already does not for the other stamps."""
-    import git_gate.automerge_queue as automerge_queue
+    import merge_guard.executor.automerge_queue as automerge_queue
     source = Path(automerge_queue.__file__).read_text()
     validated = re.findall(r"time_valid\(([^)]*)\)", source)
     assert sorted(validated) == sorted([
@@ -11748,7 +11614,7 @@ def test_rebase_shifts_every_stamp_the_state_validator_knows():
 
 @pytest.mark.parametrize("value", ["soon", -1, None, float("inf")])
 def test_a_malformed_last_pass_is_corrupt_state(tmp_path, value):
-    from git_gate.automerge_queue import QueueStateError
+    from merge_guard.executor.automerge_queue import QueueStateError
 
     store = _queue_store(tmp_path)
     with store.locked() as state:
@@ -11950,7 +11816,7 @@ def test_prefix_siblings_of_the_active_train_are_protected_from_orphan_cleanup(t
 
 @pytest.mark.parametrize("mutation", ["duplicate_pr", "wrong_candidate", "wrong_branch", "short", "bool_position"])
 def test_a_corrupt_prefix_projection_is_rejected_by_the_private_queue(tmp_path, mutation):
-    from git_gate.automerge_queue import QueueStateError
+    from merge_guard.executor.automerge_queue import QueueStateError
 
     store = _queue_store(tmp_path)
     gate = _train_gate()

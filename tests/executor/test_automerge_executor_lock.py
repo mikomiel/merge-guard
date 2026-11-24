@@ -5,8 +5,9 @@ from __future__ import annotations
 import os
 
 import pytest
-from git_gate import automerge_queue
-from git_gate.automerge_queue import QueueStateError, executor_lock
+
+from merge_guard.executor import automerge_queue
+from merge_guard.executor.automerge_queue import QueueStateError, executor_lock
 
 
 @pytest.fixture

@@ -2,28 +2,13 @@
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 from pathlib import Path
 
 import pytest
 
+from merge_guard.executor import merge_open_prs, review_followups
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
-
-SCRIPT_PATH = REPO_ROOT / "tools-config" / "scripts" / "merge_open_prs.py"
-
-def _load_module():
-    spec = importlib.util.spec_from_file_location("merge_open_prs", SCRIPT_PATH)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    # Registered before execution, not after: `@dataclass` resolves its own
-    # class's module out of `sys.modules` while the decorator runs, and a
-    # by-path load that skips this raises an AttributeError on None at import.
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-merge_open_prs = _load_module()
 
 QUEUE_STORE_TYPE = merge_open_prs.QueueStore
 
@@ -34,20 +19,10 @@ def _private_automerge_state(monkeypatch, tmp_path):
     directory.mkdir(mode=0o700)
     monkeypatch.setattr(merge_open_prs, "QueueStore",
                         lambda **kwargs: QUEUE_STORE_TYPE(directory / "automerge.json", **kwargs))
-    # The deployment adapter's reads use their own imported constructor;
-    # isolating only the CLI writer leaves status tests dependent on the real
-    # executor queue.
-    server_adapter = sys.modules.get("gate_server_estate")
-    if server_adapter is not None:
-        monkeypatch.setattr(server_adapter, "QueueStore",
-                            lambda **kwargs: QUEUE_STORE_TYPE(directory / "automerge.json", **kwargs))
     # The deploy marker on the machine running the suite must never
     # pause a test's pass; the marker tests write their own here.
     monkeypatch.setattr(merge_open_prs, "DEPLOY_MARKER_PATH",
                         tmp_path / "deploy-state" / "marker.json")
-    import deploy_chain.state as deploy_state
-    monkeypatch.setattr(deploy_state, "DEPLOY_LOCK_PATH", tmp_path / "deploy.lock")
-    from git_gate import review_followups
     original_status = review_followups.status
     private_journal = tmp_path / "followups"
     private_journal.mkdir(mode=0o700)
