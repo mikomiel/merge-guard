@@ -5576,8 +5576,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--automerge",
         action="store_true",
-        help="merge eligible pull requests of every configured repository "
-             "with exact-head green CI and review",
+        help="merge eligible pull requests of the default repositories and "
+             "configured product-PR repositories with exact-head green CI and review",
     )
     parser.add_argument(
         "--max-reviews",
@@ -5703,7 +5703,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--automerge cannot be combined with interactive batch flags")
     if args.automerge and args.repository:
         parser.error(
-            "--automerge always selects the configured repositories"
+            "--automerge always selects the default repositories and "
+            "configured product-PR repositories"
         )
 
     try:

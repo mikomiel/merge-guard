@@ -40,8 +40,8 @@
       "bytes": 8069
     },
     "merge_guard/executor/merge_open_prs.py": {
-      "sha256": "cac396d06c45129c04e4ac2875767e8ea54037c5ba59516bfaf031bc29628c9b",
-      "bytes": 298322
+      "sha256": "242fe5266dfb8554d66e5c0713aab1d3e428aea9ee544f4e3348bc5ad25d4bc8",
+      "bytes": 298409
     },
     "merge_guard/executor/review_followups.py": {
       "sha256": "7712f76fbc06797aa8322fb799556ca83d75a5088689fe5fcc5239d9c1b2f0c0",

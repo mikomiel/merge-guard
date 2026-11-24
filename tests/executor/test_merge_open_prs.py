@@ -2789,7 +2789,7 @@ def test_automerge_rejects_repository_arguments(capsys):
         merge_open_prs.main(["--automerge", "shop-repo"])
 
     assert exc.value.code == 2
-    assert ("always selects the configured repositories"
+    assert ("always selects the default repositories and configured product-PR repositories"
             in capsys.readouterr().err)
 
 
