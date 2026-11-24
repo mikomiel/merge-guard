@@ -25,7 +25,7 @@ The CI evidence tests prove the re-binding itself against the Actions
 evidence path.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001
 
 import hashlib
 import json

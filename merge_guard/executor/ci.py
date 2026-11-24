@@ -953,9 +953,7 @@ def progress_trust_ok(
         return False
     if head_sha is not None and run.get("head_sha") != head_sha:
         return False
-    if base_sha is not None and run_base != base_sha:
-        return False
-    return True
+    return not (base_sha is not None and run_base != base_sha)
 
 
 # --- evidence assembly ------------------------------------------------------
@@ -1728,8 +1726,8 @@ def _job_timing(job: dict[str, object]) -> dict[str, object]:
     duration_seconds: int | None = None
     if started_at is not None and completed_at is not None:
         try:
-            start = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
-            end = datetime.fromisoformat(completed_at.replace("Z", "+00:00"))
+            start = datetime.fromisoformat(started_at.replace("Z", "+00:00"))  # noqa: FURB162
+            end = datetime.fromisoformat(completed_at.replace("Z", "+00:00"))  # noqa: FURB162
         except ValueError:
             duration_seconds = None
         else:
@@ -1755,7 +1753,7 @@ def _instant(value: object) -> datetime | None:
     if not isinstance(value, str) or not value:
         return None
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))  # noqa: FURB162
     except ValueError:
         return None
     return parsed if parsed.tzinfo is not None else None
@@ -2339,8 +2337,8 @@ def derive_verdict(evidence: dict[str, object]) -> tuple[str, str]:
             # is the one worth spelling out rather than leaving as a code.
             return (
                 "unavailable",
-                "CI: this lane's head is not its branch's head, so no run "
-                "answers for it (CI_LANE_HEAD_MISMATCH)",
+                ("CI: this lane's head is not its branch's head, so no run "
+                "answers for it (CI_LANE_HEAD_MISMATCH)"),
             )
         if reason == "CI_PROFILE_MISSING":
             # the second unavailable cause with somewhere to go. A
@@ -2351,10 +2349,10 @@ def derive_verdict(evidence: dict[str, object]) -> tuple[str, str]:
             # accepts.
             return (
                 "unavailable",
-                f"CI:{_concluded_clause(evidence)} no accepted profile"
+                (f"CI:{_concluded_clause(evidence)} no accepted profile"
                 f"{suffix}. Republish a new head; the workflow that judged "
                 "this head has no c1/c2/c3 identity job "
-                "(CI_PROFILE_MISSING)",
+                "(CI_PROFILE_MISSING)"),
             )
         return "unavailable", f"CI: unavailable ({named})"
     # An unrecognised result is reported as unavailable rather than assumed

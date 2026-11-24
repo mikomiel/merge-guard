@@ -147,7 +147,7 @@ def test_a_running_pass_makes_the_reopen_change_nothing(queue, capsys):
 
 
 def test_an_unparked_pr_can_be_reopened(queue, capsys):
-    store, _application, bridge, _answers = queue
+    store, _application, bridge, _answers = queue  # noqa: RUF059
 
     assert merge_open_prs.main(["--reopen-review", "7", "--yes", "--reason", REASON,
                                 "core-repo"]) == 0

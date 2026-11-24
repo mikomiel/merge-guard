@@ -14,9 +14,10 @@ import re
 import stat
 import tempfile
 import time
+from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Generator, Iterable
+from typing import Any
 
 STATE_PATH = Path("/var/lib/merge-guard/automerge.json")
 EXECUTOR_LOCK_PATH = STATE_PATH.with_name("automerge.lock")

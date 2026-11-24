@@ -287,7 +287,7 @@ class CleanRefreshMixin:
         # too so that adding the flag later cannot silently widen what the
         # digest claims to have read.
         if any(
-            line.startswith("Binary files ") or line.startswith("GIT binary patch")
+            line.startswith(("Binary files ", "GIT binary patch"))
             for line in lines
         ):
             return None

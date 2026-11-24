@@ -38,7 +38,7 @@ class _Clock:
 
 def test_busy_lock_without_wait_raises_at_once(lock_path):
     clock = _Clock()
-    with executor_lock(lock_path):
+    with executor_lock(lock_path):  # noqa: SIM117
         with pytest.raises(QueueStateError, match="AUTOMERGE_PASS_BUSY"):
             with executor_lock(lock_path, clock=clock, sleep=clock.sleep):
                 pass
@@ -66,7 +66,7 @@ def test_wait_acquires_once_the_holder_releases_within_the_deadline(lock_path):
 
 def test_wait_past_the_deadline_raises_busy_without_overshooting(lock_path):
     clock = _Clock()
-    with executor_lock(lock_path):
+    with executor_lock(lock_path):  # noqa: SIM117
         with pytest.raises(QueueStateError, match="AUTOMERGE_PASS_BUSY"):
             with executor_lock(
                 lock_path, wait_seconds=2.5, poll_seconds=1, clock=clock, sleep=clock.sleep,
@@ -76,7 +76,7 @@ def test_wait_past_the_deadline_raises_busy_without_overshooting(lock_path):
 
 
 def test_lock_is_released_when_the_body_raises(lock_path):
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError):  # noqa: SIM117
         with executor_lock(lock_path):
             raise RuntimeError("boom")
     with executor_lock(lock_path):
@@ -99,14 +99,14 @@ def test_descriptor_is_not_inheritable_by_children(lock_path, monkeypatch):
 
 
 def test_missing_directory_is_unavailable(tmp_path):
-    with pytest.raises(QueueStateError, match="AUTOMERGE_STATE_DIRECTORY_UNAVAILABLE"):
+    with pytest.raises(QueueStateError, match="AUTOMERGE_STATE_DIRECTORY_UNAVAILABLE"):  # noqa: SIM117
         with executor_lock(tmp_path / "absent" / "automerge.lock"):
             pass
 
 
 def test_group_readable_directory_is_unsafe(lock_path):
     lock_path.parent.chmod(0o750)
-    with pytest.raises(QueueStateError, match="AUTOMERGE_STATE_DIRECTORY_UNSAFE"):
+    with pytest.raises(QueueStateError, match="AUTOMERGE_STATE_DIRECTORY_UNSAFE"):  # noqa: SIM117
         with executor_lock(lock_path):
             pass
 
@@ -115,7 +115,7 @@ def test_symlinked_lock_file_is_unavailable(lock_path):
     target = lock_path.parent / "elsewhere"
     target.write_text("")
     lock_path.symlink_to(target)
-    with pytest.raises(QueueStateError, match="AUTOMERGE_LOCK_UNAVAILABLE"):
+    with pytest.raises(QueueStateError, match="AUTOMERGE_LOCK_UNAVAILABLE"):  # noqa: SIM117
         with executor_lock(lock_path):
             pass
 
@@ -124,6 +124,6 @@ def test_hard_linked_lock_file_is_unsafe(lock_path):
     lock_path.write_text("")
     lock_path.chmod(0o600)
     os.link(lock_path, lock_path.parent / "second-name")
-    with pytest.raises(QueueStateError, match="AUTOMERGE_STATE_FILE_UNSAFE"):
+    with pytest.raises(QueueStateError, match="AUTOMERGE_STATE_FILE_UNSAFE"):  # noqa: SIM117
         with executor_lock(lock_path):
             pass

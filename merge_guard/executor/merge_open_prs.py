@@ -81,12 +81,13 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from .automerge_queue import (
     HOLD_ID,
@@ -636,7 +637,7 @@ def load_repositories(repos_yaml: Path = REPOS_YAML) -> dict[str, Repository]:
     return records
 
 
-def automerge_selection(records: dict[str, "Repository"]) -> list[str]:
+def automerge_selection(records: dict[str, Repository]) -> list[str]:
     """Repository names `--automerge` visits, in the order it visits them.
 
     `DEFAULT_REPOSITORIES` first, then every record the catalog marks for
@@ -1655,7 +1656,7 @@ class _ReviewBudget:
             repository, pr = ahead.pop(running)
             try:
                 reviewed = self._settle(repository, running)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 reviewed = {"ok": False, "code": exc.code if isinstance(exc, GateError)
                             else f"REVIEW_RAISED:{type(exc).__name__}"}
                 self.lookahead_attempted.add((repository, pr))
@@ -1753,7 +1754,7 @@ class _ReviewBudget:
                 # records each lookahead outcome.
                 try:
                     code = self._settle(repository, running).get("code")
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     code = f"REVIEW_RAISED:{type(exc).__name__}"
                 LOGGER.warning("automerge: %s#%s review ended after a stop during it: %s",
                                repository, pr, code)
@@ -1869,13 +1870,13 @@ def _automerge_candidate(
             return _perform_refresh(application, repository, pr, inspected, refresh_budget)
         return {"pr": pr, "outcome": "retained",
                 "reason": str(inspected["blocking_reason"])}
-    if inspected.get("ci_state") != "green":
-        # A failed narrowed run of an insufficient profile is red:
-        # no review is spent on it, and `_park_reason` parks it `ci_failed`.
-        if (inspected.get("blocking_reason") != "CI_PROFILE_INSUFFICIENT"
-                or _failed_run(inspected)):
-            return {"pr": pr, "outcome": "retained",
-                    "reason": str(inspected.get("blocking_reason") or "PR_CI_NOT_GREEN")}
+    # A failed narrowed run of an insufficient profile is red:
+    # no review is spent on it, and `_park_reason` parks it `ci_failed`.
+    if (inspected.get("ci_state") != "green"
+            and (inspected.get("blocking_reason") != "CI_PROFILE_INSUFFICIENT"
+                 or _failed_run(inspected))):
+        return {"pr": pr, "outcome": "retained",
+                "reason": str(inspected.get("blocking_reason") or "PR_CI_NOT_GREEN")}
     if inspected.get("mergeable") is False:
         return {"pr": pr, "outcome": "retained", "reason": "PR_NOT_MERGEABLE"}
     if inspected.get("mergeable") is None and "mergeable" in inspected:
@@ -2002,7 +2003,7 @@ def _comment_rereview(application: Any, repository: Repository, pr: int, head: s
             application, repository.name, pr, head, str(inspected["agent_comment_review_base"]),
             f"{executor_run_prefix}:{repository.name}:{pr}",
         )
-    except Exception as exc:  # uncertain dispatch or transport
+    except Exception as exc:  # noqa: BLE001 - uncertain dispatch or transport
         result = {**_candidate_exception(pr, exc), "comment_rereview": True}
         return result, _park_reason(result, inspected) or "changes_requested"
     if reviewed.get("code") in _NO_NEW_REVIEW_CODES:
@@ -2061,7 +2062,7 @@ def _inspect_candidate(application: Any, repository: Repository, pr: int) -> dic
     """Normalize candidate read failures to the gate inspect envelope."""
     try:
         return application.inspect(repository.name, pr)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         return {"ok": False, "code": _candidate_exception(pr, exc)["reason"]}
 
 
@@ -2228,7 +2229,7 @@ def _recovery_refresh(
     save()
     try:
         return _perform_refresh(application, repository, pr, inspected, refresh_budget)
-    except Exception as exc:  # uncertain dispatch: the head read next pass decides
+    except Exception as exc:  # noqa: BLE001 - uncertain dispatch: next read decides
         return _candidate_exception(pr, exc)
 
 
@@ -2367,7 +2368,7 @@ def _mark_candidate(application: Any, repository: Repository, pr: int,
         return None, False
     try:
         marked = application.mark_candidate(repository.name, pr, True)
-    except Exception as exc:  # uncertain write: the next read decides
+    except Exception as exc:  # noqa: BLE001 - uncertain write: the next read decides
         return _candidate_exception(pr, exc), False
     if not marked.get("ok"):
         return {"pr": pr, "outcome": "retained",
@@ -2391,7 +2392,7 @@ def _clear_candidate(application: Any, repository: Repository, pr: int,
         return
     try:
         cleared = application.mark_candidate(repository.name, pr, False)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         LOGGER.warning("automerge: %s#%s merge-candidate mark not cleared: %s",
                        repository.name, pr, type(exc).__name__)
         return
@@ -2414,7 +2415,7 @@ def _rerun_lost_ci(application: Any, repository: Repository, pr: int) -> dict[st
         answer = application.rerun_lost(repository.name, pr)
     except QueueStateError:
         raise
-    except Exception as exc:  # the gate or its forge call failed: park as before
+    except Exception as exc:  # noqa: BLE001 - gate or forge call failed: park as before
         LOGGER.warning("automerge: %s#%s lost-job rerun not asked: %s",
                        repository.name, pr, type(exc).__name__)
         return None
@@ -2866,8 +2867,8 @@ def _queue_descriptions(
             details = parked_details(parked, row.get("consented", {}).get(str(pr)))
             consent = (f" consented={details['consented_head']} hold={details['hold_label']}"
                        if "consented_head" in details else "")
-            descriptions[pr] = (f"queue=parked reason={details['reason']} "
-                                f"owner={details['owner']} pos=-{consent}",
+            descriptions[pr] = ((f"queue=parked reason={details['reason']} "
+                                f"owner={details['owner']} pos=-{consent}"),
                                 None if parked["reason"] in HOLD_PARK_REASONS
                                 else parked["head"])
         else:
@@ -2913,7 +2914,7 @@ def _publish_queue(
     result: dict[str, Any]
     try:
         result = application.queue_status(repository.name, descriptions, dedup)
-    except Exception as exc:  # metadata only: the pass must still save its state
+    except Exception as exc:  # noqa: BLE001 - metadata only: pass must still save state
         result = {"ok": False, "code": _candidate_exception(0, exc)["reason"]}
     if not result.get("ok"):
         LOGGER.warning("automerge queue status not published: %s %s",
@@ -2978,7 +2979,7 @@ def _publish_hold(
     except QueueStateError as exc:
         if str(exc) != "AUTOMERGE_PASS_BUSY":
             LOGGER.warning("automerge hold not published: %s", exc)
-    except Exception as exc:  # metadata only: the hold itself must stand
+    except Exception as exc:  # noqa: BLE001 - metadata only: the hold itself must stand
         LOGGER.warning("automerge hold not published: %s", type(exc).__name__)
 
 
@@ -3142,12 +3143,12 @@ def _park_held(
             # park only records it, and `_advance_train` merges the members
             # ahead of the held one and then closes the train.
             keep_train = "train" in active and holds[pr] in LABEL_HOLD_REASONS
-            if "train" in active and not keep_train:
-                # A held leader takes its train with it: the slot it frees
-                # must not leave an open train PR nothing drives any more.
-                if not _close_train(application, repository, active["train"], "RENOVATE_HOLD",
-                                    summaries, "closed", None):
-                    return True
+            # A held leader takes its train with it: the slot it frees
+            # must not leave an open train PR nothing drives any more.
+            if ("train" in active and not keep_train
+                    and not _close_train(application, repository, active["train"],
+                                         "RENOVATE_HOLD", summaries, "closed", None)):
+                return True
             record = {"head": active["head"], "base": active["base"], "run": active["run"]}
             if not keep_train:
                 _clear_candidate(application, repository, pr)
@@ -3480,7 +3481,7 @@ def _review_ahead(
                     budget, repository.name, pr, str(inspected["head_sha"]),
                     str(base), f"{executor_run_prefix}:{repository.name}:{pr}",
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 reviewed = None
                 result = {**_candidate_exception(pr, exc), "review_ahead": True}
             else:
@@ -3645,7 +3646,7 @@ def _adopt_orphan_v2_owner(
         return "occupied"
     try:
         observed = application.train_inspect(repository.name, pr)
-    except Exception as exc:  # unreadable is not proof of waste
+    except Exception as exc:  # noqa: BLE001 - unreadable is not proof of waste
         code = exc.code if isinstance(exc, GateError) else None
         if code in {"TRAIN_INVALID", "REMOTE_HEAD_INVALID"}:
             return "invalid"
@@ -3779,7 +3780,7 @@ def _form_train(
     except _DeployYield:
         # The budget's deployment checkpoint yields before the gate is called.
         raise
-    except Exception as exc:  # uncertain dispatch: the gate may have pushed
+    except Exception as exc:  # noqa: BLE001 - uncertain dispatch: gate may have pushed
         refresh_budget.spent = True
         built = {"ok": False, "code": _candidate_exception(pr, exc)["reason"]}
     code = str(built.get("code") or "TRAIN_BUILD_FAILED")
@@ -3875,7 +3876,7 @@ def _close_train(
         train["phase"] = "cleanup"
     try:
         closed = application.train_close(repository.name, train["pr"], reason)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         closed = {"ok": False, "code": _candidate_exception(train["pr"], exc)["reason"]}
     journal = _train_journal(train, outcome, candidate_tree=candidate_tree, reason=reason)
     detail = closed.get("detail")
@@ -3996,7 +3997,7 @@ def _advance_train(
         return release(cleanup["reason"], cleanup["outcome"])
     try:
         observed = application.train_inspect(repository.name, train["pr"])
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         observed = {"ok": False, "code": _candidate_exception(train["pr"], exc)["reason"]}
 
     if not observed.get("ok"):
@@ -4130,7 +4131,7 @@ def _advance_train(
             merged = _settled_train_member_merge(
                 application, repository, train, member, now,
                 active["wait_since"] if full else None)
-        except Exception as exc:  # uncertain dispatch: the next pass re-derives
+        except Exception as exc:  # noqa: BLE001 - uncertain dispatch
             result = {**_candidate_exception(member["pr"], exc), "train_pr": train["pr"]}
             stop = _record_automerge_result(result, repository, summaries)
             journal = _train_journal(
@@ -4594,7 +4595,7 @@ def _run_automerge_pass(
                         break
                     try:
                         closed = application.train_close(repository.name, pr, "TRAIN_ORPHANED")
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001
                         closed = {"ok": False, "code": _candidate_exception(pr, exc)["reason"]}
                     journal: dict[str, Any] = {"pr": pr, "outcome": "closed"}
                     if not closed.get("ok"):
@@ -5188,7 +5189,7 @@ def _run_automerge_pass(
                                         repository.name, pr)
                     except _TrainStop:
                         break  # This PR stays active; nothing more is written.
-                    except Exception as exc:  # uncertain dispatch or transport: keep active
+                    except Exception as exc:  # noqa: BLE001 - uncertain dispatch
                         result = _candidate_exception(pr, exc)
                         dispatch_error = True
                     if marked_now:

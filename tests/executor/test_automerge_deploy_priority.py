@@ -337,7 +337,7 @@ def test_a_yield_before_any_work_keeps_the_gap_for_the_next_pass(
 
 
 def _iso(seconds_ago: float) -> str:
-    return datetime.fromtimestamp(time.time() - seconds_ago, timezone.utc).isoformat(
+    return datetime.fromtimestamp(time.time() - seconds_ago, timezone.utc).isoformat(  # noqa: UP017
         timespec="seconds")
 
 

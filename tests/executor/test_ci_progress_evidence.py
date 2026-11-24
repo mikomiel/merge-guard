@@ -22,7 +22,7 @@ sys.path.insert(
     0, str(Path(__file__).resolve().parents[3] / "tools-config" / "scripts")
 )
 
-from merge_guard.executor import ci  # noqa: E402
+from merge_guard.executor import ci
 
 
 class RunLifecycleTests(unittest.TestCase):

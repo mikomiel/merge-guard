@@ -7,11 +7,16 @@ import json
 import os
 import re
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .automerge_queue import STATE_PATH, QueueStateError, _private_directory, _regular_private
+from .automerge_queue import (
+    STATE_PATH,
+    QueueStateError,
+    _private_directory,
+    _regular_private,
+)
 
 ROOT = STATE_PATH.parent / "review-followups"
 MAX_BYTES = 2 * 1024 * 1024
@@ -107,7 +112,7 @@ def discovery_checkpoint(root: Path = ROOT) -> tuple[Path, dict[str, Any]]:
         value = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         value = {"schema": "review-followups-discovery.v1",
-                 "activated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+                 "activated_at": datetime.now(UTC).replace(microsecond=0).isoformat(),
                  "cursor": "", "next_phase": "discover"}
         save(path, value)
     if (not isinstance(value, dict) or value.get("schema") != "review-followups-discovery.v1"

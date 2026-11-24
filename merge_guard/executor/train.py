@@ -1421,7 +1421,7 @@ class TrainOperationsMixin:
                 or not isinstance(label, str)
                 or _train_branch_parts(label) is None
                 or _train_branch_mode(label) != TRAIN_V2_POLICY):
-            raise
+            raise  # noqa: PLE0704 - re-raises the GateError train_close is handling
         pull = replace(pull, head=label)
         if lost:
             # As for a closed owner in `_train_pull`: the chain base must be an

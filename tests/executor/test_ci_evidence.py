@@ -50,12 +50,12 @@ gate = _iu.module_from_spec(_spec)
 sys.modules[_spec.name] = gate
 _spec.loader.exec_module(gate)
 
-from git_gate import (  # noqa: E402
-    ci,  # noqa: E402 -- after the by-path shim load, as in sibling gate tests
-    gate_backend_forgejo,  # noqa: E402 -- the one backend that translates rather than fetches
+from git_gate import (
+    ci,  # after the by-path shim load, as in sibling gate tests
+    gate_backend_forgejo,  # the one backend that translates rather than fetches
 )
-from git_gate import (  # noqa: E402
-    forge as gate_forge,  # noqa: E402 -- the same module instance the shim's gate uses
+from git_gate import (
+    forge as gate_forge,  # the same module instance the shim's gate uses
 )
 
 FORGEJO_LAUNCHER = ci.FORGEJO_LAUNCHER_PATH
@@ -1087,7 +1087,7 @@ class EvidenceStateMappingTests(unittest.TestCase):
     """The four-state mapping, row by row. Only the four states may ever
     appear in ``result``; pending is not a fifth state."""
 
-    ALLOWED_RESULTS = {"PASS", "FAIL", "NOT_RUN", "UNAVAILABLE"}
+    ALLOWED_RESULTS = {"PASS", "FAIL", "NOT_RUN", "UNAVAILABLE"}  # noqa: RUF012
 
     def test_pending_is_not_a_fifth_state(self) -> None:
         queued = evaluate(run_record(status="queued", conclusion=None))
@@ -2863,7 +2863,7 @@ class RedactionTests(unittest.TestCase):
         self.assertIn("plain", text)
 
     def test_redaction_count_is_per_match(self) -> None:
-        log = "a ghp_%s and ghp_%s\n" % ("A" * 36, "B" * 36)
+        log = "a ghp_%s and ghp_%s\n" % ("A" * 36, "B" * 36)  # noqa: UP031
         _text, count = ci.sanitize_and_redact(log)
         self.assertEqual(count, 2)
 
@@ -3016,7 +3016,7 @@ class _ActionsBackend:
     SHA and 404 otherwise; ``runs_api_failure`` makes the runs lookup fail.
     """
 
-    state: dict[str, object] = {}
+    state: dict[str, object] = {}  # noqa: RUF012
 
     @classmethod
     def list_pulls(cls, runner, cwd, forge_repo, page, page_size):
@@ -3169,7 +3169,7 @@ class _ForgejoRawBackend:
     reader were deleted.
     """
 
-    state: dict[str, object] = {}
+    state: dict[str, object] = {}  # noqa: RUF012
 
     # The two non-Actions reads are the ordinary ones; only the Actions
     # protocol is under test here.
@@ -3331,7 +3331,7 @@ class ForgejoStatusTranslationTests(unittest.TestCase):
 
     # The expected mapping, restated here rather than imported from the
     # backend: a test that reads the table it is checking passes for any table.
-    EXPECTED: dict[str, tuple[str, str | None]] = {
+    EXPECTED: dict[str, tuple[str, str | None]] = {  # noqa: RUF012
         "success": ("completed", "success"),
         "failure": ("completed", "failure"),
         "cancelled": ("completed", "cancelled"),
@@ -4247,7 +4247,7 @@ class ForgejoPullRequestBindingTests(unittest.TestCase):
         self.assertEqual(
             endpoints,
             [
-                "/repos/acme/core-repo/actions/runs?page=1&limit=20&"
+                "/repos/acme/core-repo/actions/runs?page=1&limit=20&"  # noqa: ISC004
                 f"head_sha={'a' * 40}&workflow_id=checks.yml",
                 "/repos/acme/core-repo/actions/tasks?page=1&limit=50",
             ],
@@ -4270,7 +4270,7 @@ class ForgejoPullRequestBindingTests(unittest.TestCase):
         self.assertEqual(
             [argv[4] for argv in argvs],
             [
-                "/repos/acme/core-repo/actions/runs?page=1&limit=20&"
+                "/repos/acme/core-repo/actions/runs?page=1&limit=20&"  # noqa: ISC004
                 f"head_sha={'a' * 40}&workflow_id=checks.yml",
                 "/repos/acme/core-repo/actions/tasks?page=1&limit=50",
                 "/repos/acme/core-repo/actions/tasks?page=2&limit=50",
@@ -5234,7 +5234,7 @@ class CiStatusProjectionRealGitTests(_RealGitEvidenceCase):
             reads.append(run_id)
             return _Completed(json.dumps(unfinished if run_id == 7002 else jobs_payload()))
 
-        with mock.patch.dict(gate._FORGE_BACKENDS, {"forgejo": _ActionsBackend}):
+        with mock.patch.dict(gate._FORGE_BACKENDS, {"forgejo": _ActionsBackend}):  # noqa: SIM117
             with mock.patch.object(_ActionsBackend, "actions_run_jobs", side_effect=read_jobs):
                 result = self._gate(self._task_wt).execute("ci-status")
         self.assertEqual(result["verdict"], "green")
@@ -6539,7 +6539,7 @@ class FailureEvidenceRealGitTests(_RealGitEvidenceCase):
                 run = _dict(_list(_ActionsBackend.state["runs"])[0])
                 _set_pr_base_sha(run, tested_base)
                 run.update(overrides)
-                with mock.patch.dict(gate._FORGE_BACKENDS, {"forgejo": _ActionsBackend}):
+                with mock.patch.dict(gate._FORGE_BACKENDS, {"forgejo": _ActionsBackend}):  # noqa: SIM117
                     with mock.patch.object(_ActionsBackend, "actions_job_logs") as logs:
                         result = self._gate(self._task_wt).execute("ci-status")
                 self.assertNotIn("ci_progress", result)
@@ -6558,7 +6558,7 @@ class FailureEvidenceRealGitTests(_RealGitEvidenceCase):
                 # into a proven immutable base or release any log content.
                 _ActionsBackend.state["historical_base_commit"] = tested_base
                 _ActionsBackend.state["file_probes"] = []
-                with mock.patch.dict(gate._FORGE_BACKENDS, {"forgejo": _ActionsBackend}):
+                with mock.patch.dict(gate._FORGE_BACKENDS, {"forgejo": _ActionsBackend}):  # noqa: SIM117
                     with mock.patch.object(_ActionsBackend, "actions_job_logs") as logs:
                         result = self._gate(self._task_wt).execute("ci-status")
                 self.assertEqual(result["verdict"], "pending")
@@ -6576,7 +6576,7 @@ class FailureEvidenceRealGitTests(_RealGitEvidenceCase):
         tested_base = "9" * 40
         run = _dict(_list(_ActionsBackend.state["runs"])[0])
         _set_pr_base_sha(run, tested_base)
-        with mock.patch.dict(gate._FORGE_BACKENDS, {"forgejo": _ActionsBackend}):
+        with mock.patch.dict(gate._FORGE_BACKENDS, {"forgejo": _ActionsBackend}):  # noqa: SIM117
             with mock.patch.object(_ActionsBackend, "actions_job_logs") as logs:
                 result = self._gate(self._task_wt).execute("ci-status")
         self.assertEqual(result["verdict"], "pending")
@@ -6595,7 +6595,7 @@ class FailureEvidenceRealGitTests(_RealGitEvidenceCase):
         tested_base = "9" * 40
         _set_pr_base_sha(run, tested_base)
         _ActionsBackend.state["historical_base_commit"] = tested_base
-        with mock.patch.dict(gate._FORGE_BACKENDS, {"forgejo": _ActionsBackend}):
+        with mock.patch.dict(gate._FORGE_BACKENDS, {"forgejo": _ActionsBackend}):  # noqa: SIM117
             with mock.patch.object(_ActionsBackend, "actions_job_logs") as logs:
                 result = self._gate(self._task_wt).execute("ci-status")
         self.assertEqual(result["verdict"], "pending")
@@ -6944,13 +6944,13 @@ class RefChecksRealGitTests(_RealGitEvidenceCase):
         self.assertEqual(result["check_runs"], [])
 
     def test_empty_ref_fails_closed(self):
-        with mock.patch("sys.stdin", io.StringIO(json.dumps({"ref": "   "}))):
+        with mock.patch("sys.stdin", io.StringIO(json.dumps({"ref": "   "}))):  # noqa: SIM117
             with self.assertRaises(gate.GateError) as raised:
                 self._gate(self._task_wt).execute("ref-checks")
         self.assertEqual(raised.exception.code, "REF_CHECKS_REF_REQUIRED")
 
     def test_malformed_stdin_fails_closed(self):
-        with mock.patch("sys.stdin", io.StringIO("not json")):
+        with mock.patch("sys.stdin", io.StringIO("not json")):  # noqa: SIM117
             with self.assertRaises(gate.GateError) as raised:
                 self._gate(self._task_wt).execute("ref-checks")
         self.assertEqual(raised.exception.code, "REF_CHECKS_STDIN_INVALID")
@@ -6975,7 +6975,7 @@ class RefChecksRealGitTests(_RealGitEvidenceCase):
             "the fixture must actually exceed the ceiling, or this test "
             "asserts nothing",
         )
-        with mock.patch("sys.stdin", io.StringIO(payload)):
+        with mock.patch("sys.stdin", io.StringIO(payload)):  # noqa: SIM117
             with self.assertRaises(gate.GateError) as raised:
                 self._gate(self._task_wt).execute("ref-checks")
         self.assertEqual(raised.exception.code, "REF_CHECKS_STDIN_TOO_LARGE")
@@ -6992,7 +6992,7 @@ class RefChecksRealGitTests(_RealGitEvidenceCase):
         self.assertLessEqual(
             len(payload.encode("utf-8")), gate.REF_CHECKS_INPUT_MAX_BYTES
         )
-        with mock.patch("sys.stdin", io.StringIO(payload)):
+        with mock.patch("sys.stdin", io.StringIO(payload)):  # noqa: SIM117
             with mock.patch.dict(gate._FORGE_BACKENDS, {"forgejo": _ActionsBackend}):
                 result = self._gate(self._task_wt).execute("ref-checks")
         self.assertTrue(result["ok"])
@@ -7001,7 +7001,7 @@ class RefChecksRealGitTests(_RealGitEvidenceCase):
         """Defense in depth: never let a ref value be mistaken for a git
         flag, even though the actual git invocation never uses shell=True
         and always passes an explicit argv list."""
-        with mock.patch("sys.stdin", io.StringIO(json.dumps({"ref": "--upload-pack=x"}))):
+        with mock.patch("sys.stdin", io.StringIO(json.dumps({"ref": "--upload-pack=x"}))):  # noqa: SIM117
             with self.assertRaises(gate.GateError) as raised:
                 self._gate(self._task_wt).execute("ref-checks")
         self.assertEqual(raised.exception.code, "REF_CHECKS_REF_INVALID")
@@ -7019,7 +7019,7 @@ class RefChecksRealGitTests(_RealGitEvidenceCase):
 
         self._push_and_stub_pull()
         stdin_payload = json.dumps({"ref": "main"})
-        with mock.patch("sys.stdin", io.StringIO(stdin_payload)):
+        with mock.patch("sys.stdin", io.StringIO(stdin_payload)):  # noqa: SIM117
             with mock.patch.dict(gate._FORGE_BACKENDS, {"forgejo": _ActionsBackend}):
                 result = self._gate(self._checkout).execute("ref-checks", self.ALIAS)
         self.assertTrue(result["ok"])
@@ -7034,7 +7034,7 @@ class RefChecksRealGitTests(_RealGitEvidenceCase):
     def test_the_lane_form_still_refuses_a_cwd_that_owns_no_lane(self):
         """Widening the alias form must not widen the lane form with it."""
 
-        with mock.patch("sys.stdin", io.StringIO(json.dumps({"ref": "main"}))):
+        with mock.patch("sys.stdin", io.StringIO(json.dumps({"ref": "main"}))):  # noqa: SIM117
             with self.assertRaises(gate.GateError) as raised:
                 self._gate(self._checkout).execute("ref-checks")
         self.assertEqual(raised.exception.code, "WORKTREE_CONTEXT_MISMATCH")

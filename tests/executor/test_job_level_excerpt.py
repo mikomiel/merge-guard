@@ -22,7 +22,7 @@ sys.path.insert(
     0, str(Path(__file__).resolve().parents[3] / "tools-config" / "scripts")
 )
 
-from merge_guard.executor import ci  # noqa: E402
+from merge_guard.executor import ci
 
 
 def _forgejo_job(job_id: int, name: str) -> dict[str, object]:

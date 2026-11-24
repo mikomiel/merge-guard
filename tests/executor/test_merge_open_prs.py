@@ -1042,12 +1042,12 @@ def test_queue_lock_preserves_body_errors_and_refuses_missing_directory(tmp_path
 
     store = _queue_store(tmp_path)
     for error in (FileNotFoundError, PermissionError):
-        with pytest.raises(error):
+        with pytest.raises(error):  # noqa: SIM117
             with store.locked():
                 raise error("body")
         with store.locked():
             pass  # The previous exception released the file lock.
-    with pytest.raises(QueueStateError, match="AUTOMERGE_STATE_DIRECTORY_UNAVAILABLE"):
+    with pytest.raises(QueueStateError, match="AUTOMERGE_STATE_DIRECTORY_UNAVAILABLE"):  # noqa: SIM117
         with QUEUE_STORE_TYPE(tmp_path / "absent" / "automerge.json",
                               repositories=("core-repo",)).locked():
             pass
@@ -1401,11 +1401,11 @@ def test_queue_state_rejects_corruption_and_overlapping_pass(tmp_path):
     with store.locked() as state:
         state["repositories"]["core-repo"] = {"active": None, "parked": {}}
         store.save(state)
-        with pytest.raises(QueueStateError, match="AUTOMERGE_PASS_BUSY"):
+        with pytest.raises(QueueStateError, match="AUTOMERGE_PASS_BUSY"):  # noqa: SIM117
             with store.locked():
                 pass
     store.path.write_text("{corrupt", encoding="utf-8")
-    with pytest.raises(QueueStateError, match="AUTOMERGE_STATE_INVALID"):
+    with pytest.raises(QueueStateError, match="AUTOMERGE_STATE_INVALID"):  # noqa: SIM117
         with store.locked():
             pass
 
@@ -3254,7 +3254,7 @@ def test_automerge_runs_past_a_stale_marker_and_warns(monkeypatch, tmp_path, cap
 
 
 def _iso(seconds_ago: float) -> str:
-    return datetime.fromtimestamp(time.time() - seconds_ago, timezone.utc).isoformat(
+    return datetime.fromtimestamp(time.time() - seconds_ago, timezone.utc).isoformat(  # noqa: UP017
         timespec="seconds")
 
 
@@ -3424,7 +3424,7 @@ def test_remote_deploy_intent_during_inspection_prevents_the_next_action(
         observed = original(*args, **kwargs)
         marker.write_text(json.dumps({
             "schema": "deploy-marker.v1", "state": "running", "origin": "remote-origin",
-            "plan_id": "remote-plan", "claimed_at": datetime.now(timezone.utc).isoformat(),
+            "plan_id": "remote-plan", "claimed_at": datetime.now(timezone.utc).isoformat(),  # noqa: UP017
         }))
         return observed
 
@@ -3738,7 +3738,7 @@ def test_a_malformed_pass_deadline_environment_is_ignored_with_a_warning(
         assert _automerge_main_kwargs(monkeypatch, tmp_path, []) == [{}]
     assert [record.getMessage() for record in caplog.records
             if "GATE_AUTOMERGE_PASS_DEADLINE_SECONDS" in record.getMessage()] == [
-        f"automerge: ignoring GATE_AUTOMERGE_PASS_DEADLINE_SECONDS={environment!r}: "
+        f"automerge: ignoring GATE_AUTOMERGE_PASS_DEADLINE_SECONDS={environment!r}: "  # noqa: ISC004
         "not a positive integer; the pass runs without a deadline"]
 
 
@@ -5241,7 +5241,7 @@ def test_ci_waits_and_the_review_family_never_park_as_stuck(tmp_path, responses,
     first = responses.get(("inspect", "core-repo", 1))
     if first is not None:
         responses = {**responses, ("inspect", "core-repo", 2): first}
-    store, gate, run = _stuck_world(tmp_path, responses)
+    store, gate, run = _stuck_world(tmp_path, responses)  # noqa: RUF059
     for _ in range(merge_open_prs.STUCK_PASS_LIMIT + 1):
         assert run()["results"] == [{"pr": 1, "outcome": "retained", "reason": reason}]
     row = store.read()["repositories"]["core-repo"]
@@ -6964,7 +6964,7 @@ def test_a_held_renovate_pr_merged_outside_the_queue_is_warned_once(
         merge_open_prs.run_automerge_pass([_core_repo(tmp_path)], gate, queue_store=store)
 
     assert _bypass_records(caplog) == [
-        f"automerge: renovate hold merged outside the queue core-repo#1 by "
+        f"automerge: renovate hold merged outside the queue core-repo#1 by "  # noqa: ISC004
         f"{merged_by or 'unknown'}"]
     assert "1" not in store.read()["repositories"]["core-repo"]["parked"]
 
@@ -7131,7 +7131,7 @@ def test_a_missing_consent_is_given_by_adding_and_removing_the_label(tmp_path):
     merge_open_prs.run_automerge_pass([_core_repo(tmp_path)], gate, queue_store=store)
 
     assert [call[0] for call in _reviewed_or_refreshed(gate, 1)] == ["merge"]
-    assert [call for call in gate.calls if call[0] == "merge"][0][3] == "d" * 40
+    assert [call for call in gate.calls if call[0] == "merge"][0][3] == "d" * 40  # noqa: RUF015
 
 
 def test_an_unread_listing_ends_in_a_consent_park_not_a_release(tmp_path):
@@ -9302,7 +9302,7 @@ def test_remote_intent_during_train_merge_settlement_stops_the_next_attempt(tmp_
         sleep(seconds)
         marker.write_text(json.dumps({
             "schema": "deploy-marker.v1", "state": "running", "origin": "remote-origin",
-            "claimed_at": datetime.now(timezone.utc).isoformat(),
+            "claimed_at": datetime.now(timezone.utc).isoformat(),  # noqa: UP017
         }))
 
     monkeypatch.setattr(merge_open_prs.time, "sleep", announce)
@@ -10498,7 +10498,7 @@ def test_a_stop_during_a_review_waits_for_it_and_spends_its_slot(
 
     budget.advance_trains = advance_trains
 
-    with caplog.at_level(logging.WARNING, logger=merge_open_prs.LOGGER.name):
+    with caplog.at_level(logging.WARNING, logger=merge_open_prs.LOGGER.name):  # noqa: SIM117
         with pytest.raises(type(raised)) as excinfo:
             _budget_review(budget)
 
@@ -10545,7 +10545,7 @@ def test_a_deploy_yield_met_during_a_review_waits_for_it_and_keeps_the_train(
         if intent == "marker":
             marker.write_text(json.dumps({
                 "schema": "deploy-marker.v1", "state": "running", "origin": "remote-origin",
-                "plan_id": "mid-review", "claimed_at": datetime.now(timezone.utc).isoformat(),
+                "plan_id": "mid-review", "claimed_at": datetime.now(timezone.utc).isoformat(),  # noqa: UP017
             }))
         deploying.set()
         assert yielded.wait(timeout=5), "the pass must probe the deploy lock mid-review"
@@ -10820,7 +10820,7 @@ def test_a_lookahead_never_reviews_an_excluded_pr(tmp_path, review_polls, exclud
         "base_stale": _queue_inspect(head="2", review="not_approved",
                                      blocking_reason="PR_BASE_STALE"),
         "claim_error": _queue_inspect(head="2", review="not_approved",
-                                      claim_error=sorted(merge_open_prs.CLAIM_ERROR_CODES)[0]),
+                                      claim_error=sorted(merge_open_prs.CLAIM_ERROR_CODES)[0]),  # noqa: FURB192
     }.get(excluded)
     if inspected is not None:
         gate.responses[("inspect", "core-repo", 2)] = inspected
@@ -11279,7 +11279,7 @@ def test_a_stop_during_lookahead_reviews_waits_for_every_review_and_spends_each_
 
     budget.advance_trains = advance_trains
 
-    with caplog.at_level(logging.INFO, logger=merge_open_prs.LOGGER.name):
+    with caplog.at_level(logging.INFO, logger=merge_open_prs.LOGGER.name):  # noqa: SIM117
         with pytest.raises(type(raised)) as excinfo:
             _budget_review(budget)
 
@@ -11587,7 +11587,7 @@ REBASED_STAMPS = (
 def test_rebase_shifts_every_stamp_the_state_validator_knows():
     """downtime must not count against the stall budget (`progress`)
     or a train's own start, as it already does not for the other stamps."""
-    import merge_guard.executor.automerge_queue as automerge_queue
+    import merge_guard.executor.automerge_queue as automerge_queue  # noqa: PLR0402
     source = Path(automerge_queue.__file__).read_text()
     validated = re.findall(r"time_valid\(([^)]*)\)", source)
     assert sorted(validated) == sorted([
@@ -11678,7 +11678,7 @@ def test_a_busy_gate_lock_never_parks_the_head_as_stuck(tmp_path):
     """`GATE_LOCK_BUSY` is raised before the operation body runs, so nothing
     was mutated; a holder that outlasts ten passes is a wait, which the
     time-based `PR_STALLED` deadline bounds, not a PR-owned fault."""
-    store, gate, run = _stuck_world(tmp_path, {
+    store, gate, run = _stuck_world(tmp_path, {  # noqa: RUF059
         ("merge", "core-repo", 1): {"ok": False, "code": "GATE_LOCK_BUSY"}})
     for _ in range(merge_open_prs.STUCK_PASS_LIMIT + 3):
         assert run()["results"] == [
@@ -12472,7 +12472,7 @@ def test_a_train_integrity_stop_around_a_comment_rereview_ends_every_later_write
 def test_a_comment_rereview_without_a_new_review_is_visible(tmp_path, monkeypatch, code):
     warnings = []
     monkeypatch.setattr(merge_open_prs.LOGGER, "warning", lambda *args: warnings.append(args))
-    gate, store, summary = _comment_rereview_pass(
+    gate, store, summary = _comment_rereview_pass(  # noqa: RUF059
         tmp_path, {"ok": True, "code": code, "verdict": "CHANGES_REQUIRED"})
     (record,) = summary["results"]
     assert record["comment_rereview_no_new_review"] is True and record["comment_rereview"] is True

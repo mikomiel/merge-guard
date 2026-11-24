@@ -37,10 +37,10 @@ gate = _iu.module_from_spec(_spec)
 sys.modules[_spec.name] = gate
 _spec.loader.exec_module(gate)
 
-from git_gate import ci  # noqa: E402 -- after the by-path shim load, as in sibling gate tests
-from git_gate import forge as gate_forge  # noqa: E402 -- the same module instance the shim uses
-from git_gate import kb_docs_enforce as kb_enforce  # noqa: E402 -- owns the decision vocabulary
-from git_gate.contracts import CI_STATUS, GateError  # noqa: E402
+from git_gate import ci  # after the by-path shim load, as in sibling gate tests
+from git_gate import forge as gate_forge  # the same module instance the shim uses
+from git_gate import kb_docs_enforce as kb_enforce  # owns the decision vocabulary
+from git_gate.contracts import CI_STATUS, GateError
 
 
 def evidence(**overrides: object) -> dict[str, object]:
