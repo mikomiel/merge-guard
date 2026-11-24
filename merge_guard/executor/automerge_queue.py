@@ -23,11 +23,6 @@ EXECUTOR_LOCK_PATH = STATE_PATH.with_name("automerge.lock")
 LOCK_POLL_SECONDS = 1.0
 # A deploy waits for at most the current bounded review before taking admission.
 DEPLOY_EXECUTOR_WAIT_SECONDS = 1500.0
-# Both paid-review admission and deploy use this same native unit boundary.
-CGROUP_ROOT = Path("/sys/fs/cgroup")
-CGROUP_MOUNTINFO = Path("/proc/self/mountinfo")
-CGROUP_MEMBERSHIP = Path("/proc/self/cgroup")
-EXECUTOR_CGROUP = "system.slice/merge-guard-automerge.service"
 VERSION = 1
 MAX_BYTES = 256 * 1024
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -124,66 +119,6 @@ def parked_details(parked: dict[str, Any], consent: list[str] | None) -> dict[st
 
 class QueueStateError(RuntimeError):
     """The executor cannot safely use its scheduling state."""
-
-
-def _require_cgroup_v2_root() -> None:
-    try:
-        mounts = CGROUP_MOUNTINFO.read_text(encoding="utf-8").splitlines()
-        mounted = False
-        for line in mounts:
-            fields, separator, filesystem = line.partition(" - ")
-            columns = fields.split()
-            if (separator and len(columns) >= 5 and columns[4] == str(CGROUP_ROOT)
-                    and filesystem.split()[0] == "cgroup2"):
-                mounted = True
-                break
-        if not mounted:
-            raise QueueStateError("AUTOMERGE_CGROUP_UNAVAILABLE")
-        (CGROUP_ROOT / "cgroup.controllers").read_text(encoding="utf-8")
-    except (OSError, UnicodeError, IndexError) as exc:
-        raise QueueStateError("AUTOMERGE_CGROUP_UNAVAILABLE") from exc
-
-
-def executor_cgroup_quiescent() -> bool:
-    """Prove recursive unit emptiness after deploy owns the executor flock.
-
-    Process-group cleanup cannot cover workers in separate sessions. Kernel
-    population includes descendants; absence proves emptiness only underneath
-    a mounted, readable unified hierarchy. Never infer it from a unit status.
-    """
-    _require_cgroup_v2_root()
-    group = CGROUP_ROOT / EXECUTOR_CGROUP
-    try:
-        events = (group / "cgroup.events").read_text(encoding="utf-8")
-    except FileNotFoundError as exc:
-        try:
-            group.stat()
-        except FileNotFoundError:
-            return True
-        except OSError as absent:
-            raise QueueStateError("AUTOMERGE_CGROUP_UNAVAILABLE") from absent
-        raise QueueStateError("AUTOMERGE_CGROUP_UNAVAILABLE") from exc
-    except (OSError, UnicodeError) as exc:
-        raise QueueStateError("AUTOMERGE_CGROUP_UNAVAILABLE") from exc
-    populated = [line.split() for line in events.splitlines() if line.startswith("populated ")]
-    if populated == [["populated", "0"]]:
-        return True
-    if populated == [["populated", "1"]]:
-        return False
-    raise QueueStateError("AUTOMERGE_CGROUP_UNAVAILABLE")
-
-
-def require_review_executor() -> None:
-    """A foreground paid review has no native containment owner for deploy."""
-    _require_cgroup_v2_root()
-    try:
-        memberships = CGROUP_MEMBERSHIP.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeError) as exc:
-        raise QueueStateError("AUTOMERGE_CGROUP_UNAVAILABLE") from exc
-    unified = [line.removeprefix("0::") for line in memberships if line.startswith("0::")]
-    unit = "/" + EXECUTOR_CGROUP
-    if len(unified) != 1 or not (unified[0] == unit or unified[0].startswith(unit + "/")):
-        raise QueueStateError("EXECUTOR_SERVICE_REQUIRED")
 
 
 def empty_state() -> dict[str, Any]:

@@ -24,8 +24,8 @@
       "bytes": 83
     },
     "merge_guard/executor/automerge_queue.py": {
-      "sha256": "b135e78bc306771abd6e540893216a20cfdca75a801fc9cd118c3810aaa25b39",
-      "bytes": 27355
+      "sha256": "c01895307a330e603021efdc55466d199e840a6b1cadf906aa361ae15a4fe650",
+      "bytes": 24470
     },
     "merge_guard/executor/ci.py": {
       "sha256": "65f2f2278077d9ee37ac7826fde540dfa93279b381c8c0f8d0539482d9b8bef7",
