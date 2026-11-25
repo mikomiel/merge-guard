@@ -113,6 +113,7 @@ from .contracts import (
     refusal_code,
     refusal_context,
 )
+from .policy import PolicyLoader, logins
 
 # -- host seams -----------------------------------------------------------------
 # Each name below stands where the executor uses a behaviour that its host
@@ -125,9 +126,14 @@ from .contracts import (
 
 # The forge account that the executor acts as, and the operator's own account.
 # Only a `queue/high` label that the operator's account added counts. Unset (None
-# or empty), a login matches no account, so nobody is trusted.
+# or empty), a login matches no account, so nobody is trusted. `configure_policy`
+# sets both from the executor policy, which gives neither a default.
 FORGEJO_LOGIN: str | None = None
 FORGEJO_OPERATOR_LOGIN: str | None = None
+# The executor policy that the catalog reads go through. Unset, a catalog read
+# refuses and names the seam `load_catalog_document`: the product has no default
+# location for the policy document. `configure_policy` sets it.
+POLICY_LOADER: PolicyLoader | None = None
 # The `tea` program of the Forgejo forge client. The product carries the system
 # path only; a host with another location sets this attribute.
 TEA_PATH = "/usr/bin/tea"
@@ -139,8 +145,10 @@ PRIVATE_REVIEW_SUBPROCESS_TIMEOUT_SECONDS = 1330
 DEPLOY_MARKER_PATH: Path | None = None
 # How long a running deploy marker stays authoritative.
 DEPLOY_MARKER_TTL_SECONDS = 2 * 60 * 60
-# The errors that the catalog loader raises for a catalog that cannot be read.
-# The commands report them and exit 2.
+# The errors of a catalog that cannot be read or cannot be used, besides those that
+# the policy loader declares: a file that cannot be read, and a selection that the
+# catalog cannot satisfy. The commands report these errors and the loader's, and
+# exit 2.
 CATALOG_ERRORS: tuple[type[BaseException], ...] = (RuntimeError, OSError)
 
 
@@ -148,9 +156,36 @@ class DiffError(RuntimeError):
     """A diff between two revisions that git could not compute."""
 
 
-def load_catalog_document(path: Path) -> dict[str, Any]:
-    """The repository catalog document at *path*, as a mapping."""
-    port_unconfigured("load_catalog_document")
+def load_catalog_document(path: Path | None = None) -> dict[str, Any]:
+    """The repository catalog document at *path*, as a mapping.
+
+    The document is the executor policy, checked by `POLICY_LOADER`. Without
+    *path*, the read takes the loader's own document.
+    """
+    loader = POLICY_LOADER
+    if loader is None:
+        port_unconfigured("load_catalog_document")
+    return loader.read(path)
+
+
+def _catalog_errors() -> tuple[type[BaseException], ...]:
+    """The errors that a command reports for its catalog: CATALOG_ERRORS and the loader's."""
+    loader = POLICY_LOADER
+    return CATALOG_ERRORS if loader is None else CATALOG_ERRORS + loader.error_types
+
+
+def configure_policy(loader: PolicyLoader) -> None:
+    """Take the executor policy that *loader* reads: its catalog and its two logins.
+
+    The document is read once here, and a document that does not load changes no
+    seam. Every later catalog read goes through *loader*. A login that the policy
+    leaves out is unset. Without the executor's login no forge client is built,
+    and without the operator's login no account is trusted.
+    """
+    global POLICY_LOADER, FORGEJO_LOGIN, FORGEJO_OPERATOR_LOGIN
+    executor_login, operator_login = logins(loader.read())
+    POLICY_LOADER = loader
+    FORGEJO_LOGIN, FORGEJO_OPERATOR_LOGIN = executor_login, operator_login
 
 
 def _diff_paths(checkout: str, before: str, after: str, *,
@@ -193,11 +228,6 @@ def _is_login(actor: object, login: str | None, *, fold_case: bool = False) -> b
         return False
     return actor.lower() == login.lower() if fold_case else actor == login
 
-
-# Resolved from this file rather than from a hardcoded install path, so a run out
-# of a checkout reads that checkout's own catalog.  Testing a change to
-# the repository table against another copy would prove nothing.
-REPOS_YAML = Path(__file__).resolve().parents[2] / "repos.yaml"
 
 # The merge command with no repository named: the default repository list, in
 # the order the other commands visit it.  Other repositories are deliberately
@@ -590,6 +620,9 @@ class Repository:
     # mark the PR it is about to land with `gate/candidate`. The gate
     # validates the value and refuses the mark without it.
     merge_candidate_policy: str = ""
+    # The catalog's `review_reuse_policy`; empty lets no approval survive a
+    # refresh. `merge_guard.executor.policy.review_reuse_enabled` reads it.
+    review_reuse_policy: str = ""
 
 
 def forge_slug(remote: str) -> str:
@@ -605,9 +638,11 @@ def forge_slug(remote: str) -> str:
     return "/".join(tail.split("/")[-2:])
 
 
-def load_repositories(repos_yaml: Path = REPOS_YAML) -> dict[str, Repository]:
+def load_repositories(repos_yaml: Path | None = None) -> dict[str, Repository]:
     """Every repository in the catalog that has somewhere to merge *to*.
 
+    The catalog is the executor policy: the configured one, or the document at
+    *repos_yaml* when a caller names one.
     Both sections of the catalog are read; the difference between them
     matters to the gate, not to a merge, and a caller that names one
     gets the same treatment either way.  A record missing a deploy path, a
@@ -633,6 +668,7 @@ def load_repositories(repos_yaml: Path = REPOS_YAML) -> dict[str, Repository]:
                 gate_profile=entry.get("gate_profile"),
                 merge_batch_policy=entry.get("merge_batch_policy") or "",
                 merge_candidate_policy=entry.get("merge_candidate_policy") or "",
+                review_reuse_policy=entry.get("review_reuse_policy") or "",
             )
     return records
 
@@ -5397,7 +5433,7 @@ def _queue_command(args: argparse.Namespace) -> int:
         managed = automerge_selection(records)
         names = [repository.name for repository in
                  resolve_selection(args.repository or managed, records)]
-    except CATALOG_ERRORS as exc:
+    except _catalog_errors() as exc:
         print(f"FATAL: {exc}", file=sys.stderr)
         return 2
     outside = [name for name in names if name not in managed]
@@ -5489,7 +5525,7 @@ def _reopen_command(args: argparse.Namespace) -> int:
         records = load_repositories()
         managed = automerge_selection(records)
         (name,) = [repository.name for repository in resolve_selection(args.repository, records)]
-    except CATALOG_ERRORS as exc:
+    except _catalog_errors() as exc:
         print(f"FATAL: {exc}", file=sys.stderr)
         return 2
     if name not in managed:
@@ -5711,7 +5747,7 @@ def main(argv: list[str] | None = None) -> int:
         records = load_repositories()
         requested = automerge_selection(records) if args.automerge else args.repository
         selected = resolve_selection(requested, records)
-    except CATALOG_ERRORS as exc:
+    except _catalog_errors() as exc:
         print(f"FATAL: {exc}", file=sys.stderr)
         if args.automerge:
             # An unprefixed stderr line reaches the journal at info, so

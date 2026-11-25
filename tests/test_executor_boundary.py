@@ -489,18 +489,14 @@ REFUSING_SEAMS = [
     ("forge_for", "merge_open_prs", "forge_for", "mop.forge_for(repository)"),
     ("_gate_application", "merge_open_prs", "_gate_application", "mop._gate_application()"),
     ("ForgejoForge", "merge_open_prs", "FORGEJO_LOGIN", "mop.ForgejoForge(repository)"),
-    ("merge_train_mode", "train", "merge_train_mode",
-     'train.merge_train_mode(SimpleNamespace(merge_batch_policy="train-v1"))'),
-    ("_train_mode_of", "train", "merge_train_mode",
-     'train._train_mode_of(SimpleNamespace(merge_batch_policy="train-v1"))'),
-    ("review_reuse_enabled", "train", "review_reuse_enabled",
-     "train.review_reuse_enabled(SimpleNamespace())"),
     ("train._http_status", "train", "_http_status", "train._http_status(completed)"),
     ("train._response_is_2xx", "train", "_response_is_2xx", "train._response_is_2xx(completed)"),
 ]
 
 # (id, expression, its unset value). No deploy is in flight, there is no private
-# review, nobody is trusted, and the trace does nothing.
+# review, nobody is trusted, and the trace does nothing. The train reads its mode
+# and its review reuse from the record: without a batch policy it keeps the serial
+# queue, and without a reuse policy no approval survives a refresh.
 UNSET_ANSWERS = [
     ("probe_deploy_lock", "mop.probe_deploy_lock()", ["absent", ""]),
     ("DEPLOY_MARKER_PATH", "mop.DEPLOY_MARKER_PATH", None),
@@ -514,6 +510,8 @@ UNSET_ANSWERS = [
     ("CATALOG_ERRORS", "[error.__name__ for error in mop.CATALOG_ERRORS]",
      ["RuntimeError", "OSError"]),
     ("_lock_phase", 'train._lock_phase("train-base")', None),
+    ("merge_train_mode", "train.merge_train_mode(SimpleNamespace())", ""),
+    ("review_reuse_enabled", "train.review_reuse_enabled(SimpleNamespace())", False),
 ]
 
 
@@ -542,6 +540,22 @@ def test_an_unset_seam_refuses_with_one_code_and_names_itself(unset, key, seam):
                          ids=[key for key, _source, _value in UNSET_ANSWERS])
 def test_an_unset_read_gives_its_absent_answer(unset, key, value):
     assert unset[key] == {"value": value}
+
+
+def test_a_record_without_a_batch_policy_admits_no_train():
+    """A record without a batch policy admits no train, and the refusal is the train's own.
+
+    The refusal is no absent answer, so it is no row of `UNSET_ANSWERS`. The
+    interpreter is isolated, so no host or harness has set the reader of the mode.
+    """
+    sources = {"_train_mode_of": "train._train_mode_of(SimpleNamespace())"}
+    done = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", UNSET, str(ROOT), json.dumps(sources)],
+        capture_output=True, text=True, check=False, timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    answer = json.loads(done.stdout)["_train_mode_of"]
+    assert answer.get("code") == "TRAIN_POLICY_DISABLED", answer
 
 
 def _refusing_seams_in_source(module: str) -> set[str]:

@@ -65,22 +65,18 @@ from .contracts import (
     refusal_code,
     refusal_context,
 )
+from .policy import merge_train_mode, review_reuse_enabled
 
 # -- host seams -----------------------------------------------------------------
+# The train reads its mode and its review reuse from the repository record
+# itself, so they are no seams: `merge_train_mode` and `review_reuse_enabled` are
+# the readers of `merge_guard.executor.policy`. A caller looks each up on this
+# module when it runs, so a host or a test may still replace either one.
+#
 # Each function below stands where the train uses a behaviour that its host
 # supplies. A host sets the name on this module, and every caller looks it up
 # when it runs. An unset seam refuses with EXECUTOR_PORT_UNCONFIGURED, except
 # `_lock_phase`, which only traces.
-
-
-def merge_train_mode(policy: object) -> str:
-    """The batched-merge contract that *policy* admits, or "" for the serial queue."""
-    port_unconfigured("merge_train_mode")
-
-
-def review_reuse_enabled(policy: object) -> bool:
-    """Whether *policy* lets an approval survive a clean refresh."""
-    port_unconfigured("review_reuse_enabled")
 
 
 def _http_status(result: subprocess.CompletedProcess[str]) -> int | None:
