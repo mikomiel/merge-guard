@@ -129,12 +129,6 @@ def test_repositories_come_from_the_real_catalog():
     assert records["shop-repo"].path == Path("/work/shop-repo")
 
 
-def test_every_repository_has_a_forge_backend():
-    """A catalog forge nothing can drive is a run that fails at the end."""
-    for record in merge_open_prs.load_repositories().values():
-        assert record.forge in merge_open_prs.FORGES
-
-
 def test_bare_merge_takes_the_default_repositories_in_order():
     """`shop-repo` stays out: shipping the main product must not merge unrelated work.
 
@@ -11217,32 +11211,6 @@ def test_review_workers_reaches_the_pass(monkeypatch, tmp_path):
     assert merge_open_prs.main(["--automerge", "--json", "--max-reviews", "6",
                                 "--max-reviews-per-repo", "3", "--review-workers", "3"]) == 0
     assert seen == [{"max_reviews": 6, "max_reviews_per_repo": 3, "review_workers": 3}]
-
-
-def test_tea_merge_refused_with_http_405_returns_nonzero(monkeypatch, tmp_path):
-    # `tea api` exits 0 on an HTTP error status; `-i` puts the status on stderr.
-    seen: list[list[str]] = []
-
-    def run(argv, cwd):
-        seen.append(list(argv))
-        return subprocess.CompletedProcess(argv, 0, stdout='{"message":"not mergeable"}',
-                                           stderr="HTTP/1.1 405 Method Not Allowed\n")
-
-    monkeypatch.setattr(merge_open_prs, "_run_completed", run)
-    forge = merge_open_prs.ForgejoForge(merge_open_prs.Repository(
-        "core-repo", tmp_path, "forgejo", "acme/core-repo"))
-    code, output = forge.merge(_pull(7))
-    assert code != 0
-    assert "405 Method Not Allowed" in output
-    assert "-i" in seen[0]
-
-
-def test_tea_merge_unreadable_status_keeps_tea_returncode(monkeypatch, tmp_path):
-    monkeypatch.setattr(merge_open_prs, "_run_completed",
-                        lambda argv, cwd: subprocess.CompletedProcess(argv, 0, "{}", ""))
-    forge = merge_open_prs.ForgejoForge(merge_open_prs.Repository(
-        "core-repo", tmp_path, "forgejo", "acme/core-repo"))
-    assert forge.merge(_pull(7)) == (0, "{}")
 
 
 def _automerge_main(monkeypatch, tmp_path, merge_response):

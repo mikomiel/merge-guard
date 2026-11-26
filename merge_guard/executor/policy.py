@@ -13,8 +13,8 @@ document, `check_document` then refuses each key that the schema does not name.
 A misspelt key would otherwise change silently what the executor acts on.
 
 No login has a default. A login that the document leaves out is unset, and an
-unset login matches no account. Without its own login the executor builds no
-forge client. Without the operator's login it trusts no `queue/high` label.
+unset login matches no account. Without its own login no merge reads as the
+executor's own. Without the operator's login it trusts no `queue/high` label.
 """
 
 from __future__ import annotations

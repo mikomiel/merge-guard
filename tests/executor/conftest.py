@@ -87,7 +87,7 @@ def _forge_subprocess_tripwire(monkeypatch: pytest.MonkeyPatch) -> None:
     The guard ends the test with `pytest.fail`, which an `except Exception` in the
     code under test cannot swallow.
     """
-    forbidden = {Path(merge_open_prs.TEA_PATH).name} | NETWORK_PROGRAMS
+    forbidden = {"tea"} | NETWORK_PROGRAMS
 
     class GuardedPopen(subprocess.Popen):
         def __init__(self, args, *rest, **kwargs):

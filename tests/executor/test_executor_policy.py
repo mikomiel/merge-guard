@@ -188,18 +188,6 @@ def test_the_executor_login_comes_from_the_policy(restore_policy_seams, tmp_path
     path = _policy_file(tmp_path, '[forge]\nlogin = "executor-account"\n' + CORE_RECORD)
     merge_open_prs.configure_policy(policy.PolicyLoader(path=path))
     assert merge_open_prs.FORGEJO_LOGIN == "executor-account"
-    repository = merge_open_prs.Repository("core-repo", tmp_path, "forgejo", "acme/core-repo")
-    assert merge_open_prs.ForgejoForge(repository).LOGIN == "executor-account"
-
-
-def test_a_policy_without_an_executor_login_builds_no_forge_client(restore_policy_seams,
-                                                                   tmp_path):
-    merge_open_prs.configure_policy(policy.PolicyLoader(path=_policy_file(tmp_path, CORE_RECORD)))
-    assert merge_open_prs.FORGEJO_LOGIN is None
-    repository = merge_open_prs.Repository("core-repo", tmp_path, "forgejo", "acme/core-repo")
-    with pytest.raises(contracts.GateError) as caught:
-        merge_open_prs.ForgejoForge(repository)
-    assert _refusal(caught.value) == ("EXECUTOR_PORT_UNCONFIGURED", {"seam": "FORGEJO_LOGIN"})
 
 
 def test_a_policy_that_does_not_load_changes_no_seam(restore_policy_seams, tmp_path):

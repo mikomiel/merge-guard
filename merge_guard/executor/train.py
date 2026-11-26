@@ -39,7 +39,7 @@ import hashlib
 import json
 import re
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from typing import NoReturn
 
@@ -57,15 +57,16 @@ from .contracts import (
     TRAIN_V2_POLICY,
     GateError,
     PullRequest,
+    RepositoryRecord,
     WorktreeContext,
     fail,
     fail_with,
-    port_unconfigured,
     recorded_base,
     refusal_code,
     refusal_context,
 )
 from .policy import merge_train_mode, review_reuse_enabled
+from .ports import ForgePort
 
 # -- host seams -----------------------------------------------------------------
 # The train reads its mode and its review reuse from the repository record
@@ -73,20 +74,11 @@ from .policy import merge_train_mode, review_reuse_enabled
 # the readers of `merge_guard.executor.policy`. A caller looks each up on this
 # module when it runs, so a host or a test may still replace either one.
 #
-# Each function below stands where the train uses a behaviour that its host
+# `_lock_phase` below stands where the train uses a behaviour that its host
 # supplies. A host sets the name on this module, and every caller looks it up
-# when it runs. An unset seam refuses with EXECUTOR_PORT_UNCONFIGURED, except
-# `_lock_phase`, which only traces.
-
-
-def _http_status(result: subprocess.CompletedProcess[str]) -> int | None:
-    """The HTTP status of one forge client call, or None when unreadable."""
-    port_unconfigured("_http_status")
-
-
-def _response_is_2xx(result: object) -> bool:
-    """Whether the status line of one forge client response was 2xx."""
-    port_unconfigured("_response_is_2xx")
+# when it runs. Unset, it only traces. The train reaches the forge through the
+# `_backend_for` method of its host (see `TrainOperationsMixin`), not through a
+# seam of this module.
 
 
 def _lock_phase(phase: str) -> None:
@@ -277,6 +269,10 @@ def _backend_json(result: subprocess.CompletedProcess[str]) -> object:
 
 class TrainOperationsMixin:
     """Merge-train build, member merge, close and read (mixed into the gate class)."""
+
+    # The host defines this method: the forge client for the policy of a repository. The
+    # train makes every call on the forge through the `ports.ForgePort` that it returns.
+    _backend_for: Callable[[RepositoryRecord], ForgePort]
 
     # ------------------------------------------------------------ build
 
@@ -662,16 +658,18 @@ class TrainOperationsMixin:
         One lookup for each name, never a read of the PR history. On
         Forgejo, ``head=<branch>`` matches that exact head name only (a
         prefix or ``*`` matches nothing) and finds a closed PR whose branch
-        was deleted; ``tea api -i`` puts the HTTP
-        status and ``X-Total-Count`` on stderr and the JSON on stdout. A row
-        whose ``head.repo`` is another well-formed ``owner/name`` is ignored;
+        was deleted; ``list_pulls_by_head`` puts the response head (the HTTP
+        status, read through ``http_status``, and ``X-Total-Count``) on stderr
+        and the JSON on stdout. A row whose ``head.repo`` is another
+        well-formed ``owner/name`` is ignored;
         one whose ``full_name`` is not such an identity is malformed, never
         foreign, because discarding it could hide a retired owner. A failed read,
         a status other than 200, a missing or repeated total, a total above
         one page, a malformed row, or two same-repository PRs on one name
         parks the build before it reads or writes a ref.
         """
-        reader = getattr(self._backend_for(context.policy), "list_pulls_by_head", None)
+        backend = self._backend_for(context.policy)
+        reader = getattr(backend, "list_pulls_by_head", None)
         found: dict[str, tuple[int, str]] = {}
         for name in names:
             if not callable(reader):
@@ -683,7 +681,7 @@ class TrainOperationsMixin:
                 fail_with("TRAIN_BUILD_FAILED", step="owner_lookup_unavailable", park=True)
             totals = re.findall(r"^X-Total-Count:\s*([0-9]{1,12})\s*$", result.stderr or "",
                                 flags=re.MULTILINE | re.IGNORECASE)
-            if result.returncode != 0 or _http_status(result) != 200 or len(totals) != 1:
+            if result.returncode != 0 or backend.http_status(result) != 200 or len(totals) != 1:
                 fail_with("TRAIN_BUILD_FAILED", step="owner_lookup_unavailable", park=True)
             try:
                 rows = json.loads(result.stdout)
@@ -1264,7 +1262,7 @@ class TrainOperationsMixin:
             self._runner, context.cwd, context.policy.forge_repository,
             member_index, member_head, merge_message=merge_message,
         )
-        status = _http_status(merged)
+        status = backend.http_status(merged)
         if merged.returncode != 0 or (status is not None and not 200 <= status < 300):
             fail_with("PR_MERGE_FAILED", pull_index=member_index, http_status=status)
         try:
@@ -1511,7 +1509,7 @@ class TrainOperationsMixin:
             closed = backend.close_pr(
                 self._runner, context.cwd, context.policy.forge_repository, pull.index
             )
-            if closed.returncode != 0 or not _response_is_2xx(closed):
+            if closed.returncode != 0 or not backend.response_is_2xx(closed):
                 failed_prs.append(pull.index)
             else:
                 closed_prs.append(pull.index)

@@ -39,12 +39,21 @@ executor's own code sets `merge_open_prs.deploy_guard` to an object with its thr
 methods, and they tell the executor when to pause. The executor never requires one:
 until a host sets it, no deploy is ever in flight and the outer deploy lock is absent.
 
+`ForgePort` is the forge client of one repository, and no part of that object either. The
+batch merge lists, reads and merges pull requests through it, and the merge train reads and
+writes the forge through it. A host sets `merge_open_prs.forge_factory` to a function that
+takes a repository record and returns one, and `merge_open_prs.forge_for` calls it. Until a
+host sets it, `forge_for` refuses with `EXECUTOR_PORT_UNCONFIGURED` and names the seam
+`forge_factory`. The train takes its client from the `_backend_for` method of its host.
+
 This module holds types only, and it imports the standard library alone.
 """
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any, Protocol, TypedDict, runtime_checkable
 
 # -- the operations -------------------------------------------------------------
@@ -239,6 +248,205 @@ class DeployGuard(Protocol):
         yields with `DEPLOY_LOCK_UNAVAILABLE`, which is an error, because a lock that
         cannot be read is not shown free. On `free` or `absent` it goes on. The executor
         copies the detail into the hold of the summary of each repository.
+        """
+        ...
+
+
+# The function that runs an argument list in a directory and returns the finished process.
+# It is the host's own function: the executor passes it on to the forge client, which runs
+# its calls with it.
+ProcessRunner = Callable[[list[str], Path], subprocess.CompletedProcess[str]]
+
+
+@runtime_checkable
+class ForgePort(Protocol):
+    """The forge client of one repository: how the executor reads and merges its pull requests.
+
+    It is the executor's own port and no `merge_guard.forge.Forge`, which serves the engine.
+    The batch merge takes one from `merge_open_prs.forge_for`, and it reads `repository` and
+    the four members after it. The merge train takes one from the `_backend_for` method of its
+    host, which returns it for the policy of a repository. The train reads the members from
+    `http_status` on, and each of its calls names the repository by argument, so it reads no
+    `repository`. The executor passes every argument by position, except *merge_message*, so
+    each parameter is positional-only and a host may name its own parameters as it likes.
+
+    The train asks for `list_pulls_by_head`, `actions_runs_for_workflow` and
+    `actions_run_jobs` with a default, so a host may leave them out. Without the first, a
+    build parks before it reads or writes a ref. Without either of the other two, the
+    comparison of a failed owner with its base reads as unknown. A host should offer all three.
+
+    The executor never parses the result of a call to find a status. It asks `http_status`
+    or `response_is_2xx`, so the host owns what its client reports and how.
+
+    The check is runtime-checkable so that a test can assert it on the object that a factory
+    returns. It compares names, not signatures.
+    """
+
+    # The repository record (a `merge_open_prs.Repository`) that this client serves. The batch
+    # merge reads its `path`, the checkout where it runs git for the repository.
+    repository: Any
+
+    def open_pulls(self) -> list[Any]:
+        """The open pull requests of the repository, as `merge_open_prs.Pull` records.
+
+        The batch merge holds back drafts and Renovate pull requests, orders the rest by
+        collision and merges them. Each `head_sha` is the head as the forge reports it now.
+        A host that cannot read the list, or that reads a head that is not a commit id,
+        raises RuntimeError. The batch reports that error for the repository and goes on to
+        the next one.
+        """
+        ...
+
+    def mergeable(self, pull: Any, /) -> str:
+        """The merge state of *pull*, read from the forge now.
+
+        `MERGEABLE`: the executor goes on to merge. `CONFLICTING`: it skips the pull request,
+        and names the colliding paths when its own check finds them. `UNKNOWN`: the forge
+        still computes the state, so the executor asks once more after a short wait.
+        `HEAD_CHANGED`: the head that the forge reports is no longer `pull.head_sha`, and
+        `HEAD_INVALID`: it is not a commit id. On either the executor fails the pull request
+        and merges nothing. Any other value skips the pull request and names itself, in
+        lower case, as the reason.
+        """
+        ...
+
+    def not_green_reason(self, pull: Any, /) -> str | None:
+        """Why the checks of *pull* are not all green, or None when they are.
+
+        The executor asks it only when the run requires green, and after `mergeable` says
+        `MERGEABLE`. A reason skips the pull request, and the executor reports it as given.
+        A host that cannot read the checks answers with a reason: None says that every check
+        passed, and the executor merges on it.
+        """
+        ...
+
+    def merge(self, pull: Any, /) -> tuple[int, str]:
+        """Merge *pull* at `pull.head_sha`, and answer the return code and the output.
+
+        The host merges that head alone, so a pull request that moved after `mergeable` is
+        not merged. A return code other than 0 says that the forge did not merge: the
+        executor fails the pull request and reports the first line of the output. On 0 the
+        executor fetches canonical main and proves that it carries the head. A main that
+        does not stops the batch.
+        """
+        ...
+
+    def http_status(self, result: subprocess.CompletedProcess[str], /) -> int | None:
+        """The HTTP status of the forge response that *result* carries, or None when unreadable.
+
+        *result* is what one of the calls below returned. On `list_pulls_by_head` only 200
+        counts: any other answer, None too, parks the build. On `merge_pr` a status outside
+        200 to 299 fails the merge, and None leaves the verdict to the return code of *result*.
+        """
+        ...
+
+    def response_is_2xx(self, result: subprocess.CompletedProcess[str], /) -> bool:
+        """Whether the forge response that *result* carries has a 2xx status.
+
+        The executor asks it of a close. A response whose status cannot be read is not 2xx:
+        the pull request then counts as not closed.
+        """
+        ...
+
+    def list_pulls_by_head(
+        self, runner: ProcessRunner, cwd: Path, forge_repository: str, branch: str, /
+    ) -> subprocess.CompletedProcess[str]:
+        """The pull requests whose head is exactly *branch*, in one read.
+
+        *forge_repository* is the forge's name of the repository, `owner/name`. The match
+        is exact, so a prefix of *branch* matches nothing, and the read finds a closed pull
+        request whose branch was deleted. `stdout` holds the rows as a JSON array. A row
+        carries `number`, `state` (`open` or `closed`) and `head`, which carries `ref`,
+        `label` and `repo.full_name`. `stderr` holds the lines of the response head, among
+        them one `X-Total-Count: <n>`. The train accepts the read only when the return code
+        is 0, `http_status` answers 200, the total appears once, and it equals the number of
+        rows and fits in one page. Any other answer parks the build.
+        """
+        ...
+
+    def create_pr(
+        self, runner: ProcessRunner, cwd: Path, forge_repository: str, title: str,
+        head: str, base: str, label: str, /,
+    ) -> subprocess.CompletedProcess[str]:
+        """Open a pull request of *head* into *base*, titled *title* and labelled *label*.
+
+        The train opens the technical pull request of a build this way. The executor reads
+        the return code alone. On a code other than 0, or when the listing of open pull
+        requests then shows none on *head*, the build refuses with `TRAIN_BUILD_FAILED`.
+        """
+        ...
+
+    def write_description(
+        self, runner: ProcessRunner, cwd: Path, forge_repository: str, pr: int, body: str, /,
+    ) -> subprocess.CompletedProcess[str]:
+        """Replace the description of pull request *pr* with *body*.
+
+        The executor reads the return code alone. A code other than 0 leaves the
+        description as it was and does not stop the build: the build result then reports
+        `description_written` as false.
+        """
+        ...
+
+    def merge_pr(
+        self, runner: ProcessRunner, cwd: Path, forge_repository: str, pr: int, head: str, /,
+        *, merge_message: str | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        """Merge pull request *pr* of a train member, which the executor last read at *head*.
+
+        The host merges that head alone. *merge_message* names the train run in trailers, and
+        the host puts it into the message of the merge commit when the forge takes one. The
+        executor fails the merge with `PR_MERGE_FAILED` when the return code is not 0, or
+        when `http_status` answers a status outside 200 to 299. A status that cannot be read
+        leaves the verdict to the return code.
+        """
+        ...
+
+    def add_pr_comment(
+        self, runner: ProcessRunner, cwd: Path, forge_repository: str, pr: int, body: str, /,
+    ) -> subprocess.CompletedProcess[str]:
+        """Add the comment *body* to pull request *pr*.
+
+        The train names the reason before it closes a technical pull request. The executor
+        reads nothing from the result, so a comment that did not land does not stop the close.
+        """
+        ...
+
+    def close_pr(
+        self, runner: ProcessRunner, cwd: Path, forge_repository: str, pr: int, /
+    ) -> subprocess.CompletedProcess[str]:
+        """Close pull request *pr* without a merge.
+
+        The executor counts the pull request as closed when the return code is 0 and
+        `response_is_2xx` answers True. Any other answer leaves it among the failed ones,
+        and the close ends with `TRAIN_CLOSE_FAILED`.
+        """
+        ...
+
+    def actions_runs_for_workflow(
+        self, runner: ProcessRunner, cwd: Path, forge_repository: str, workflow: str,
+        ref: str, limit: int, /,
+    ) -> subprocess.CompletedProcess[str]:
+        """The CI runs of the workflow file *workflow* at the commit *ref*, at most *limit*.
+
+        On a return code of 0, `stdout` holds a JSON object. Its `workflow_runs` is the list
+        of run records that `ci.select_newest_run` reads. Its `awaiting_task_rows` is true
+        when runs exist whose rows the forge's bounded listing does not show yet, and the
+        executor then reads the answer as unknown. A return code other than 0, or a `stdout`
+        that is no JSON, reads as unknown too.
+        """
+        ...
+
+    def actions_run_jobs(
+        self, runner: ProcessRunner, cwd: Path, forge_repository: str, run: int, limit: int, /,
+    ) -> subprocess.CompletedProcess[str]:
+        """The jobs of the CI run *run*, at most *limit*.
+
+        On a return code of 0, `stdout` holds the JSON object that `ci.complete_failed_job_names`
+        reads: `native_graph_complete`, true only when the rows are the forge's complete job
+        graph, `jobs`, the rows with `id`, `name`, `run_id`, `status` and `conclusion` (and
+        `forge_status` on a queued row), and `total_count`, the number of rows. The executor
+        compares failed job names only on a complete inventory. Any other answer reads as
+        unknown.
         """
         ...
 

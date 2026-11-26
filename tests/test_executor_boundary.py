@@ -445,7 +445,6 @@ SHA_A, SHA_B = "a" * 40, "b" * 40
 # value, or the code and context of the refusal that it raised, as JSON.
 UNSET = """
 import json
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -457,7 +456,6 @@ tmp = Path("unused-checkout")
 repository = mop.Repository("core-repo", tmp, "forgejo", "acme/core-repo")
 pull = mop.Pull(number=7, title="change", head_ref="task/change", head_sha="a" * 40,
                 base_ref="main", labels=(), is_draft=False)
-completed = subprocess.CompletedProcess(["forge"], 0, stdout="", stderr="HTTP/1.1 200 OK")
 answers = {}
 for key, source in json.loads(sys.argv[2]).items():
     try:
@@ -480,17 +478,11 @@ REFUSING_SEAMS = [
     ("changed_paths", "merge_open_prs", "_diff_paths", "mop.changed_paths(pull, str(tmp))"),
     ("_head_adds_nothing", "merge_open_prs", "_diff_paths",
      'mop._head_adds_nothing(repository, {"head_sha": "a" * 40, "base_sha": "b" * 40})'),
-    ("merge_pr", "merge_open_prs", "merge_pr",
-     ('mop.merge_pr(lambda argv, cwd: completed, tmp, "acme/core-repo", 7, "a" * 40, '
-      'login="executor")')),
-    ("merge_open_prs._http_status", "merge_open_prs", "_http_status", "mop._http_status(completed)"),
-    ("forge_for", "merge_open_prs", "forge_for", "mop.forge_for(repository)"),
+    # `forge_for` is the accessor of the seam `forge_factory`, as `_operations` is of `operations_factory`.
+    ("forge_for", "merge_open_prs", "forge_factory", "mop.forge_for(repository)"),
     ("operations_factory", "merge_open_prs", "operations_factory", "mop._operations()"),
     # The seam of the optional review facet: a member of the operations object, no module name.
     ("_require_review", "merge_open_prs", "review", "mop._require_review(SimpleNamespace())"),
-    ("ForgejoForge", "merge_open_prs", "FORGEJO_LOGIN", "mop.ForgejoForge(repository)"),
-    ("train._http_status", "train", "_http_status", "train._http_status(completed)"),
-    ("train._response_is_2xx", "train", "_response_is_2xx", "train._response_is_2xx(completed)"),
 ]
 
 # (id, expression, its unset value). No deploy is in flight, there is no private
@@ -681,9 +673,3 @@ def test_a_high_label_counts_when_the_set_operator_login_added_it(monkeypatch):
     monkeypatch.setattr(mop, "FORGEJO_OPERATOR_LOGIN", "operator")
     assert mop.queue_priorities(_high_label_by("Operator"), [1]) == ({1: mop.PRIORITY_HIGH}, [], [])
     assert mop.queue_priorities(_high_label_by("someone"), [1]) == ({1: mop.PRIORITY_NORMAL}, [], [1])
-
-
-def test_a_forge_client_reads_the_login_when_it_is_built(monkeypatch, tmp_path):
-    mop = _load("merge_open_prs")
-    monkeypatch.setattr(mop, "FORGEJO_LOGIN", "executor")
-    assert mop.ForgejoForge(_repository(mop, tmp_path)).LOGIN == "executor"

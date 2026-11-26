@@ -23,8 +23,8 @@ damage:
 
 Which forge holds each repository is read from the repository catalog, the
 owner of every repository's path and forge -- never inferred from a
-repository's name. There are no GitHub or Gitea forge classes, because no
-current record selects one; `FORGES` holds the one tea backend, Forgejo.
+repository's name. The forge client is the host's: `forge_factory` returns the
+`ports.ForgePort` of a repository.
 Naming no repository acts on the default repository list, in catalog order;
 every other repository is opt-in.  `--automerge` additionally visits every
 repository the configuration marks for automerge, in catalog order, and
@@ -113,7 +113,7 @@ from .contracts import (
     refusal_context,
 )
 from .policy import PolicyLoader, logins
-from .ports import DeployGuard, ExecutorOperations, OperationsFactory
+from .ports import DeployGuard, ExecutorOperations, ForgePort, OperationsFactory
 
 # -- host seams -----------------------------------------------------------------
 # Each name below stands where the executor uses a behaviour that its host
@@ -138,12 +138,13 @@ POLICY_LOADER: PolicyLoader | None = None
 # `ports.ExecutorOperations`). It takes no argument. The executor calls it when a
 # pass needs the object. Unset, that call refuses and names the seam `operations_factory`.
 operations_factory: OperationsFactory | None = None
+# The function that returns the forge client of one repository (see `ports.ForgePort`). It
+# takes the `Repository`. The batch merge calls it through `forge_for` when it works on a
+# repository. Unset, that call refuses and names the seam `forge_factory`.
+forge_factory: Callable[[Repository], ForgePort] | None = None
 # The hook that reports a deploy of the executor's own code (see `ports.DeployGuard`).
 # Unset (None): no deploy is ever in flight, and the outer deploy lock is absent.
 deploy_guard: DeployGuard | None = None
-# The `tea` program of the Forgejo forge client. The product carries the system
-# path only; a host with another location sets this attribute.
-TEA_PATH = "/usr/bin/tea"
 # The hard bound of one private review, in seconds. A pass deadline keeps this
 # much time, plus a margin, before it starts a review. A host that offers `review`
 # (`ports.ReviewOperations`) sets it to the bound of its own review.
@@ -182,8 +183,8 @@ def configure_policy(loader: PolicyLoader) -> None:
 
     The document is read once here, and a document that does not load changes no
     seam. Every later catalog read goes through *loader*. A login that the policy
-    leaves out is unset. Without the executor's login no forge client is built,
-    and without the operator's login no account is trusted.
+    leaves out is unset. Without the executor's login no merge reads as the
+    executor's own, and without the operator's login no account is trusted.
     """
     global POLICY_LOADER, FORGEJO_LOGIN, FORGEJO_OPERATOR_LOGIN
     executor_login, operator_login = logins(loader.read())
@@ -199,19 +200,6 @@ def _diff_paths(checkout: str, before: str, after: str, *,
     compute raises DiffError.
     """
     port_unconfigured("_diff_paths")
-
-
-def merge_pr(runner: Callable[..., subprocess.CompletedProcess[str]], cwd: Path,
-             forge_repo: str, index: int, expected_head_sha: str,
-             login: str | None = None, *,
-             merge_message: str | None = None) -> subprocess.CompletedProcess[str]:
-    """Merge one pull request at its expected head through the forge client."""
-    port_unconfigured("merge_pr")
-
-
-def _http_status(result: subprocess.CompletedProcess[str]) -> int | None:
-    """The HTTP status of one forge client call, or None when unreadable."""
-    port_unconfigured("_http_status")
 
 
 def probe_deploy_lock() -> tuple[str, str]:
@@ -554,11 +542,6 @@ class _JournalPriorityFormatter(logging.Formatter):
         priority = _SYSLOG_PRIORITY.get(record.levelno, 6)
         return f"<{priority}>{super().format(record)}"
 
-# Gitea (and its Forgejo fork) has no draft flag on a pull request -- the API
-# object carries no such field, checked against a real one. A draft there is
-# the title prefix the tea family's own web UI writes and reads.
-TEA_DRAFT_PREFIXES = ("WIP:", "[WIP]")
-
 
 def _run(argv: list[str], cwd: str | None = None) -> tuple[int, str]:
     """Run a command, returning (returncode, combined output)."""
@@ -572,16 +555,6 @@ def _bounded_first_line(output: str, fallback: str) -> str:
     """Return one printable, bounded diagnostic line."""
     line = output.splitlines()[0].strip() if output else fallback
     return line[:MAX_REASON_CHARS]
-
-
-def _run_completed(argv: list[str], cwd: str | None = None) -> subprocess.CompletedProcess[str]:
-    """Run a command, returning the CompletedProcess the gate's forge
-    backends expect from their runner.  ``_run`` returns a tuple, so the
-    backends cannot take it directly; this is the adapter between the two
-    contracts, with identical invocation and capture semantics."""
-    return subprocess.run(
-        argv, cwd=cwd, capture_output=True, text=True, check=False
-    )
 
 
 def _fresh_remote_main(cwd: str) -> tuple[str | None, str | None]:
@@ -634,7 +607,7 @@ class Repository:
 
 
 def forge_slug(remote: str) -> str:
-    """`owner/name` from a Git remote URL, for `tea --repo`.
+    """`owner/name` from a Git remote URL: the forge's name of the repository.
 
     Both remote spellings in use reduce the same way.  An scp-style
     `git@forge.example.org:acme/shop-repo.git` keeps everything after the host
@@ -752,144 +725,12 @@ class Pull:
         )
 
 
-class ForgejoForge:
-    """`tea`-backed forge operations for the Forgejo instance.
-
-    Two `tea` output shapes are in play and they do not agree, which is the
-    whole reason this reads the way it does.  `tea pulls` (the list form)
-    stringifies every value -- `"index": "210"`, `"mergeable": "false"`, and
-    `labels` collapsed to a single string -- while `tea pulls <index>` (the
-    detail form) returns native JSON types and a real `labels` list, ignoring
-    `--fields` entirely.  So the list form is used only to enumerate indexes,
-    where a string is unambiguous, and every field a decision rests on is read
-    from the detail form.  Splitting that collapsed label string on a separator
-    nobody has confirmed is exactly the kind of guess that fails open.
-
-    Forgejo is a Gitea fork with a compatible ``/api/v1``, so the tea
-    mechanics apply unchanged. The
-    list/detail JSON asymmetry is a property of the tea API family, described
-    in exactly one place: here.
-    """
-
-    # Which configured `tea` login this forge authenticates as, and therefore
-    # which instance it reaches. The Forgejo account: no default may point at
-    # another forge instance. Read from FORGEJO_LOGIN when the forge is built,
-    # so that a host which sets it after import is heard; unset, the forge refuses.
-    LOGIN: str
-
-    def __init__(self, repository: Repository) -> None:
-        if not FORGEJO_LOGIN:
-            port_unconfigured("FORGEJO_LOGIN")
-        self.LOGIN = FORGEJO_LOGIN
-        self.repository = repository
-        self.cwd = str(repository.path)
-        self._base = [
-            "--login", self.LOGIN, "--repo", repository.forge_repository,
-            "--output", "json",
-        ]
-
-    def _json(self, args: list[str]) -> Any:
-        code, out = _run([TEA_PATH, *args], cwd=self.cwd)
-        if code != 0:
-            raise RuntimeError(f"tea {' '.join(args)} failed: {out}")
-        return json.loads(out) if out else None
-
-    def _detail(self, index: int) -> dict[str, Any]:
-        return self._json(["pulls", str(index), *self._base])
-
-    def open_pulls(self) -> list[Pull]:
-        rows = self._json(
-            ["pulls", *self._base, "--state", "open", "--limit", "100",
-             "--fields", "index"]
-        ) or []
-        pulls: list[Pull] = []
-        for row in rows:
-            detail = self._detail(int(row["index"]))
-            index = int(detail["index"])
-            title = detail.get("title") or ""
-            head_sha = str(detail.get("headSha") or "").lower()
-            if not SHA_RE.fullmatch(head_sha):
-                raise RuntimeError(
-                    f"#{index}: forge reported a malformed pull-request head"
-                )
-            pulls.append(
-                Pull(
-                    number=index,
-                    title=title,
-                    head_ref=detail.get("head") or "",
-                    head_sha=head_sha,
-                    base_ref=detail.get("base") or "main",
-                    labels=tuple(_tea_labels(detail)),
-                    is_draft=title.startswith(TEA_DRAFT_PREFIXES),
-                )
-            )
-        return pulls
-
-    def mergeable(self, pull: Pull) -> str:
-        """The tea API answers a boolean where GitHub's answered a tri-state.
-
-        There is no UNKNOWN to wait out, so `false` is reported as CONFLICTING
-        and the caller resolves what actually collides against the local tree.
-        The API also returns `false` for a PR blocked on required approvals or
-        a WIP title, so `merge_one` says "no conflict found locally" rather
-        than naming files when `git merge-tree` comes back clean.
-        """
-        detail = self._detail(pull.number)
-        current_head = str(detail.get("headSha") or "").lower()
-        if not SHA_RE.fullmatch(current_head):
-            return "HEAD_INVALID"
-        if current_head != pull.head_sha:
-            return "HEAD_CHANGED"
-        return "MERGEABLE" if detail.get("mergeable") else "CONFLICTING"
-
-    def not_green_reason(self, pull: Pull) -> str | None:
-        """Always a refusal when `--require-green` is passed.
-
-        The tea API's pull-request detail object carries no status field to
-        read, so "all checks green" cannot be established from what the forge
-        reports here (Forgejo does run CI; this tool just has no read for it).
-        Reporting "green" would be a check that cannot fail, so
-        `--require-green` skips every pull request rather than waving them
-        through.
-        """
-        return "no CI status readable on this forge; --require-green cannot be satisfied"
-
-    def merge(self, pull: Pull) -> tuple[int, str]:
-        # The tea merge argv is written down once, in the packaged
-        # `merge_pr` (the shared tea engine); this call
-        # preserves this module's (returncode, combined-stripped-output)
-        # return contract.
-        proc = merge_pr(
-            _run_completed, Path(self.cwd), self.repository.forge_repository,
-            pull.number, pull.head_sha, login=self.LOGIN,
-        )
-        status = _http_status(proc)
-        returncode = proc.returncode or int(status is not None and not 200 <= status < 300)
-        return returncode, (proc.stdout + proc.stderr).strip()
-
-
-def _tea_labels(detail: dict[str, Any]) -> list[str]:
-    """Label names from a detail object, whose entries may be dicts or strings."""
-    names: list[str] = []
-    for label in detail.get("labels") or []:
-        names.append(label.get("name", "") if isinstance(label, dict) else str(label))
-    return [name for name in names if name]
-
-
-Forge = ForgejoForge
-
-# Annotated rather than inferred: a bare dict literal holding one class object
-# is inferred as `dict[str, type[ForgejoForge]]` and every lookup out of it
-# then types correctly, but the annotation documents that the table is the
-# closed forge vocabulary.
-FORGES: dict[str, type[ForgejoForge]] = {
-    "forgejo": ForgejoForge,
-}
-
-
-def forge_for(repository: Repository) -> Forge:
-    """The forge of *repository*: a host seam. Unset, it refuses."""
-    port_unconfigured("forge_for")
+def forge_for(repository: Repository) -> ForgePort:
+    """The forge client of *repository*: what `forge_factory` returns for it. Unset, it refuses."""
+    factory = forge_factory
+    if factory is None:
+        port_unconfigured("forge_factory")
+    return factory(repository)
 
 
 # ------------------------------------------------------------ local git facts
@@ -1193,7 +1034,7 @@ def _render_preflight(record: dict[str, Any]) -> str:
 
 def merge_one(
     pull: Pull,
-    forge: Forge,
+    forge: ForgePort,
     require_green: bool,
 ) -> dict[str, Any]:
     """Attempt one merge, returning a result record with a reason on failure."""
