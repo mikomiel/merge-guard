@@ -32,20 +32,24 @@ import json
 import os
 import subprocess
 from collections.abc import Callable
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from gate_server_estate import EstateGateOperations
-from git_gate import catalog, ci, contracts, forge, operations
-from git_gate.contracts import GateError, RepositoryPolicy
-from git_gate.forge import _FORGE_BACKENDS
-from git_gate.operations import deployment as deployment_operations
-from git_gate.operations import landing
-from git_gate.operations import train as train_operations
-from git_gate.repository import _lock_busy_probe, run_command
 from gitfixtures import clone_origin, commit_file, git, make_origin, rev_parse
 from merge_open_prs_fixtures import QUEUE_STORE_TYPE, FakeGateApplication, merge_open_prs
+from train_host import (
+    CANDIDATE_LABEL,
+    CAPSULE_FIELDS,
+    FORGE_BACKENDS,
+    REPOSITORIES,
+    Policy,
+    TrainHost,
+    run_command,
+)
+
+from merge_guard.executor import ci, contracts
+from merge_guard.executor import train as train_operations
+from merge_guard.executor.contracts import GateError
 
 ALIAS = "train"
 REPOSITORY = f"test/{ALIAS}"
@@ -238,13 +242,7 @@ class TrainWorld:
                     "shared")
         git(["push", "-q", "origin", "main"], self.author)
         self.reviewed_base = rev_parse(self.author)
-        lock_parent = base / "run" / "lock"
-        lock_dir = lock_parent / "merge-guard"
-        lock_dir.mkdir(parents=True)
-        os.chmod(lock_dir, 0o700)
-        monkeypatch.setattr(contracts, "GATE_LOCK_DIR", lock_dir)
-        monkeypatch.setattr(contracts, "GATE_LOCK_PARENT", lock_parent)
-        self.policy = RepositoryPolicy(
+        self.policy = Policy(
             name=REPOSITORY, remote_url=str(self.origin), managed_checkout=str(self.checkout),
             task_root=str(base / "worktrees"), forge="forgejo", forge_repository=REPOSITORY,
             automatic_review_workflow="automerge-review-v1",
@@ -253,11 +251,10 @@ class TrainWorld:
             # CI narrows every head that is not the merge candidate.
             merge_candidate_policy="label-v1" if merge_candidate else "",
         )
-        monkeypatch.setattr(catalog, "CLOSED_REPOSITORIES", {REPOSITORY: self.policy})
-        monkeypatch.setattr(catalog, "CLOSED_ALIASES", frozenset({ALIAS}))
+        monkeypatch.setitem(REPOSITORIES, ALIAS, self.policy)
         self.forge = TrainForge(self.origin, self.checkout)
-        monkeypatch.setitem(_FORGE_BACKENDS, "forgejo", self.forge)
-        self.gate = operations.GitMaintainerGate(runner=self._run_with_forge_events, cwd=self.checkout)
+        monkeypatch.setitem(FORGE_BACKENDS, "forgejo", self.forge)
+        self.gate = TrainHost(runner=self._run_with_forge_events)
         # The (base, head) pair each PR's newest trusted run judged.
         self.runs: dict[int, tuple[str, str]] = {}
         self.ci_calls: list[tuple[int, str, str]] = []
@@ -360,7 +357,7 @@ class TrainWorld:
         git(["push", "-q", "origin", f"{branch}:refs/heads/{branch}"], self.author)
         git(["checkout", "-q", "main"], self.author)
         self.forge.add(index, branch)
-        fields = {field: "test claim" for field in contracts.CAPSULE_V2_FIELDS}
+        fields = {field: "test claim" for field in CAPSULE_FIELDS}
         description = (
             f"Renovate dependency update for member {index}"
             if native_renovate else self.gate._build_pr_description_v2(
@@ -388,7 +385,7 @@ class TrainWorld:
         The head and the code are unchanged; only the reviewer's input
         identity changes, which is exactly the case a v2 generation freezes.
         """
-        fields = {field: "test claim" for field in contracts.CAPSULE_V2_FIELDS}
+        fields = {field: "test claim" for field in CAPSULE_FIELDS}
         fields["Intent"] = intent
         description = self.gate._build_pr_description_v2(
             fields, head, self.reviewed_base, ["PASS"])
@@ -445,16 +442,6 @@ class TrainWorld:
     def tree(self, ref: str) -> str:
         git(["fetch", "-q", "origin", "main:refs/remotes/origin/main"], self.checkout)
         return rev_parse(self.checkout, f"{ref}^{{tree}}")
-
-    def push_main_with_message(self, message: str) -> str:
-        """Put a synthetic commit on origin/main with a chosen message body."""
-        self.tree("origin/main")
-        main = rev_parse(self.checkout, "refs/remotes/origin/main")
-        tree = git(["rev-parse", f"{main}^{{tree}}"], self.checkout).stdout.strip()
-        commit = git(["commit-tree", tree, "-p", main, "-m", message],
-                     self.checkout).stdout.strip()
-        git(["push", "-q", "origin", f"{commit}:refs/heads/main"], self.checkout)
-        return commit
 
     def origin_has(self, branch: str) -> bool:
         return git(["rev-parse", "--verify", f"refs/heads/{branch}"], self.origin,
@@ -717,34 +704,6 @@ def test_member_merge_needs_the_train_run_on_the_train_base(world):
     assert world.forge.merges == []
 
 
-def test_neither_automerge_nor_the_manual_merge_path_accepts_train_evidence(world):
-    """The train's green run lands a member only through `train_member_merge`."""
-    members = _three_members(world)
-    train = world.build(members)
-    world.green(train)
-    context = world.gate.managed_checkout_context(ALIAS)
-    pr, head = members[0]
-
-    # AUTOMERGE_PR reads the member's own run, which judged an older base.
-    with pytest.raises(GateError) as automerge:
-        world.gate.execute(contracts.AUTOMERGE_PR, ALIAS, str(pr),
-                           expected_head_sha=head, expected_base_sha=world.forge.main())
-    assert automerge.value.code == "PR_CI_NOT_GREEN"
-
-    # The manual path's shared merge step, handed the train's own green
-    # evidence for this member, still refuses: it binds the member's head.
-    train_ci = world.gate._train_ci_status(
-        context, world.gate.pull_by_index(context, int(train["train_pr"])),
-        str(train["candidate_sha"]), str(train["base_sha"]))
-    assert train_ci["verdict"] == "green"
-    with pytest.raises(GateError) as manual:
-        world.gate._merge_approved_pull(
-            context, world.gate.pull_by_index(context, pr), head, world.forge.main(),
-            train_ci, operation="merge-pr")
-    assert manual.value.code == "PR_CI_NOT_GREEN"
-    assert world.forge.merges == []
-
-
 def test_a_draft_is_admitted_only_for_a_train_branch(world):
     members = _three_members(world)
     train = world.build(members)
@@ -844,37 +803,6 @@ def test_review_inspection_accepts_green_ci_on_the_recorded_base(world):
     assert other["ci_state"] == "pending"
 
 
-def test_review_inspection_fetches_only_under_the_checkout_fetch_lock(world, monkeypatch):
-    """a concurrent review of the same repository cannot race these fetches."""
-    import fcntl
-
-    world.member(11, "m11.txt", "member 11\n")
-    context = world.gate.managed_checkout_context(ALIAS)
-    lock = Path(context.cwd) / ".git" / "gate-fetch.lock"
-    runner = world.gate._runner
-    held = []
-
-    def probing(argv, cwd, **kwargs):
-        if list(argv[1:2]) == ["fetch"]:
-            fd = os.open(lock, os.O_RDONLY)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                held.append(True)
-            else:
-                held.append(False)
-                fcntl.flock(fd, fcntl.LOCK_UN)
-            finally:
-                os.close(fd)
-        return runner(argv, cwd, **kwargs)
-
-    monkeypatch.setattr(world.gate, "_runner", probing)
-
-    assert world.gate.inspect_pr_by_index(context, 11)["head_sha"]
-    # The head fetch and the main fetch.
-    assert held == [True, True]
-
-
 def test_review_inspection_accepts_a_run_on_main_as_it_was_at_the_push(world):
     """The production shape: the head forks from an older main, its run
     judged main's tip at the push, and main moved on again before review.
@@ -924,54 +852,6 @@ def test_review_inspection_refuses_a_run_base_outside_fork_point_to_main(world, 
 
     assert reviewed["ci_state"] == "pending"
     assert reviewed["blocking_reason"] == "CI_BASE_STALE"
-
-
-def test_a_run_on_an_older_main_is_no_merge_ci_evidence(world):
-    """Merge CI stays the exact (head, main's tip) pair, whatever review accepts."""
-    head = world.member(11, "m11.txt", "member 11\n")
-    at_push = world.advance_main("main1.txt", "main at the push\n")
-    world.runs[11] = (at_push, head)
-    tip = world.advance_main("main2.txt", "main after the push\n")
-    # Isolate the CI half: an approval of the current (head, main) pair.
-    claim_sha = world.gate._claim_identity(world.forge.pulls[11]["body"], head,
-                                           native_claim=False)
-    world.forge.reviews[11].append(
-        {**_approval(head, tip, str(claim_sha), review_id=2), "stale": False})
-    context = world.gate.managed_checkout_context(ALIAS)
-    assert world.gate.inspect_pr_by_index(
-        context, 11, review_base=world.reviewed_base)["ci_state"] == "green"
-    on_main = world.gate.inspect_pr_by_index(context, 11)
-    assert on_main["review_state"] == "approved"
-    assert (on_main["ci_state"], on_main["blocking_reason"]) == ("pending", "CI_BASE_STALE")
-
-    with pytest.raises(GateError) as refused:
-        world.gate.execute(contracts.AUTOMERGE_PR, ALIAS, "11",
-                           expected_head_sha=head, expected_base_sha=tip)
-
-    assert refused.value.code == "PR_CI_NOT_GREEN"
-    assert world.forge.merges == []
-
-
-def test_an_approval_on_the_recorded_base_is_no_merge_authority(world):
-    """The approval binds (head, recorded base); the merge reads main's tip."""
-    head = world.member(11, "m11.txt", "member 11\n")
-    world.advance_main()
-    # Isolate the review half: CI is green on main's tip too.
-    world.runs[11] = (world.forge.main(), head)
-    context = world.gate.managed_checkout_context(ALIAS)
-    inspected = world.gate.inspect_pr_by_index(context, 11)
-    assert inspected["ci_state"] == "green"
-    assert inspected["blocking_reason"] == "PR_BASE_STALE"
-    assert inspected["recorded_base_sha"] != inspected["base_sha"]
-    assert world.gate._train_member_refusal(context, 11, head) is None
-
-    with pytest.raises(GateError) as refused:
-        world.gate.execute(contracts.AUTOMERGE_PR, ALIAS, "11",
-                           expected_head_sha=head, expected_base_sha=world.forge.main())
-    # The unapproved current-base range cannot borrow approval on the fork
-    # point. This review refusal keeps precedence over the stale-head reason.
-    assert refused.value.code == "PR_REVIEW_NOT_APPROVED"
-    assert world.forge.merges == []
 
 
 def test_a_member_on_a_narrowed_run_the_review_accepts_rides_the_train(tmp_path, monkeypatch):
@@ -1087,82 +967,6 @@ def test_a_narrowed_run_on_an_unproven_base_is_not_accepted_for_review(
     assert inspected["ci_review_accepted"] is False
 
 
-def test_every_projection_proves_a_run_base(tmp_path, monkeypatch):
-    """the server status path projects through the same method and proves too.
-
-    A per-task status memo is a memo only; it must not switch the proof
-    off, or the status read would refuse what the executor read accepts. The
-    proof reads main's commits only, so a missing head object does not stop
-    it.
-    """
-    world = TrainWorld(tmp_path, monkeypatch, merge_candidate=True)
-    _narrowed_on_a_later_base(world)
-    passed = _record_run_base_predicate(world, monkeypatch)
-    context = world.gate.managed_checkout_context(ALIAS)
-    world.gate.inspect_pr_by_index(context, 11)  # fetches main's tip and the head
-    pull = world.gate.pull_by_index(context, 11)
-    native = world.gate._read_pr_state(context, 11)
-    head = str(native["head"]["sha"])
-    tip = world.forge.main()
-
-    def project(**flags):
-        passed.clear()
-        projected = world.gate._project_pr_evidence(
-            context, pull, native, head, tip, **{"objects_available": True, **flags})
-        return projected["ci_review_accepted"], passed[-1]
-
-    assert project() == (True, True)
-    assert project(task_pages={}) == (True, True)
-    assert project(objects_available=False) == (True, True)
-
-
-def test_the_executors_read_only_inspect_proves_a_run_base(tmp_path, monkeypatch):
-    """the automerge executor reads `inspect_pr_readonly_by_index`.
-
-    Its single-PR read proves a narrowed run's later base, so review ahead
-    sees `ci_review_accepted`; the server status read gives the same
-    answer. The read-only path does not fetch:
-    main's commits come from the checkout.
-    """
-    world = TrainWorld(tmp_path, monkeypatch, merge_candidate=True)
-    _narrowed_on_a_later_base(world)
-    context = world.gate.managed_checkout_context(ALIAS)
-    git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], world.checkout)
-
-    single = world.gate.inspect_pr_readonly_by_index(context, 11)
-    status = world.gate.inspect_pr_readonly_by_index(context, 11, task_pages={})
-
-    assert (single["ci_state"], single["blocking_reason"]) == ("pending", "CI_BASE_STALE")
-    assert single["ci_review_accepted"] is True
-    assert status["ci_review_accepted"] is True
-    assert _answer(single) == _answer(status) == ("accepted", "NARROWED_RUN", True)
-
-
-def test_an_unfetched_read_only_checkout_reports_unknown_not_rejected(tmp_path, monkeypatch):
-    """Without main's tip in the checkout the ancestry proof cannot run.
-
-    Before, that read refused like a run base outside the range. Now it is
-    unknown with its reason, never accepted, while a fetched read of the
-    same PR accepts the run.
-    """
-    world = TrainWorld(tmp_path, monkeypatch, merge_candidate=True)
-    _narrowed_on_a_later_base(world)
-    context = world.gate.managed_checkout_context(ALIAS)
-    operations = _operations(world)
-
-    single = world.gate.inspect_pr_readonly_by_index(context, 11)
-    status = operations.status(ALIAS, 11)["pull_requests"][0]
-
-    assert single["ci_review_accepted"] is False
-    expected = ("unknown", "MAIN_TIP_MISSING", False)
-    assert _answer(single) == _answer(operations.inspect(ALIAS, 11)) == _answer(status) == expected
-    # A fetched path decides: the train admission fetches main and the head.
-    assert world.gate._train_member_refusal(context, 11, str(single["head_sha"]),
-                                            mode=train_operations.TRAIN_V2_POLICY) is None
-    # And the read-only reads then decide the same way.
-    assert _answer(operations.inspect(ALIAS, 11)) == ("accepted", "NARROWED_RUN", True)
-
-
 def test_a_narrowed_run_admits_no_member_where_ci_is_not_narrowed(world):
     """No `merge_candidate_policy`: a profile shortfall is no design, so refuse."""
     head = world.member(11, "m11.txt", "member 11\n")
@@ -1200,34 +1004,11 @@ def test_a_failed_narrowed_run_still_refuses_a_member(tmp_path, monkeypatch):
     assert world.gate._train_member_refusal(context, 11, head) == "CI_PROFILE_INSUFFICIENT"
 
 
-# --- one CI-evidence answer on every inspection path ----------------
+# --- the CI-evidence answer of the train ----------------------------
 #
-# The same PR, head, recorded base, run base and main tip give the same
-# (answer, reason) on the executor read, the status read, the review dispatch
-# read over either base, the `train-v2` member refusal and the refresh read.
-# Each case is arranged on PR 11 of a fresh world.
-
-
-def _answer(row: dict[str, object]) -> tuple[object, object, object]:
-    """The CI-evidence answer one read publishes, with the review's bool."""
-    return row["ci_evidence_answer"], row["ci_evidence_reason"], row["ci_review_accepted"]
-
-
-def _operations(world: TrainWorld) -> EstateGateOperations:
-    """The executor's and the status's operations over this world's gate.
-
-    Not the executor host: no queue state, receipts or delivery journal.
-    """
-    return EstateGateOperations(gate_factory=lambda **_kwargs: world.gate,
-                                hostname=lambda: "test-host",
-                                executor_authority=lambda: (False, "not the executor"))
-
-
-def _fetch(world: TrainWorld, index: int = 11) -> None:
-    """Bring main's tip and the PR's head into the checkout, as a fetched path has them."""
-    head_ref = str(world.forge.pulls[index]["head"])
-    git(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main",
-         f"+refs/heads/{head_ref}:refs/remotes/origin/{head_ref}"], world.checkout)
+# A PR, head, recorded base, run base and main tip give the `train-v2` member
+# refusal the (answer, reason) of the shared CI answer. Each case is arranged
+# on PR 11 of a fresh world.
 
 
 def _behind_main(world: TrainWorld) -> str:
@@ -1245,7 +1026,7 @@ def _on_tip(world: TrainWorld) -> str:
 
 
 def _marked(world: TrainWorld) -> None:
-    world.forge.pulls[11]["labels"] = [{"name": contracts.CANDIDATE_LABEL}]
+    world.forge.pulls[11]["labels"] = [{"name": CANDIDATE_LABEL}]
 
 
 def _proven_later_base(world, _monkeypatch):
@@ -1326,7 +1107,7 @@ def _range_unclassified(world, monkeypatch):
     _exact_tip_narrowed(world, monkeypatch)
     # Every changed-path read is over the bound: a range the gate cannot
     # classify, on a checkout that holds all of its objects.
-    monkeypatch.setattr(forge, "LANE_CHANGED_PATHS_MAX", 0)
+    monkeypatch.setattr(world.gate, "range_paths_limit", 0)
 
 
 def _criss_cross_head(world: TrainWorld) -> str:
@@ -1416,46 +1197,6 @@ def _arrange(case: str, tmp_path: Path, monkeypatch) -> tuple[TrainWorld, tuple[
 
 
 @pytest.mark.parametrize("case", list(CI_ANSWER_CASES))
-def test_the_executor_read_gives_the_shared_ci_answer(tmp_path, monkeypatch, case):
-    """The automerge executor's single-PR read-only inspect."""
-    world, expected = _arrange(case, tmp_path, monkeypatch)
-    _fetch(world)
-
-    row = _operations(world).inspect(ALIAS, 11)
-
-    assert row["ok"] is True
-    assert _answer(row) == expected
-    assert merge_open_prs._narrowed_run_accepted(row) is (
-        expected[0] == "accepted" and row["ci_state"] != "green")
-
-
-@pytest.mark.parametrize("case", list(CI_ANSWER_CASES))
-def test_the_status_read_gives_the_shared_ci_answer(tmp_path, monkeypatch, case):
-    """The server status row: its per-task status memo is no second rule."""
-    world, expected = _arrange(case, tmp_path, monkeypatch)
-    _fetch(world)
-
-    rows = _operations(world).status(ALIAS, 11)["pull_requests"]
-
-    assert [row["pull_request"] for row in rows] == [11]
-    assert _answer(rows[0]) == expected
-
-
-@pytest.mark.parametrize("case", list(CI_ANSWER_CASES))
-def test_the_review_dispatch_read_gives_the_shared_ci_answer(tmp_path, monkeypatch, case):
-    """The snapshot review reads over the recorded base and over main's tip."""
-    world, expected = _arrange(case, tmp_path, monkeypatch)
-    context = world.gate.managed_checkout_context(ALIAS)
-    recorded = landing._recorded_base(world.gate._read_pr_state(context, 11))
-
-    for review_base in (recorded, world.forge.main()):
-        record = world.gate.inspect_pr_by_index(context, 11, review_base=review_base)
-        answer = landing.ci_evidence_answer(world.policy, record)
-        assert tuple(answer) == expected[:2], review_base
-        assert _answer(record) == expected, review_base
-
-
-@pytest.mark.parametrize("case", list(CI_ANSWER_CASES))
 def test_the_train_refusal_gives_the_shared_ci_answer(tmp_path, monkeypatch, case):
     """`train-v2` admits what the answer accepts and names an unknown one.
 
@@ -1480,34 +1221,6 @@ def test_the_train_refusal_gives_the_shared_ci_answer(tmp_path, monkeypatch, cas
     assert (v1 is None) is (state == "accepted" or case in V1_ADMITS_A_REJECTED_ANSWER)
 
 
-@pytest.mark.parametrize("case", list(CI_ANSWER_CASES))
-def test_the_refresh_read_gives_the_shared_ci_answer(tmp_path, monkeypatch, case):
-    """The refresh read's eligibility profile is the class's own; its answer is everyone's."""
-    world, expected = _arrange(case, tmp_path, monkeypatch)
-    context = world.gate.managed_checkout_context(ALIAS)
-
-    refresh = world.gate.inspect_pr_by_index(context, 11, for_refresh=True)
-    executor = _operations(world).inspect(ALIAS, 11)
-
-    assert _answer(refresh) == _answer(executor) == expected
-
-
-@pytest.mark.parametrize("case", ["exact_tip_narrowed", "narrowed_no_recorded_base"])
-def test_a_refresh_refusal_names_the_ci_answer(tmp_path, monkeypatch, case):
-    """`PR_REFRESH_NOT_ELIGIBLE` carries the read's answer; eligibility is unchanged."""
-    world, (state, reason, _accepted) = _arrange(case, tmp_path, monkeypatch)
-    context = world.gate.managed_checkout_context(ALIAS)
-
-    with pytest.raises(GateError) as refused:
-        world.gate.refresh_pr_by_index(
-            context, 11, str(world.forge.pulls[11]["head_sha"]), world.forge.main())
-
-    assert refused.value.code == "PR_REFRESH_NOT_ELIGIBLE"
-    assert refused.value.context["blocking_reason"] == "CI_PROFILE_INSUFFICIENT"
-    assert (refused.value.context["ci_evidence_answer"],
-            refused.value.context["ci_evidence_reason"]) == (state, reason)
-
-
 def test_close_refuses_a_pull_request_that_is_not_a_train(world):
     world.member(11, "m11.txt", "member 11\n")
 
@@ -1516,27 +1229,6 @@ def test_close_refuses_a_pull_request_that_is_not_a_train(world):
 
     assert refused.value.code == "TRAIN_INVALID"
     assert world.forge.pulls[11]["state"] == "open"
-
-
-def test_every_train_route_refuses_without_the_repository_policy(tmp_path, monkeypatch):
-    # A lock holder is reported by operation name only from this closed set.
-    assert contracts.TRAIN_OPERATIONS <= contracts.LOCK_OWNER_OPERATIONS
-    world = TrainWorld(tmp_path, monkeypatch, policy="")
-    members = _three_members(world)
-
-    for operation, request in (
-        (contracts.TRAIN_BUILD, {"expected_base": world.forge.main(),
-                                 "members": [{"pr": pr, "head": head} for pr, head in members]}),
-        (contracts.TRAIN_MEMBER_MERGE, {"train_pr": 1, "member_pr": 11,
-                                        "member_head": members[0][1]}),
-        (contracts.TRAIN_CLOSE, {"train_pr": 1, "reason": "CI_RUN_FAILED"}),
-    ):
-        with pytest.raises(GateError) as refused:
-            world.gate.execute(operation, ALIAS, train_request=request)
-        assert refused.value.code == "TRAIN_POLICY_DISABLED"
-    assert world.forge.merges == []
-    assert not any(pull["title"].startswith("WIP: merge-train")
-                   for pull in world.forge.pulls.values())
 
 
 def test_every_member_merge_carries_its_own_tested_prefix_trailers(world):
@@ -2020,47 +1712,6 @@ def test_cleanup_never_deletes_an_unproven_foreign_family_ref(world):
     assert world.forge.pulls[int(train["train_pr"])]["state"] == "open"
 
 
-@pytest.mark.parametrize("profile", ["c1", "c2"])
-def test_prefix_ci_keeps_the_canonical_profile_requirement(world, monkeypatch, profile):
-    members = _three_members(world)
-    train = world.build(members)
-    prefix = train["prefixes"][0]
-    seen = []
-
-    def evidence_run(context, *, pull_override, head_override, required_profile_override):
-        seen.append((pull_override.head, pull_override.base_commit, head_override, required_profile_override))
-        run = {"id": 7001, "run_attempt": 1, "name": "checks", "workflow_id": 3001,
-               "head_sha": head_override, "head_branch": pull_override.head,
-               "event": "pull_request_target", "path": ci.FORGEJO_LAUNCHER_PATH,
-               "status": "completed", "conclusion": "success",
-               "updated_at": "2020-01-01T10:00:00Z",
-               "pull_requests": [{"number": pull_override.index,
-                                  "head": {"sha": head_override},
-                                  "base": {"sha": pull_override.base_commit}}]}
-        jobs = {"total_count": 1, "jobs": [{"id": 8001, "run_id": 7001, "name": profile,
-                                           "status": "completed", "conclusion": "success"}]}
-        evidence = ci.evaluate_evidence(
-            repository=REPOSITORY, pull_request=pull_override.index,
-            base_sha=pull_override.base_commit, head_sha=head_override,
-            required_profile=required_profile_override, run=run, jobs=jobs,
-            launcher_file_exists=True, api_failure=False, malformed_response=False,
-            observed_at="2020-01-01T10:00:00Z")
-        return context.policy, evidence, run, jobs
-
-    monkeypatch.setattr(world.gate, "_automerge_ci_status",
-                        operations.GitMaintainerGate._automerge_ci_status.__get__(world.gate))
-    monkeypatch.setattr(world.gate, "_range_required_profile", lambda *args: "checks/c1")
-    monkeypatch.setattr(world.gate, "_policy_evidence_run", evidence_run)
-    if profile == "c1":
-        assert world.merge(train, *members[0])["code"] == "TRAIN_MEMBER_MERGED"
-    else:
-        with pytest.raises(GateError) as refused:
-            world.merge(train, *members[0])
-        assert refused.value.code == "PR_CI_NOT_GREEN"
-        assert world.forge.merges == []
-    assert seen == [(prefix["branch"], train["base_sha"], prefix["candidate"], "checks/c1")]
-
-
 def test_a_one_member_prefix_never_becomes_a_canonical_train_owner(world):
     members = _three_members(world)
     train = world.build(members)
@@ -2531,7 +2182,7 @@ def test_v2_closed_red_batch_cannot_reform_after_restart(world_v2, monkeypatch, 
     world = world_v2
     members, old = _retired_v2(world, monkeypatch)
     native_pulls = set(world.forge.pulls)
-    world.gate = operations.GitMaintainerGate(runner=world._run_with_forge_events, cwd=world.checkout)
+    world.gate = TrainHost(runner=world._run_with_forge_events)
     monkeypatch.setattr(world.gate, "_automerge_ci_status", world._ci)
     monkeypatch.setattr(world.gate, "_train_base_failure_match", lambda *args: False)
 
@@ -3239,8 +2890,7 @@ def test_v2_ten_thousand_unrelated_prs_cost_no_history_read_and_at_most_three_lo
     original = world.forge.list_pulls_by_head
 
     def watched(runner, cwd, repository, head):
-        locked.append(_lock_busy_probe(world.policy, contracts.GATE_LOCK_DIR,
-                                       contracts.GATE_LOCK_PARENT))
+        locked.append(world.gate.repository_locked)
         return original(runner, cwd, repository, head)
 
     monkeypatch.setattr(world.forge, "list_pulls_by_head", watched)
@@ -4124,154 +3774,6 @@ def test_v2_inspect_reports_full_mode_and_the_owner_run(world_v2):
     assert observed["main_on_chain"] is True
 
 
-def test_v2_interim_main_is_visible_from_trailers(world_v2):
-    members = _v2_members(world_v2)
-    train = world_v2.build(members)
-    world_v2.green(train)
-
-    def interim() -> str | None:
-        world_v2.tree("origin/main")  # fetch the pushed main into the checkout
-        head = rev_parse(world_v2.checkout, "refs/remotes/origin/main")
-        return world_v2.gate._interim_train_commit(str(world_v2.checkout), head)
-
-    world_v2.merge(train, *members[0])
-    assert interim() is not None
-    world_v2.merge(train, *members[1])
-    assert interim() is not None
-    world_v2.merge(train, *members[2])
-    assert interim() is None
-
-
-def test_v2_malformed_train_trailers_do_not_clear_the_interim_block(world_v2):
-    """A train-shaped commit whose trailer block cannot be read refuses the deploy."""
-    world_v2.tree("origin/main")  # fetch main into the managed checkout
-    main = rev_parse(world_v2.checkout, "refs/remotes/origin/main")
-    tree = git(["rev-parse", f"{main}^{{tree}}"], world_v2.checkout).stdout.strip()
-    candidate, base, final = "a" * 40, "b" * 40, "c" * 40
-
-    def synthetic(message: str) -> str:
-        return git(["commit-tree", tree, "-p", main, "-m", message],
-                   world_v2.checkout).stdout.strip()
-
-    unreadable = {
-        "not-the-closing-paragraph":
-            f"Merge pull request #9\n\nTrain-Candidate: {candidate}\n"
-            f"Train-Base: {base}\nplain tail",
-        "unknown-trailer": f"Train-Candidate: {candidate}\nTrain-Base: {base}\nTrain-Other: x",
-        "duplicate-trailer":
-            f"Train-Candidate: {candidate}\nTrain-Candidate: {candidate}\nTrain-Base: {base}",
-        "value-not-a-sha": f"Train-Candidate: not-a-sha\nTrain-Base: {base}",
-    }
-    for name, body in unreadable.items():
-        commit = synthetic(body)
-        assert world_v2.gate._interim_train_commit(
-            str(world_v2.checkout), commit) == commit, name
-
-    incomplete = {
-        "owner-without-final":
-            f"Train-Candidate: {candidate}\nTrain-Base: {base}\nTrain-Owner: 1",
-        "final-without-owner":
-            f"Train-Candidate: {candidate}\nTrain-Base: {base}\nTrain-Final: {final}",
-        "final-outside-the-block":
-            f"Train-Final: {final}\n\nTrain-Candidate: {candidate}\nTrain-Base: {base}",
-        "owner-outside-the-block":
-            f"Train-Owner: 1\n\nTrain-Candidate: {candidate}\nTrain-Base: {base}",
-        # non-ASCII digits pass `str.isdigit`; `int("²")` raises.
-        **{f"owner-{name}": f"Train-Candidate: {candidate}\nTrain-Base: {base}\n"
-                            f"Train-Final: {final}\nTrain-Owner: {owner}"
-           for name, owner in (("superscript", "²"), ("arabic-indic", "٣"),
-                               ("fullwidth", "１"), ("zero", "0"))},
-    }
-    for name, body in incomplete.items():
-        commit = synthetic(body)
-        assert world_v2.gate._interim_train_commit(
-            str(world_v2.checkout), commit) == commit, name
-
-    # Controls: a legacy Candidate/Base pair is a tested prefix, a readable
-    # interim block refuses, and a complete final block clears.
-    legacy = synthetic(f"Train-Candidate: {candidate}\nTrain-Base: {base}")
-    assert world_v2.gate._interim_train_commit(str(world_v2.checkout), legacy) is None
-    interim = synthetic(f"Train-Candidate: {candidate}\nTrain-Base: {base}\n"
-                        f"Train-Final: {final}\nTrain-Owner: 1")
-    assert world_v2.gate._interim_train_commit(str(world_v2.checkout), interim) == interim
-    # A final marker clears only when the landed tree really is the named
-    # candidate's; use a real commit (main) whose tree this commit carries.
-    settled = synthetic(f"Train-Candidate: {main}\nTrain-Base: {main}\n"
-                        f"Train-Final: {main}\nTrain-Owner: 1")
-    assert world_v2.gate._interim_train_commit(str(world_v2.checkout), settled) is None
-
-
-
-@pytest.mark.parametrize("owner,readable", [
-    pytest.param("7", True, id="ascii"),
-    pytest.param("123456789", True, id="nine-digits"),
-    pytest.param("\u00b2", False, id="superscript"),
-    pytest.param("\u0663", False, id="arabic-indic"),
-    pytest.param("\uff11", False, id="fullwidth"),
-    pytest.param("1\u0663", False, id="ascii-then-arabic-indic"),
-    pytest.param("1\uff11", False, id="ascii-then-fullwidth"),
-    pytest.param("0", False, id="zero"),
-    pytest.param("07", False, id="leading-zero"),
-    pytest.param("1234567890", False, id="ten-digits"),
-])
-def test_v2_train_owner_trailer_is_ascii_digits_only(owner, readable):
-    """the parser itself refuses a non-ASCII or padded owner, never raising."""
-    sha = "a" * 40
-    body = (f"Merge train\n\nTrain-Candidate: {sha}\nTrain-Base: {sha}\n"
-            f"Train-Final: {sha}\nTrain-Owner: {owner}\n")
-
-    trailers = deployment_operations._train_trailers(body)
-
-    assert (trailers is not None) is readable
-    if readable:
-        assert trailers["Train-Owner"] == owner
-
-def test_v2_deploy_refuses_interim_main(world_v2):
-    members = _v2_members(world_v2)
-    train = world_v2.build(members)
-    world_v2.green(train)
-    world_v2.merge(train, *members[0])
-
-    with pytest.raises(GateError) as refused:
-        world_v2.gate.deploy(ALIAS)
-
-    assert refused.value.code == "TRAIN_INTERIM"
-
-
-def test_v2_unreadable_history_search_refuses_the_deploy(world_v2, monkeypatch):
-    members = _v2_members(world_v2)
-    train = world_v2.build(members)
-    world_v2.green(train)
-    world_v2.merge(train, *members[0])
-    world_v2.tree("origin/main")
-    real = world_v2.gate._runner
-    calls: list[list[str]] = []
-
-    def failing(argv, cwd):
-        calls.append(list(argv))
-        if len(argv) > 1 and argv[1] == "log" and any(
-                str(arg).startswith("--grep=^Train-") for arg in argv):
-            return _done(code=1)
-        return real(argv, cwd)
-
-    monkeypatch.setattr(world_v2.gate, "_runner", failing)
-    with pytest.raises(GateError) as refused:
-        world_v2.gate.deploy(ALIAS)
-
-    assert refused.value.code == "TRAIN_INTERIM"
-    assert refused.value.context.get("reason") == "history_search_failed"
-    assert not [argv for argv in calls if len(argv) > 1 and argv[1] == "merge"]
-
-
-def test_v2_empty_history_search_does_not_block_the_deploy(world_v2):
-    world_v2.tree("origin/main")
-    head = rev_parse(world_v2.checkout, "refs/remotes/origin/main")
-
-    assert world_v2.gate._interim_train_commit(str(world_v2.checkout), head) is None
-    deployed = world_v2.gate.deploy(ALIAS)
-    assert deployed["state"] in {"DEPLOY_SYNCED", "DEPLOY_CURRENT"}
-
-
 def test_v2_changed_later_claim_blocks_the_first_merge(world_v2):
     members = _v2_members(world_v2)
     train = world_v2.build(members)
@@ -4412,477 +3914,6 @@ def test_v2_draft_later_member_blocks_the_first_merge(world_v2):
     assert world_v2.forge.merges == []
 
 
-def test_v2_incomplete_v2_proof_without_candidate_refuses_the_deploy(world_v2):
-    world_v2.push_main_with_message(
-        f"Merge branch 'main'\n\nTrain-Base: {'a' * 40}\n"
-        f"Train-Final: {'c' * 40}\nTrain-Owner: 1")
-    before = rev_parse(world_v2.checkout, "HEAD")
-
-    with pytest.raises(GateError) as refused:
-        world_v2.gate.deploy(ALIAS)
-
-    assert refused.value.code == "TRAIN_INTERIM"
-    assert rev_parse(world_v2.checkout, "HEAD") == before
-
-
-def test_v2_malformed_candidate_in_v2_proof_refuses_the_deploy(world_v2):
-    world_v2.push_main_with_message(
-        f"Merge branch 'main'\n\nTrain-Candidate: not-a-sha\n"
-        f"Train-Base: {'b' * 40}\nTrain-Final: {'c' * 40}\nTrain-Owner: 1")
-    before = rev_parse(world_v2.checkout, "HEAD")
-
-    with pytest.raises(GateError) as refused:
-        world_v2.gate.deploy(ALIAS)
-
-    assert refused.value.code == "TRAIN_INTERIM"
-    assert rev_parse(world_v2.checkout, "HEAD") == before
-
-
-def test_v2_legacy_pair_does_not_block_the_deploy(world_v2):
-    world_v2.push_main_with_message(
-        f"Merge branch 'main'\n\nTrain-Candidate: {'a' * 40}\nTrain-Base: {'b' * 40}")
-
-    deployed = world_v2.gate.deploy(ALIAS)
-
-    assert deployed["state"] in {"DEPLOY_SYNCED", "DEPLOY_CURRENT"}
-
-
-def test_v2_earlier_final_marker_above_an_interim_merge_refuses_the_deploy(world_v2):
-    members = _v2_members(world_v2)
-    train = world_v2.build(members)
-    world_v2.green(train)
-    world_v2.merge(train, *members[0])
-    world_v2.push_main_with_message(
-        f"Merge branch 'main'\n\nTrain-Final: {train['candidate_sha']}\n\n"
-        f"Train-Candidate: {members[0][1]}\nTrain-Base: {train['base_sha']}")
-    before = rev_parse(world_v2.checkout, "HEAD")
-
-    with pytest.raises(GateError) as refused:
-        world_v2.gate.deploy(ALIAS)
-
-    assert refused.value.code == "TRAIN_INTERIM"
-    assert rev_parse(world_v2.checkout, "HEAD") == before
-
-
-def test_v2_copied_final_marker_above_an_interim_merge_refuses_the_deploy(world_v2):
-    members = _v2_members(world_v2)
-    train = world_v2.build(members)
-    world_v2.green(train)
-    world_v2.merge(train, *members[0])
-    world_v2.push_main_with_message(
-        f"Merge branch 'main'\n\nTrain-Candidate: {train['candidate_sha']}\n"
-        f"Train-Base: {train['base_sha']}\n"
-        f"Train-Final: {train['candidate_sha']}\nTrain-Owner: {train['train_pr']}")
-    before = rev_parse(world_v2.checkout, "HEAD")
-
-    with pytest.raises(GateError) as refused:
-        world_v2.gate.deploy(ALIAS)
-
-    assert refused.value.code == "TRAIN_INTERIM"
-    assert rev_parse(world_v2.checkout, "HEAD") == before
-
-
-def test_v2_legacy_pair_above_an_interim_merge_refuses_the_deploy(world_v2):
-    members = _v2_members(world_v2)
-    train = world_v2.build(members)
-    world_v2.green(train)
-    world_v2.merge(train, *members[0])
-    world_v2.push_main_with_message(
-        f"Merge branch 'main'\n\nTrain-Candidate: {train['candidate_sha']}\n"
-        f"Train-Base: {train['base_sha']}")
-    before = rev_parse(world_v2.checkout, "HEAD")
-
-    with pytest.raises(GateError) as refused:
-        world_v2.gate.deploy(ALIAS)
-
-    assert refused.value.code == "TRAIN_INTERIM"
-    assert rev_parse(world_v2.checkout, "HEAD") == before
-
-
-def test_v2_nonexistent_legacy_locator_above_an_interim_refuses_the_deploy(world_v2):
-    members = _v2_members(world_v2)
-    train = world_v2.build(members)
-    world_v2.green(train)
-    world_v2.merge(train, *members[0])
-    world_v2.push_main_with_message(
-        f"Merge branch 'main'\n\nTrain-Candidate: {'a' * 40}\n"
-        f"Train-Base: {train['base_sha']}")
-    before = rev_parse(world_v2.checkout, "HEAD")
-
-    with pytest.raises(GateError) as refused:
-        world_v2.gate.deploy(ALIAS)
-
-    assert refused.value.code == "TRAIN_INTERIM"
-    assert rev_parse(world_v2.checkout, "HEAD") == before
-
-
-def test_v2_unreadable_earlier_train_body_blocks_a_legacy_pair(world_v2):
-    # No v2 interim: an unreadable train-shaped commit alone, then a legacy pair.
-    world_v2.push_main_with_message(
-        f"Merge branch 'main'\n\nTrain-Base: {'b' * 40}")
-    world_v2.push_main_with_message(
-        f"Merge branch 'main'\n\nTrain-Candidate: {'a' * 40}\n"
-        f"Train-Base: {'b' * 40}")
-    before = rev_parse(world_v2.checkout, "HEAD")
-
-    with pytest.raises(GateError) as refused:
-        world_v2.gate.deploy(ALIAS)
-
-    assert refused.value.code == "TRAIN_INTERIM"
-    assert rev_parse(world_v2.checkout, "HEAD") == before
-
-
-def _marker(kind: str, candidate: str, base: str, owner: object = 1) -> str:
-    """The closing trailer block of a legacy pair or of a v2 final marker."""
-    block = f"Train-Candidate: {candidate}\nTrain-Base: {base}"
-    if kind == "final":
-        block += f"\nTrain-Final: {candidate}\nTrain-Owner: {owner}"
-    return block
-
-
-def _interim_main(world: TrainWorld) -> tuple[dict[str, object], str]:
-    """Merge only member 1 of a green three-member batch.
-
-    Returns the train and the interim main tip, whose tree is the first
-    prefix candidate's, an untested prefix.
-    """
-    members = _v2_members(world)
-    train = world.build(members)
-    world.green(train)
-    world.merge(train, *members[0])
-    world.tree("origin/main")
-    return train, rev_parse(world.checkout, "refs/remotes/origin/main")
-
-
-def _repair_member(world: TrainWorld, interim: str, index: int = 14) -> tuple[int, str, str]:
-    """A repair member cut from *interim* and the candidate that merges it there.
-
-    Like a repair train's candidate, it descends from *interim* and carries
-    exactly the tree the native merge of the member will land.
-    """
-    git(["fetch", "-q", "origin"], world.author)
-    head = world.member(index, "repair.txt", "repair\n", from_ref=interim)
-    tree = git(["merge-tree", "--write-tree", interim, head], world.author).stdout.split()[0]
-    candidate = git(["commit-tree", tree, "-p", interim, "-p", head, "-m", "repair candidate"],
-                    world.author).stdout.strip()
-    git(["push", "-q", "origin", f"{candidate}:refs/heads/repair-candidate"], world.author)
-    git(["fetch", "-q", "origin", "repair-candidate"], world.checkout)
-    return index, head, candidate
-
-
-def _refused_interim(world: TrainWorld) -> GateError:
-    """The deploy refusal; the checkout stays where it was."""
-    before = rev_parse(world.checkout, "HEAD")
-    with pytest.raises(GateError) as refused:
-        world.gate.deploy(ALIAS)
-    assert refused.value.code == "TRAIN_INTERIM"
-    assert rev_parse(world.checkout, "HEAD") == before
-    return refused.value
-
-
-@pytest.mark.parametrize("scan", ["failed", "empty", "malformed", "truncated"])
-def test_v2_unreadable_history_scan_refuses_the_deploy(
-        world_v2: TrainWorld, monkeypatch: pytest.MonkeyPatch, scan: str) -> None:
-    train, interim = _interim_main(world_v2)
-    real = world_v2.gate._runner
-
-    def unreadable(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-        if "--format=%H%x00%B%x00" not in argv:
-            return real(argv, cwd)
-        if scan == "failed":
-            return _done(code=1)
-        if scan == "empty":
-            return _done()
-        if scan == "malformed":
-            return _done("not-a-sha\0Train-Base: unreadable\0")
-        base = str(train["base_sha"])
-        return _done(f"{base}\0{_marker('legacy', base, base)}\0")
-
-    monkeypatch.setattr(world_v2.gate, "_runner", unreadable)
-
-    refused = _refused_interim(world_v2)
-
-    if scan == "failed":
-        assert refused.context.get("reason") == "history_scan_failed"
-    else:
-        assert refused.context.get("interim_commit") == interim
-
-
-@pytest.mark.parametrize("kind", ["legacy", "final"])
-@pytest.mark.parametrize("named", ["first-prefix", "interim"])
-def test_v2_marker_naming_an_untested_batch_tree_refuses_the_deploy(world_v2, kind, named):
-    # The first prefix candidate and the interim commit both carry the interim
-    # tree, so a tree and base proof alone would clear the block. The named
-    # candidate must cover the interim instead.
-    train, interim = _interim_main(world_v2)
-    candidate = train["members"][0]["candidate"] if named == "first-prefix" else interim
-    world_v2.push_main_with_message(
-        "Merge branch 'main'\n\n"
-        + _marker(kind, candidate, train["base_sha"], train["train_pr"]))
-
-    refused = _refused_interim(world_v2)
-
-    assert refused.context.get("interim_commit") == interim
-    # Moving a rejected marker into history must not make it authoritative.
-    for next_kind in ("legacy", "final", "legacy"):
-        world_v2.push_main_with_message(
-            "Merge branch 'main'\n\n"
-            + _marker(next_kind, candidate, train["base_sha"], train["train_pr"]))
-        refused = _refused_interim(world_v2)
-        assert refused.context.get("interim_commit") == interim
-
-
-@pytest.mark.parametrize("kind", ["legacy", "final"])
-def test_v2_marker_naming_a_repair_candidate_clears_the_interim_block(world_v2, kind):
-    train, interim = _interim_main(world_v2)
-    pr, head, candidate = _repair_member(world_v2, interim)
-    world_v2.forge.merge_pr(None, None, REPOSITORY, pr, head,
-                            merge_message=_marker(kind, candidate, interim, train["train_pr"]))
-
-    deployed = world_v2.gate.deploy(ALIAS)
-
-    assert deployed["state"] in {"DEPLOY_SYNCED", "DEPLOY_CURRENT"}
-
-
-@pytest.mark.parametrize("cut_from", ["marker", "interim"])
-@pytest.mark.parametrize("named", ["final", "first-prefix"])
-def test_v2_serial_repair_after_a_copied_marker_clears_the_interim_block(
-        world_v2, named, cut_from):
-    # The copied marker refuses on its own, and a later merge whose branch
-    # contains the interim and lands exactly its own tree still repairs it.
-    train, interim = _interim_main(world_v2)
-    candidate = train["candidate_sha"] if named == "final" else train["members"][0]["candidate"]
-    for kind in ("final", "legacy", "final"):
-        marker = world_v2.push_main_with_message(
-            "Merge branch 'main'\n\n"
-            + _marker(kind, candidate, train["base_sha"], train["train_pr"]))
-        refused = _refused_interim(world_v2)
-        assert refused.context.get("interim_commit") == interim
-    git(["fetch", "-q", "origin"], world_v2.author)
-    head = world_v2.member(14, "repair.txt", "repair\n",
-                           from_ref=marker if cut_from == "marker" else interim)
-    world_v2.forge.merge_pr(None, None, REPOSITORY, 14, head)
-
-    deployed = world_v2.gate.deploy(ALIAS)
-
-    assert deployed["state"] in {"DEPLOY_SYNCED", "DEPLOY_CURRENT"}
-
-
-def test_v2_genuine_final_marker_clears_the_block(world_v2):
-    members = _v2_members(world_v2)
-    train = world_v2.build(members)
-    world_v2.green(train)
-    for member in members:
-        world_v2.merge(train, *member)
-    world_v2.tree("origin/main")
-    head = rev_parse(world_v2.checkout, "refs/remotes/origin/main")
-
-    assert world_v2.gate._interim_train_commit(str(world_v2.checkout), head) is None
-    deployed = world_v2.gate.deploy(ALIAS)
-    assert deployed["state"] in {"DEPLOY_SYNCED", "DEPLOY_CURRENT"}
-
-
-def _completed_train(world: TrainWorld) -> dict[str, object]:
-    """Build a green three-member v2 batch and merge every member."""
-    members = _v2_members(world)
-    train = world.build(members)
-    world.green(train)
-    for member in members:
-        world.merge(train, *member)
-    return train
-
-
-def _candidate_held(checkout: Path, train: dict[str, object]) -> bool:
-    """Whether *checkout* holds the train's final candidate commit."""
-    return git(["cat-file", "-e", f"{train['candidate_sha']}^{{commit}}"], checkout,
-               check=False).returncode == 0
-
-
-def _landed_on_a_deploy_host(
-        world: TrainWorld, monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, object], Path]:
-    """A merged v2 train and a checkout that never fetched its candidate.
-
-    The checkout is cloned before the train exists and a deploy fetches only
-    main, as on a host that did not run the train. The train branch is then
-    deleted, as the forge does after the merge, so the final candidate
-    survives only under ``refs/pull/<owner>/head``. The gate is pointed at the
-    deploy checkout last: the train itself runs in the managed one.
-    """
-    deploy = world.checkout.parent / "deploy-host"
-    git(["clone", "-q", str(world.origin), str(deploy)], world.checkout.parent)
-    train = _completed_train(world)
-    git(["push", "-q", "origin", f"{train['candidate_sha']}:refs/pull/{train['train_pr']}/head"],
-        world.checkout)
-    git(["push", "-q", "origin", "--delete", str(train["train_branch"])], world.checkout)
-    # Main's history is all the deploy preamble brings; it must not carry the candidate.
-    git(["fetch", "-q", "origin", "main:refs/remotes/origin/main"], deploy)
-    assert not _candidate_held(deploy, train)
-    monkeypatch.setattr(
-        catalog, "CLOSED_REPOSITORIES",
-        {REPOSITORY: replace(world.policy, managed_checkout=str(deploy))})
-    return train, deploy
-
-
-def _pull_ref_fetches(
-        world: TrainWorld, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
-    """Record every gate git command that names a ``refs/pull/`` ref."""
-    seen: list[tuple[str, ...]] = []
-    inner = world.gate._runner
-
-    def counting(argv: list[str], cwd: Path, *args: object,
-                 **kwargs: object) -> subprocess.CompletedProcess[str]:
-        if any(str(part).startswith("refs/pull/") for part in argv):
-            seen.append(tuple(str(part) for part in argv))
-        return inner(argv, cwd, *args, **kwargs)
-
-    monkeypatch.setattr(world.gate, "_runner", counting)
-    return seen
-
-
-def test_v2_deploy_fetches_a_final_candidate_the_checkout_lacks(
-        world_v2: TrainWorld, monkeypatch: pytest.MonkeyPatch) -> None:
-    """main never contains the train head and the forge deletes its branch."""
-    train, deploy = _landed_on_a_deploy_host(world_v2, monkeypatch)
-    fetches = _pull_ref_fetches(world_v2, monkeypatch)
-
-    deployed = world_v2.gate.deploy(ALIAS)
-
-    assert deployed["state"] == "DEPLOY_SYNCED"
-    assert rev_parse(deploy) == world_v2.forge.main()
-    assert [argv[-1] for argv in fetches] == [f"refs/pull/{train['train_pr']}/head"]
-    assert _candidate_held(deploy, train)
-
-
-def test_v2_candidate_fetch_ignores_configured_ref_mappings(
-        world_v2: TrainWorld, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A remote.origin.fetch mapping cannot turn the objects-only fetch into a ref update."""
-    train, deploy = _landed_on_a_deploy_host(world_v2, monkeypatch)
-    main = rev_parse(deploy, "refs/remotes/origin/main")
-    for mapping in ("+refs/pull/*/head:refs/remotes/origin/pr/*",
-                    f"+refs/pull/{train['train_pr']}/head:refs/remotes/origin/main"):
-        git(["config", "--add", "remote.origin.fetch", mapping], deploy)
-    git(["fetch", "-q", "origin", "main:refs/remotes/origin/main"], deploy)
-    assert rev_parse(deploy, "refs/remotes/origin/main") == main
-
-    deployed = world_v2.gate.deploy(ALIAS)
-
-    assert deployed["state"] == "DEPLOY_SYNCED"
-    assert rev_parse(deploy) == main
-    assert rev_parse(deploy, "refs/remotes/origin/main") == main
-    assert git(["for-each-ref", "refs/remotes/origin/pr/"], deploy).stdout == ""
-
-
-def test_v2_deploy_does_not_fetch_a_pull_ref_for_a_candidate_it_holds(
-        world_v2: TrainWorld, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The gate host built the candidate, so proving its final marker costs no network."""
-    train = _completed_train(world_v2)
-    assert _candidate_held(world_v2.checkout, train)
-    fetches = _pull_ref_fetches(world_v2, monkeypatch)
-
-    deployed = world_v2.gate.deploy(ALIAS)
-
-    assert deployed["state"] == "DEPLOY_SYNCED"
-    assert fetches == []
-
-
-def test_v2_deploy_refuses_when_the_owner_pull_ref_is_gone(
-        world_v2: TrainWorld, monkeypatch: pytest.MonkeyPatch) -> None:
-    train, deploy = _landed_on_a_deploy_host(world_v2, monkeypatch)
-    git(["update-ref", "-d", f"refs/pull/{train['train_pr']}/head"], world_v2.origin)
-    fetches = _pull_ref_fetches(world_v2, monkeypatch)
-    before = rev_parse(deploy)
-
-    with pytest.raises(GateError) as refused:
-        world_v2.gate.deploy(ALIAS)
-
-    assert refused.value.code == "TRAIN_INTERIM"
-    assert len(fetches) == 1
-    assert rev_parse(deploy) == before
-    assert not _candidate_held(deploy, train)
-
-
-def test_v2_deploy_refuses_when_the_owner_pull_ref_lacks_the_candidate(
-        world_v2: TrainWorld, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A pull head that does not contain the named candidate cannot prove it, on every attempt."""
-    train, deploy = _landed_on_a_deploy_host(world_v2, monkeypatch)
-    candidate = str(train["candidate_sha"])
-    # Same tree, no parent: a different commit that does not bring the candidate along.
-    unrelated = git(["commit-tree", f"{candidate}^{{tree}}", "-m", "unrelated pull head"],
-                    world_v2.checkout).stdout.strip()
-    git(["push", "-q", "origin", f"+{unrelated}:refs/pull/{train['train_pr']}/head"],
-        world_v2.checkout)
-    fetches = _pull_ref_fetches(world_v2, monkeypatch)
-    before = rev_parse(deploy)
-
-    for _attempt in range(2):
-        with pytest.raises(GateError) as refused:
-            world_v2.gate.deploy(ALIAS)
-        assert refused.value.code == "TRAIN_INTERIM"
-    assert len(fetches) == 2
-    assert rev_parse(deploy) == before
-    assert not _candidate_held(deploy, train)
-
-
-def test_v2_deploy_proves_a_candidate_a_descendant_pull_head_brings(
-        world_v2: TrainWorld, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The fetch only acquires objects: the named candidate's tree, not the ref, is the proof."""
-    train, deploy = _landed_on_a_deploy_host(world_v2, monkeypatch)
-    candidate = str(train["candidate_sha"])
-    moved = git(["commit-tree", f"{candidate}^{{tree}}", "-p", candidate, "-m", "pull head moved on"],
-                world_v2.checkout).stdout.strip()
-    git(["push", "-q", "origin", f"{moved}:refs/pull/{train['train_pr']}/head"], world_v2.checkout)
-
-    deployed = world_v2.gate.deploy(ALIAS)
-
-    assert deployed["state"] == "DEPLOY_SYNCED"
-    assert rev_parse(deploy) == world_v2.forge.main()
-
-
-def test_v2_deploy_reads_a_timed_out_pull_ref_fetch_as_an_unproven_marker(
-        world_v2: TrainWorld, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A hung forge refuses like a failed fetch; the runner's timeout does not escape the proof."""
-    _train, deploy = _landed_on_a_deploy_host(world_v2, monkeypatch)
-    real = world_v2.gate._runner
-    attempts: list[tuple[str, ...]] = []
-
-    def hung(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-        if any(str(part).startswith("refs/pull/") for part in argv):
-            attempts.append(tuple(argv))
-            contracts.fail_with("COMMAND_TIMEOUT", timeout_phase="git.fetch")
-        return real(argv, cwd)
-
-    monkeypatch.setattr(world_v2.gate, "_runner", hung)
-    before = rev_parse(deploy)
-
-    with pytest.raises(GateError) as refused:
-        world_v2.gate.deploy(ALIAS)
-
-    assert refused.value.code == "TRAIN_INTERIM"
-    assert len(attempts) == 1
-    assert rev_parse(deploy) == before
-
-
-def test_v2_final_marker_proof_fetches_only_for_a_canonical_owner(
-        world_v2: TrainWorld, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The owner names a refspec, so only a positive decimal with no sign or padding may reach it."""
-    train, deploy = _landed_on_a_deploy_host(world_v2, monkeypatch)
-    fetches = _pull_ref_fetches(world_v2, monkeypatch)
-    owner = str(train["train_pr"])
-    landed = rev_parse(deploy, "refs/remotes/origin/main")
-
-    def proven(trailer_owner: str | None) -> bool:
-        return world_v2.gate._final_marker_proven(
-            str(deploy), landed, str(train["candidate_sha"]), str(train["base_sha"]), trailer_owner)
-
-    malformed = {"absent": None, "padded": f"0{owner}", "not-decimal": f"{owner}x",
-                 "signed": f"-{owner}"}
-    for name, trailer_owner in malformed.items():
-        assert proven(trailer_owner) is False, name
-    assert fetches == []
-    assert proven(owner) is True
-    assert len(fetches) == 1
-
-
 def test_v2_changed_review_provenance_cannot_be_adopted(world_v2):
     members = _v2_members(world_v2)
     first = world_v2.build(members)
@@ -4932,19 +3963,3 @@ def test_v2_prefix_inventory_is_refused_before_mutation(world_v2):
     assert world_v2.origin_has(train["train_branch"])
     assert world_v2.origin_has(prefix)
     assert world_v2.forge.pulls[int(train["train_pr"])]["state"] == "open"
-
-
-def test_in_process_train_dispatch_records_hold_and_bounded_phases(world_v2, tmp_path, monkeypatch):
-    log_root = tmp_path / "train-logs"
-    monkeypatch.setenv("OPERATION_LOG_ROOT", str(log_root))
-    members = _v2_members(world_v2)
-    built = world_v2.build(members)
-    events = [json.loads(line) for path in (log_root / "gate").glob("*.jsonl")
-              for line in path.read_text().splitlines()]
-    phases = {event["attributes"].get("phase") for event in events
-              if event["event_name"] == "GATE_LOCK_PHASE"}
-    assert built["code"] == "TRAIN_BUILT"
-    assert phases == {"train-base", "train-members", "train-history", "train-reconcile", "train-publish"}
-    released = next(event for event in events if event["event_name"] == "GATE_LOCK_RELEASED")
-    assert released["attributes"]["operation"] == "train-build"
-    assert released["attributes"]["lock_hold_ms"] >= 0

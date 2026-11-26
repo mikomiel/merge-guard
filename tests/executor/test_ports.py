@@ -297,6 +297,16 @@ class _TrainHost(train.TrainOperationsMixin):
     def _refresh_forge_auth(self, cwd, policy):
         """The host's refresh of its forge credentials: nothing to refresh here."""
 
+    # The host is a `ports.TrainLane`, so that its train runs. These tests reach neither read.
+    def inspect_pr_by_index(self, context, pr, /, *, review_base=None):
+        raise AssertionError(f"the test reads no member: {pr}")
+
+    def _require_merge_profile(self, context, evidence, /, *, train_pr):
+        raise AssertionError(f"the test judges no merge profile: {train_pr}")
+
+    def train_refusal(self, code, context, /):
+        return contracts.GateError(code, context)
+
 
 class _MergingHost(_TrainHost):
     """A host whose train reaches the merge of a member: each read before it answers as a green train."""

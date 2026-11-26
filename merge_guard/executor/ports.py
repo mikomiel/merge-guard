@@ -98,6 +98,12 @@ part of the journal. It reaches this port only as the `executor_run` key of the 
 port has no member for it. The results of `--queue-show`, `--unpark`, `--unpark-all`, `--reopen-review` and
 `--reopen-review-all` are no summary, and they do not go through it.
 
+`TrainLane` is what the merge train asks of the host that `train.TrainOperationsMixin` is mixed into,
+beyond the ports: its read of one member before a merge, its rule for the profile of a merge run, and the
+class of its refusals. Each of the four operations of the train refuses with `EXECUTOR_PORT_UNCONFIGURED`
+and the seam `train_lane` when its host is not one. A refusal that the train makes leaves an operation as
+the host's own class.
+
 This module holds types only, and it imports the standard library alone.
 """
 
@@ -737,6 +743,78 @@ class JournalPort(Protocol):
         passed `--json`, and None for the single compact line of an `--automerge` run without it. An
         `--automerge` run has logged the same summary as its `automerge result` record before it calls, so a
         host that writes the summary elsewhere loses no journal line.
+        """
+        ...
+
+
+@runtime_checkable
+class TrainLane(Protocol):
+    """What the merge train asks of the host that it is mixed into, beyond the ports.
+
+    `train.TrainOperationsMixin` is no object on its own: a host mixes it into its own class. The
+    four operations of the train, `train_build`, `train_member_merge`, `train_close` and
+    `inspect_train_by_index`, each check first that the host is a lane, and refuse with
+    `EXECUTOR_PORT_UNCONFIGURED` and the seam `train_lane` when it is not. This protocol holds three
+    members: the host's read of one member, its rule for the profile of a merge run, and the class
+    of its refusals.
+
+    It is not all that the train calls on its host. The train makes its forge calls on the
+    `ForgePort` that the `_backend_for` method of its host returns, and its git calls through the
+    `_runner` and `_run` methods of its host, and it calls further methods of its host by their own
+    names: the reads of a pull request, of its reviews and of its claim, and the records of a
+    result. Those keep the names that the host gives them, and the check does not look for them.
+
+    The train passes every argument by position, except the keywords that a member names, so each
+    other parameter is positional-only and a host may name its own parameters as it likes. The
+    check is runtime-checkable because the train asserts it on its host. It compares names, not
+    signatures.
+    """
+
+    def inspect_pr_by_index(
+        self, context: Any, pr: int, /, *, review_base: str | None = None
+    ) -> Mapping[str, Any]:
+        """The host's read of the member *pr*, as it reads a pull request before a merge.
+
+        *context* is the context of the train's own operation. The train asks it once for each
+        member that it admits to a train. A `train-v1` build asks without *review_base*. A
+        `train-v2` build passes the recorded base of the member as *review_base* when the forge
+        reports one, and then the host judges the CI and the review of the member against that
+        base, not against the tip of the base branch.
+
+        A refusal that the host raises drops the member, with its code as the reason. The train
+        indexes `_pull`, the host's record of the pull request (a `contracts.PullRequest`),
+        `head_sha` and `blocking_reason`. Under `train-v1` it also indexes `ci_state` and, when the
+        blocking reason is `CI_BASE_STALE`, `ci_run_conclusion`, and it reads
+        `ci_review_accepted`. Under `train-v2` it reads `ci_evidence_answer`, and indexes
+        `ci_evidence_reason` when that answer is `unknown`. The keys mean what they mean in
+        `Inspection`.
+        """
+        ...
+
+    def _require_merge_profile(
+        self, context: Any, evidence: Mapping[str, Any], /, *, train_pr: int
+    ) -> None:
+        """Refuse when the CI run in *evidence* is not of the profile that a merge needs.
+
+        *evidence* is the CI evidence of the run that judged the candidate of a member, and
+        *train_pr* is the train pull request, for the context of a refusal. The train asks it in
+        `train_member_merge`, after it has found the run green and bound to the candidate and the
+        base, and before it writes anything. The rule is the host's: where a repository narrows
+        the CI of the heads that are no merge candidate, only the full run may land.
+        """
+        ...
+
+    def train_refusal(self, code: str, context: dict[str, object], /) -> Exception:
+        """A refusal of the host's own class, with the code *code* and the context *context*.
+
+        The train raises the refusals that it makes itself as `contracts.GateError`. When one
+        leaves one of its four operations, the operation raises the answer of this member in its
+        place, so a host that catches its own class sees every refusal of the train. A refusal that
+        a member of the host raised leaves unchanged. Inside, the train reads the code of any
+        refusal with `contracts.refusal_code`, so a refusal of either class is caught and judged
+        the same way. A host that keeps no class of its own answers `contracts.GateError(code,
+        context)`. A method of the mixin that a host calls directly, rather than one of the four
+        operations, raises `contracts.GateError`.
         """
         ...
 

@@ -476,6 +476,8 @@ REFUSING_SEAMS = [
     ("operations_factory", "merge_open_prs", "operations_factory", "mop._operations()"),
     # The seam of the optional review facet: a member of the operations object, no module name.
     ("_require_review", "merge_open_prs", "review", "mop._require_review(SimpleNamespace())"),
+    # The seam of the train is its host: the mixin alone is no `ports.TrainLane`.
+    ("train_build", "train", "train_lane", "train.TrainOperationsMixin().train_build(SimpleNamespace(), {})"),
 ]
 
 # (id, expression, its unset value). No deploy is in flight, there is no private

@@ -35,6 +35,7 @@ worktree, or local refs.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
@@ -61,12 +62,13 @@ from .contracts import (
     WorktreeContext,
     fail,
     fail_with,
+    port_unconfigured,
     recorded_base,
     refusal_code,
     refusal_context,
 )
 from .policy import merge_train_mode, review_reuse_enabled
-from .ports import ForgePort
+from .ports import ForgePort, TrainLane
 
 # -- host seams -----------------------------------------------------------------
 # The train reads its mode and its review reuse from the repository record
@@ -81,7 +83,8 @@ from .ports import ForgePort
 # phase. The train reaches the forge through the
 # `_backend_for` method of its host (see `TrainOperationsMixin`), not through a
 # seam of this module. `_TRAIN_IDENT`, below, is a second kind of seam: it always
-# holds a value, and a host replaces that value.
+# holds a value, and a host replaces that value. The host itself is the third:
+# each operation of the train refuses unless its host is a `ports.TrainLane`.
 
 
 def _lock_phase(phase: str) -> None:
@@ -287,8 +290,42 @@ def _backend_json(result: subprocess.CompletedProcess[str]) -> object:
         return None
 
 
+# The errors of a probe that could not run: a runner that could not start, or one that timed out.
+# A train step that probes the forge or git reads them as it reads a refusal.
+_PROBE_ERRORS = (OSError, subprocess.SubprocessError)
+
+_Operation = Callable[..., dict[str, object]]
+
+
+def _lane_operation(operation: _Operation) -> _Operation:
+    """Make *operation* one of the four operations of the train, which a `ports.TrainLane` runs.
+
+    The operation refuses with `EXECUTOR_PORT_UNCONFIGURED` and the seam `train_lane` before it
+    reads anything when its host is not a lane. A refusal that the train itself made, a
+    `GateError`, leaves the operation as the refusal that the host's `train_refusal` builds from
+    its code and its context. A refusal that a member of the host raised leaves unchanged, also
+    when its class is a subclass of `GateError`.
+    """
+
+    @functools.wraps(operation)
+    def run(self: object, /, *args: object, **kwargs: object) -> dict[str, object]:
+        if not isinstance(self, TrainLane):
+            port_unconfigured("train_lane")
+        try:
+            return operation(self, *args, **kwargs)
+        except GateError as exc:
+            if type(exc) is not GateError:
+                raise
+            raise self.train_refusal(exc.code, dict(exc.context)) from exc
+
+    return run
+
+
 class TrainOperationsMixin:
-    """Merge-train build, member merge, close and read (mixed into the gate class)."""
+    """Merge-train build, member merge, close and read, mixed into the class of a host.
+
+    The host is a `ports.TrainLane`: each of the four operations refuses on a host that is not.
+    """
 
     # The host defines this method: the forge client for the policy of a repository. The
     # train makes every call on the forge through the `ports.ForgePort` that it returns.
@@ -296,6 +333,7 @@ class TrainOperationsMixin:
 
     # ------------------------------------------------------------ build
 
+    @_lane_operation
     def train_build(
         self, context: WorktreeContext, request: dict[str, object],
     ) -> dict[str, object]:
@@ -370,15 +408,19 @@ class TrainOperationsMixin:
                     pull = prefix_pull
                 prefixes.append({"position": position, "pr": prefix_pull.index,
                                  "branch": prefix_branch, "candidate": prefix[-1]["candidate"]})
-        except GateError as exc:
+        except Exception as exc:
+            if refusal_code(exc) is None:
+                raise
             try:
                 self._train_cleanup_family(context, branch, "TRAIN_BUILD_FAILED")
-            except GateError as cleanup:
+            except Exception as cleanup:
+                if refusal_code(cleanup) is None:
+                    raise
                 recovery = ({"train_pr": pull.index, "train_branch": branch,
                              "base_sha": base, "members": kept}
                             if pull is not None else {})
                 fail_with("TRAIN_BUILD_FAILED", **refusal_context(exc), **recovery,
-                          cleanup_failed=cleanup.code, cleanup_detail=refusal_context(cleanup))
+                          cleanup_failed=refusal_code(cleanup), cleanup_detail=refusal_context(cleanup))
             raise
         assert pull is not None
         prefixes.sort(key=lambda row: int(row["position"]))
@@ -436,7 +478,9 @@ class TrainOperationsMixin:
             if reason is None:
                 try:
                     merged_tree, conflicting = self._auto_merge(context.cwd, parent, head)
-                except GateError:
+                except Exception as exc:
+                    if refusal_code(exc) is None:
+                        raise
                     fail_with("TRAIN_BUILD_FAILED", step="merge", pull_index=pr)
                 if conflicting:
                     reason = "PR_REFRESH_CONFLICT"
@@ -466,7 +510,9 @@ class TrainOperationsMixin:
         try:
             branch, pull, described, members = self._train_open_v2(
                 context, base, kept, own_pull=own_pull, own_tip=own_tip)
-        except (GateError, OSError, subprocess.SubprocessError) as exc:
+        except Exception as exc:
+            if refusal_code(exc) is None and not isinstance(exc, _PROBE_ERRORS):
+                raise
             self._train_reconcile_refusal(exc)
         candidate = str(members[-1]["candidate"])
         success = self._success(replace(context, branch=branch), TRAIN_BUILD, pull.index)
@@ -561,10 +607,12 @@ class TrainOperationsMixin:
                         or len(chain) != len(kept)
                         or {str(member["head"]) for member in chain} != wanted):
                     fail("REMOTE_HEAD_MISMATCH")
-            except (GateError, OSError, subprocess.SubprocessError) as exc:
+            except Exception as exc:
+                if refusal_code(exc) is None and not isinstance(exc, _PROBE_ERRORS):
+                    raise
                 fail_with("TRAIN_BUILD_FAILED", step="owner_proof_failed", park=True,
                           train_pr=index,
-                          cause=exc.code if isinstance(exc, GateError) else type(exc).__name__)
+                          cause=refusal_code(exc) or type(exc).__name__)
             if pull.state != "open":
                 closed.append((pull, actual))
         if not closed:
@@ -586,7 +634,9 @@ class TrainOperationsMixin:
                     or (reason == _TRAIN_NONSTRICT_RED_REASON and not red))
             baseline = (self._train_base_failure_match(context, pull, candidate, base, evidence)
                         if red and isinstance(evidence, dict) else None)
-        except (GateError, OSError, subprocess.SubprocessError):
+        except Exception as exc:
+            if refusal_code(exc) is None and not isinstance(exc, _PROBE_ERRORS):
+                raise
             fail_with("TRAIN_BUILD_FAILED", step="closed_batch_proof", park=True, train_pr=pull.index)
         if lost or (red and baseline is False):
             fail_with("TRAIN_BUILD_FAILED", step="closed_batch", serial_only=True, train_pr=pull.index)
@@ -697,7 +747,9 @@ class TrainOperationsMixin:
             try:
                 result = reader(self._runner, context.cwd,
                                 context.policy.forge_repository, name)
-            except (GateError, OSError, subprocess.SubprocessError):
+            except Exception as exc:
+                if refusal_code(exc) is None and not isinstance(exc, _PROBE_ERRORS):
+                    raise
                 fail_with("TRAIN_BUILD_FAILED", step="owner_lookup_unavailable", park=True)
             totals = re.findall(r"^X-Total-Count:\s*([0-9]{1,12})\s*$", result.stderr or "",
                                 flags=re.MULTILINE | re.IGNORECASE)
@@ -741,7 +793,9 @@ class TrainOperationsMixin:
             listed = self._runner(
                 [GIT_PATH, "ls-remote", "--heads", "origin",
                  *(f"refs/heads/{name}" for name in names)], context.cwd)
-        except (GateError, OSError, subprocess.SubprocessError):
+        except Exception as exc:
+            if refusal_code(exc) is None and not isinstance(exc, _PROBE_ERRORS):
+                raise
             fail_with("TRAIN_BUILD_FAILED", step="owner_refs_unavailable", park=True)
         if listed.returncode != 0:
             fail_with("TRAIN_BUILD_FAILED", step="owner_refs_unavailable", park=True)
@@ -769,9 +823,11 @@ class TrainOperationsMixin:
         try:
             head = self._train_fetch_ref(context, branch)
             base, chain = self._train_cleanup_chain(context, branch, head)
-        except GateError as exc:
+        except Exception as exc:
+            if refusal_code(exc) is None:
+                raise
             fail_with("TRAIN_BUILD_FAILED", step="generation_unreadable", park=True,
-                      branch=branch, cause=exc.code)
+                      branch=branch, cause=refusal_code(exc))
         if listed is not None and head != listed:
             fail_with("TRAIN_BUILD_FAILED", step="generation_changed", park=True, branch=branch)
         return base, chain
@@ -816,7 +872,9 @@ class TrainOperationsMixin:
             try:
                 self._train_cleanup_family(context, family, "TRAIN_BUILD_RECOVERY",
                                            expected=generations[family])
-            except (GateError, OSError, subprocess.SubprocessError) as exc:
+            except Exception as exc:
+                if refusal_code(exc) is None and not isinstance(exc, _PROBE_ERRORS):
+                    raise
                 if refusal_context(exc).get("park") is True:
                     raise
                 # A retirement that stopped part-way is no verdict on this
@@ -882,9 +940,11 @@ class TrainOperationsMixin:
             return None
         try:
             pull, actual = self._train_head(context, known)
-        except (GateError, OSError, subprocess.SubprocessError) as exc:
+        except Exception as exc:
+            if refusal_code(exc) is None and not isinstance(exc, _PROBE_ERRORS):
+                raise
             fail_with("TRAIN_BUILD_FAILED", step="owner_proof_failed", park=True, train_pr=known,
-                      cause=exc.code if isinstance(exc, GateError) else type(exc).__name__)
+                      cause=refusal_code(exc) or type(exc).__name__)
         if pull.state != "open" or pull.head != family or actual != tip:
             fail_with("TRAIN_BUILD_FAILED", step="owner_proof_failed", park=True,
                       train_pr=known, cause="PR_STATE_CHANGED")
@@ -949,7 +1009,9 @@ class TrainOperationsMixin:
         if created.returncode == 0:
             try:
                 opened = self.list_open_pulls(context.policy, context.cwd)
-            except (GateError, OSError, subprocess.SubprocessError):
+            except Exception as exc:
+                if refusal_code(exc) is None and not isinstance(exc, _PROBE_ERRORS):
+                    raise
                 # The create call returned, so the owner PR may exist even
                 # though the listing failed. Report it as the same uncertain
                 # publication the executor must not dispatch serially beside.
@@ -1010,8 +1072,11 @@ class TrainOperationsMixin:
                 )
             else:
                 inspected = self.inspect_pr_by_index(context, pr)
-        except GateError as exc:
-            return exc.code
+        except Exception as exc:
+            code = refusal_code(exc)
+            if code is None:
+                raise
+            return code
         pull = inspected["_pull"]
         assert isinstance(pull, PullRequest)
         if pull.head.startswith(TRAIN_BRANCH_PREFIX):
@@ -1137,7 +1202,9 @@ class TrainOperationsMixin:
         if tree is None:
             try:
                 tree, conflicting = self._auto_merge(context.cwd, parent, head)
-            except GateError:
+            except Exception as exc:
+                if refusal_code(exc) is None:
+                    raise
                 fail_with("TRAIN_BUILD_FAILED", step="merge", pull_index=pr)
             if conflicting:
                 return None
@@ -1157,6 +1224,7 @@ class TrainOperationsMixin:
 
     # ------------------------------------------------------ member merge
 
+    @_lane_operation
     def train_member_merge(
         self, context: WorktreeContext, request: dict[str, object]
     ) -> dict[str, object]:
@@ -1287,10 +1355,12 @@ class TrainOperationsMixin:
             fail_with("PR_MERGE_FAILED", pull_index=member_index, http_status=status)
         try:
             self._fetch_main(context.cwd, "PR_MERGE_POSTCONDITION_FETCH_FAILED")
-        except GateError as exc:
+        except Exception as exc:
+            if refusal_code(exc) is None:
+                raise
             # Integrity stop either way; see `_rewrite_evidence`.
             rewrite = ({"main_history_rewritten": True, **refusal_context(exc)}
-                       if exc.code == "MAIN_HISTORY_REWRITTEN" else {})
+                       if refusal_code(exc) == "MAIN_HISTORY_REWRITTEN" else {})
             fail_with("PR_MERGE_POSTCONDITION_FETCH_FAILED", pull_index=member_index,
                       pre_merge_origin_main_sha=main_before, reviewed_head_sha=member_head,
                       **rewrite)
@@ -1341,6 +1411,7 @@ class TrainOperationsMixin:
 
     # ------------------------------------------------------------- close
 
+    @_lane_operation
     def train_close(
         self, context: WorktreeContext, request: dict[str, object]
     ) -> dict[str, object]:
@@ -1355,7 +1426,9 @@ class TrainOperationsMixin:
             fail("USAGE")
         try:
             pull = self._train_pull(context, train_index)
-        except GateError:
+        except Exception as exc:
+            if refusal_code(exc) is None:
+                raise
             pull = self._open_hidden_owner(context, train_index, reason)
         family = self._train_family(pull.head)
         if reason == "TRAIN_OWNER_RED" and _train_branch_mode(pull.head) == TRAIN_V2_POLICY:
@@ -1372,7 +1445,9 @@ class TrainOperationsMixin:
                             fail("TRAIN_INVALID")
                         base, _chain = self._train_cleanup_chain(context, family, candidate)
                         full = self._train_full_mode(context, family)
-                    except GateError:
+                    except Exception as exc:
+                        if refusal_code(exc) is None:
+                            raise
                         # The qualified red close deletes the ref first; the
                         # explicit PR close can then fail while the forge has not
                         # closed it yet. Prove the same owner through the hidden
@@ -1389,7 +1464,9 @@ class TrainOperationsMixin:
                                  and ci.terminal_full_failure(evidence)
                                  and self._train_base_failure_match(
                                      context, pull, candidate, base, evidence) is False)
-            except (GateError, OSError, subprocess.SubprocessError):
+            except Exception as exc:
+                if refusal_code(exc) is None and not isinstance(exc, _PROBE_ERRORS):
+                    raise
                 qualified = False
             if not qualified:
                 fail_with("TRAIN_BUILD_FAILED", step="owner_red_proof", park=True,
@@ -1435,7 +1512,7 @@ class TrainOperationsMixin:
                 or not isinstance(label, str)
                 or _train_branch_parts(label) is None
                 or _train_branch_mode(label) != TRAIN_V2_POLICY):
-            raise  # noqa: PLE0704 - re-raises the GateError train_close is handling
+            raise  # noqa: PLE0704 - re-raises the refusal that train_close is handling
         pull = replace(pull, head=label)
         if lost:
             # As for a closed owner in `_train_pull`: the chain base must be an
@@ -1581,6 +1658,7 @@ class TrainOperationsMixin:
 
     # -------------------------------------------------------------- read
 
+    @_lane_operation
     def inspect_train_by_index(
         self, context: WorktreeContext, train_index: int
     ) -> dict[str, object]:
@@ -1670,8 +1748,10 @@ class TrainOperationsMixin:
         candidate = str(chain[-1]["candidate"])
         try:
             status = self._train_ci_status(context, owner, candidate, base, full=True)
-        except GateError as exc:
-            shared = {"ci_state": "unavailable", "blocking_reason": exc.code}
+        except Exception as exc:
+            if refusal_code(exc) is None:
+                raise
+            shared = {"ci_state": "unavailable", "blocking_reason": refusal_code(exc)}
         else:
             shared = self._train_ci_projection(status)
             evidence = status.get("ci_evidence")
@@ -1682,13 +1762,17 @@ class TrainOperationsMixin:
                 try:
                     shared["base_failure_match"] = self._train_base_failure_match(
                         context, owner, candidate, base, evidence)
-                except GateError:
+                except Exception as exc:
+                    if refusal_code(exc) is None:
+                        raise
                     shared["base_failure_match"] = None
                 # attribution only. Its own guard, so a failed read
                 # can never turn the base comparison above into unknown.
                 try:
                     shared["owner_failed_jobs"] = self._train_owner_failed_jobs(context, evidence)
-                except GateError:
+                except Exception as exc:
+                    if refusal_code(exc) is None:
+                        raise
                     shared["owner_failed_jobs"] = None
         return [
             {"position": position, "pr": owner.index, "branch": owner.head,
@@ -2084,8 +2168,10 @@ class TrainOperationsMixin:
                 )
                 record["pr"] = pull.index
                 status = self._train_ci_status(context, pull, str(member["candidate"]), base)
-            except GateError as exc:
-                record.update(ci_state="unavailable", blocking_reason=exc.code)
+            except Exception as exc:
+                if refusal_code(exc) is None:
+                    raise
+                record.update(ci_state="unavailable", blocking_reason=refusal_code(exc))
             else:
                 record.update(self._train_ci_projection(status))
             prefixes.append(record)
