@@ -43,7 +43,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import replace
 from typing import NoReturn
 
-from . import ci
+from . import automerge_queue, ci
 from .contracts import (
     GIT_PATH,
     MAIN_BRANCH,
@@ -75,15 +75,18 @@ from .ports import ForgePort
 # module when it runs, so a host or a test may still replace either one.
 #
 # `_lock_phase` below stands where the train uses a behaviour that its host
-# supplies. A host sets the name on this module, and every caller looks it up
-# when it runs. Unset, it only traces. The train reaches the forge through the
+# supplies. It hands the phase to `automerge_queue.lease_port`, the lease of the
+# executor, and looks that seam up when it runs: a host that keeps the phase in
+# a context of its own sets the seam, and the product's own lease ignores the
+# phase. The train reaches the forge through the
 # `_backend_for` method of its host (see `TrainOperationsMixin`), not through a
 # seam of this module. `_TRAIN_IDENT`, below, is a second kind of seam: it always
 # holds a value, and a host replaces that value.
 
 
 def _lock_phase(phase: str) -> None:
-    """Name the phase that holds the repository lock, for diagnostics. A no-op here."""
+    """Name the phase that holds the repository lock, for diagnostics: hand the name to the lease."""
+    automerge_queue.lease_port.phase(phase)
 
 
 TRAIN_POLICY = TRAIN_V1_POLICY

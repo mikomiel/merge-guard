@@ -10,22 +10,31 @@ The git port has the same shape. `GitPort` names the two members that the execut
 git client, and `merge_open_prs.git_port` holds the product's own client until a host sets another.
 The tests of the git port run real git in a temporary repository. A test that scripts the answer
 instead checks the argument list that the client runs and the text of an error.
+
+The lease port has the same shape. `LeasePort` names the four members that the executor calls on its
+lock, and `automerge_queue.lease_port` holds the product's own `FlockLease` until a host sets another
+object. The tests of the lock and of its file check run on a real file in a temporary directory. The
+tests of the phase run each real call site of the merge train against a lease that records the name.
 """
 
 from __future__ import annotations
 
 import ast
+import contextlib
 import inspect
 import json
+import os
+import stat
 import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from gitfixtures import commit_file, git, make_origin, rev_parse
 
-from merge_guard.executor import contracts, merge_open_prs, train
-from merge_guard.executor.ports import ForgePort, GitPort
+from merge_guard.executor import automerge_queue, contracts, merge_open_prs, train
+from merge_guard.executor.ports import ForgePort, GitPort, LeasePort
 
 # The methods of the port, and its one data member.
 METHODS = frozenset({
@@ -797,3 +806,330 @@ def test_the_train_identity_is_read_from_its_seam(monkeypatch, seam, expected):
     monkeypatch.setattr(train, "_TRAIN_IDENT", seam)
 
     assert train._train_identity() == expected
+
+
+# -- the lease port ---------------------------------------------------------------
+
+LEASE_METHODS = frozenset({"executor_lock", "pass_in_flight", "validate_lock_fd", "phase"})
+LOCK_KEYWORDS = ("wait_seconds", "poll_seconds", "clock", "sleep", "on_wait")
+# What `automerge_queue.executor_lock` passes to the lease when its caller names none of the five.
+LOCK_DEFAULTS = (0.0, automerge_queue.LOCK_POLL_SECONDS, time.monotonic, time.sleep, None)
+BUILD_REQUEST = {"expected_base": BASE,
+                 "members": [{"pr": MEMBER_PR, "head": HEAD}, {"pr": OTHER_PR, "head": SECOND}]}
+
+
+class _Stop(Exception):
+    """Raised by a lease that stops the train at the call that names a phase."""
+
+
+class _HostLease:
+    """A lease that a host supplies: it takes no lock, and it records what the executor asked.
+
+    `executor_lock` records its arguments and notes when its `with` body starts and ends.
+    `validate_lock_fd` answers *sound*. With *stop*, `phase` raises `_Stop` after it records the
+    name, so that a method of the train stops at the call under test and no other part of it runs.
+    """
+
+    def __init__(self, *, sound=True, stop=False):
+        self.asked = []
+        self.sound, self.stop = sound, stop
+
+    @contextlib.contextmanager
+    def executor_lock(self, lock_path, /, *, wait_seconds, poll_seconds, clock, sleep, on_wait):
+        self.asked.append(("executor_lock", lock_path, wait_seconds, poll_seconds, clock, sleep, on_wait))
+        self.asked.append(("held",))
+        try:
+            yield
+        finally:
+            self.asked.append(("released",))
+
+    def pass_in_flight(self):
+        self.asked.append(("pass_in_flight",))
+        return True
+
+    def validate_lock_fd(self, fd, euid, /):
+        self.asked.append(("validate_lock_fd", fd, euid))
+        return self.sound
+
+    def phase(self, name, /):
+        self.asked.append(("phase", name))
+        if self.stop:
+            raise _Stop
+
+
+class _Judging(automerge_queue.FlockLease):
+    """The product's lease with a check of its own: it records each descriptor and answers *sound*."""
+
+    def __init__(self, sound):
+        self.sound, self.seen = sound, []
+
+    def validate_lock_fd(self, fd, euid, /):
+        self.seen.append((fd, euid))
+        return self.sound
+
+
+def _lease_stub(without=None):
+    """An object with the members of the lease port and no other, less the one that *without* names."""
+    methods = {name: lambda self, *arguments, **keywords: None for name in LEASE_METHODS - {without}}
+    return type("LeaseStub", (), methods)()
+
+
+def _lock_file(tmp_path, mode):
+    """An executor lock file with *mode*, in a private directory that is new."""
+    state = tmp_path / "state"
+    state.mkdir()
+    state.chmod(0o700)
+    lock = state / "automerge.lock"
+    lock.touch()
+    lock.chmod(mode)
+    return lock
+
+
+def test_the_lease_port_declares_exactly_these_members():
+    assert _methods(LeasePort) == LEASE_METHODS
+    assert set(LeasePort.__annotations__) == set()
+
+
+def test_an_object_with_every_member_satisfies_the_lease_port():
+    assert isinstance(_lease_stub(), LeasePort)
+
+
+@pytest.mark.parametrize("name", sorted(LEASE_METHODS))
+def test_an_object_without_a_member_does_not_satisfy_the_lease_port(name):
+    assert not isinstance(_lease_stub(without=name), LeasePort)
+
+
+def test_a_host_lease_with_the_members_satisfies_the_lease_port():
+    assert isinstance(_HostLease(), LeasePort)
+
+
+def test_the_product_lease_satisfies_the_port_and_is_the_default():
+    assert isinstance(automerge_queue.FlockLease(), LeasePort)
+    assert type(automerge_queue.lease_port) is automerge_queue.FlockLease
+
+
+def test_the_lease_port_takes_its_arguments_as_the_executor_passes_them():
+    """The lock path, the descriptor, the user and the phase go by position, the lock settings by keyword."""
+    positional, keyword, none = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.KEYWORD_ONLY,
+                                 inspect.Parameter.empty)
+    assert _shape(LeasePort.executor_lock) == (
+        [("lock_path", positional, none)] + [(name, keyword, none) for name in LOCK_KEYWORDS])
+    assert _shape(LeasePort.pass_in_flight) == []
+    assert _shape(LeasePort.validate_lock_fd) == [("fd", positional, none), ("euid", positional, none)]
+    assert _shape(LeasePort.phase) == [("name", positional, none)]
+
+
+@pytest.mark.parametrize("name", sorted(LEASE_METHODS))
+def test_the_product_lease_has_the_shape_that_the_port_declares(name):
+    assert _shape(getattr(automerge_queue.FlockLease, name)) == _shape(getattr(LeasePort, name))
+
+
+# -- the phase of the train -------------------------------------------------------
+
+# The methods of the merge train that name a phase, and the phase that each names. Each call comes
+# before its method reads or writes anything, so the arguments that carry a method to it are bare.
+PHASE_SITES = [
+    pytest.param("train-base", lambda host, context: host.train_build(context, BUILD_REQUEST),
+                 id="train_build"),
+    pytest.param("train-members", lambda host, context: host._train_build_v1(
+        context, BASE, [(MEMBER_PR, HEAD), (OTHER_PR, SECOND)]), id="_train_build_v1"),
+    pytest.param("train-members", lambda host, context: host._train_build_v2(
+        context, BASE, [(MEMBER_PR, HEAD), (OTHER_PR, SECOND)]), id="_train_build_v2"),
+    pytest.param("train-history", lambda host, context: host._train_closed_batch_guard(context, BASE, []),
+                 id="_train_closed_batch_guard"),
+    pytest.param("train-reconcile", lambda host, context: host._train_open_v2(
+        context, BASE, [], own_pull=None, own_tip=None), id="_train_open_v2"),
+    pytest.param("train-publish", lambda host, context: host._train_publish_ref(
+        context, FAMILY, CANDIDATES[0]), id="_train_publish_ref"),
+]
+
+
+def test_the_train_phase_call_reaches_the_lease_that_a_host_sets(monkeypatch):
+    host = _HostLease()
+    monkeypatch.setattr(automerge_queue, "lease_port", host)
+
+    assert train._lock_phase("train-base") is None
+    assert host.asked == [("phase", "train-base")]
+
+
+@pytest.mark.parametrize(("phase", "call"), PHASE_SITES)
+def test_the_train_forwards_each_phase_to_the_lease_of_its_host(monkeypatch, tmp_path, phase, call):
+    host = _HostLease(stop=True)
+    monkeypatch.setattr(automerge_queue, "lease_port", host)
+
+    with pytest.raises(_Stop):
+        call(_TrainHost(FakeForge(_repository(tmp_path))), _context(tmp_path))
+
+    assert host.asked == [("phase", phase)]
+
+
+def test_the_phase_sites_cover_every_phase_call_of_the_train():
+    tree = ast.parse(Path(train.__file__).read_text(encoding="utf-8"))
+    named = sorted(node.args[0].value for node in ast.walk(tree)
+                   if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                   and node.func.id == "_lock_phase" and node.args
+                   and isinstance(node.args[0], ast.Constant))
+
+    assert named == sorted(site.values[0] for site in PHASE_SITES)
+
+
+def test_the_product_lease_ignores_a_phase():
+    assert automerge_queue.FlockLease().phase("train-base") is None
+    assert train._lock_phase("train-base") is None
+
+
+# -- the file of the lock ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(("mode", "sound"), [
+    (0o600, True), (0o700, False), (0o660, False), (0o640, False), (0o604, False), (0o400, False),
+], ids=["0600", "0700", "0660", "0640", "0604", "0400"])
+def test_a_lock_file_is_sound_only_when_its_mode_is_exactly_0600(tmp_path, mode, sound):
+    fd = os.open(_lock_file(tmp_path, mode), os.O_RDONLY)
+    try:
+        assert automerge_queue.FlockLease().validate_lock_fd(fd, os.geteuid()) is sound
+    finally:
+        os.close(fd)
+
+
+def test_a_descriptor_that_cannot_be_read_is_not_sound(tmp_path):
+    fd = os.open(_lock_file(tmp_path, 0o600), os.O_RDONLY)
+    os.close(fd)
+    lease = automerge_queue.FlockLease()
+
+    assert lease.validate_lock_fd(fd, os.geteuid()) is False  # a descriptor that was closed
+    assert lease.validate_lock_fd(-1, os.geteuid()) is False
+
+
+def test_an_open_file_that_is_not_regular_is_not_sound(tmp_path):
+    """A pipe has the mode 0600 and the right owner, so only the rule for a regular file refuses it."""
+    reader, writer = os.pipe()
+    directory = os.open(tmp_path, os.O_RDONLY)
+    try:
+        assert stat.S_IMODE(os.fstat(reader).st_mode) == 0o600
+        for fd in (reader, writer, directory):
+            assert automerge_queue.FlockLease().validate_lock_fd(fd, os.geteuid()) is False
+    finally:
+        for fd in (reader, writer, directory):
+            os.close(fd)
+
+
+@pytest.mark.parametrize(("owner", "sound"), [("the user", True), ("root", True), ("a third account", False)])
+def test_a_lock_file_is_sound_only_for_root_or_the_effective_user(monkeypatch, owner, sound):
+    euid = 1234
+    uid = {"the user": euid, "root": 0, "a third account": euid + 1}[owner]
+    with monkeypatch.context() as scoped:  # pytest itself reads descriptors outside this block
+        scoped.setattr(automerge_queue.os, "fstat",
+                       lambda fd: SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=uid))
+
+        answer = automerge_queue.FlockLease().validate_lock_fd(7, euid)
+
+    assert answer is sound
+
+
+def test_the_lock_refuses_a_file_that_others_can_use_and_holds_nothing(tmp_path):
+    lock = _lock_file(tmp_path, 0o640)
+
+    with pytest.raises(automerge_queue.QueueStateError, match="AUTOMERGE_STATE_FILE_UNSAFE"), \
+            automerge_queue.executor_lock(lock):
+        pytest.fail("the body ran under a lock on a file that others can use")
+
+    lock.chmod(0o600)
+    with automerge_queue.executor_lock(lock):  # the refusal left no lock behind
+        pass
+
+
+def test_the_lock_refuses_a_file_that_its_lease_does_not_accept_and_closes_it(tmp_path, monkeypatch):
+    lock = _lock_file(tmp_path, 0o600)  # a file that the product's own check accepts
+    lease = _Judging(sound=False)
+    monkeypatch.setattr(automerge_queue, "lease_port", lease)
+    closed = []
+    real_close = os.close
+
+    def close(fd):
+        closed.append(fd)
+        real_close(fd)
+
+    monkeypatch.setattr(automerge_queue.os, "close", close)
+
+    with pytest.raises(automerge_queue.QueueStateError, match="AUTOMERGE_STATE_FILE_UNSAFE"), \
+            automerge_queue.executor_lock(lock):
+        pytest.fail("the body ran under a lock on a file that the lease refused")
+
+    [(fd, euid)] = lease.seen
+    assert euid == os.geteuid()
+    assert fd in closed
+
+
+def test_the_lock_accepts_a_file_that_its_lease_accepts(tmp_path, monkeypatch):
+    lock = _lock_file(tmp_path, 0o640)  # a file that the product's own check refuses
+    monkeypatch.setattr(automerge_queue, "lease_port", _Judging(sound=True))
+    ran = []
+
+    with automerge_queue.executor_lock(lock):
+        ran.append(True)
+
+    assert ran == [True]
+
+
+# -- the seam of the queue --------------------------------------------------------
+
+
+def test_a_host_lease_takes_the_lock_that_the_executor_asks_for(monkeypatch, tmp_path):
+    host = _HostLease()
+    monkeypatch.setattr(automerge_queue, "lease_port", host)
+    path = tmp_path / "automerge.lock"
+    clock, sleep, on_wait = (lambda: 0.0), (lambda seconds: None), (lambda: None)
+
+    with automerge_queue.executor_lock(path, wait_seconds=2.5, poll_seconds=0.5, clock=clock,
+                                       sleep=sleep, on_wait=on_wait):
+        host.asked.append(("body",))
+
+    assert host.asked == [("executor_lock", path, 2.5, 0.5, clock, sleep, on_wait),
+                          ("held",), ("body",), ("released",)]
+
+
+def test_the_lock_passes_its_defaults_to_a_host_lease(monkeypatch):
+    host = _HostLease()
+    monkeypatch.setattr(automerge_queue, "lease_port", host)
+
+    with automerge_queue.executor_lock():
+        pass
+
+    assert host.asked == [("executor_lock", automerge_queue.EXECUTOR_LOCK_PATH, *LOCK_DEFAULTS),
+                          ("held",), ("released",)]
+
+
+def test_a_host_lease_judges_the_descriptor_for_the_check_of_the_module(monkeypatch):
+    host = _HostLease(sound=False)
+    monkeypatch.setattr(automerge_queue, "lease_port", host)
+
+    assert automerge_queue._validate_lock_fd(7, 1000) is False
+    host.sound = True
+    assert automerge_queue._validate_lock_fd(7, 1000) is True
+    assert host.asked == [("validate_lock_fd", 7, 1000)] * 2
+
+
+def test_a_pass_takes_its_lock_from_the_host_lease(monkeypatch, tmp_path):
+    host = _HostLease()
+    monkeypatch.setattr(automerge_queue, "lease_port", host)
+    state = tmp_path / "state"
+    state.mkdir()
+    state.chmod(0o700)
+    store = automerge_queue.QueueStore(state / "automerge.json", repositories=["core-repo"])
+
+    with store.locked() as queue:
+        host.asked.append(("pass",))
+
+    assert queue == automerge_queue.empty_state()
+    assert host.asked == [("executor_lock", state / "automerge.lock", *LOCK_DEFAULTS),
+                          ("held",), ("pass",), ("released",)]
+
+
+def test_the_product_lease_refuses_the_probe_for_a_pass_in_flight():
+    """A lock cannot show that no process of a pass runs, so the product answers nothing: it refuses."""
+    for lease in (automerge_queue.FlockLease(), automerge_queue.lease_port):
+        with pytest.raises(contracts.GateError) as caught:
+            lease.pass_in_flight()
+
+        assert _refusal(caught.value) == ("EXECUTOR_PORT_UNCONFIGURED", {"seam": "pass_in_flight"})

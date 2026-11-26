@@ -15,9 +15,12 @@ import stat
 import tempfile
 import time
 from collections.abc import Callable, Generator, Iterable
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any
+
+from .contracts import port_unconfigured
+from .ports import LeasePort
 
 STATE_PATH = Path("/var/lib/merge-guard/automerge.json")
 EXECUTOR_LOCK_PATH = STATE_PATH.with_name("automerge.lock")
@@ -137,23 +140,6 @@ def _regular_private(path: Path) -> None:
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
             or info.st_uid != os.geteuid() or info.st_mode & 0o077):
         raise QueueStateError("AUTOMERGE_STATE_FILE_UNSAFE")
-
-
-def _validate_lock_fd(fd: int, euid: int) -> bool:
-    """True when an open lock file is a regular file that only its owner can use.
-
-    The owner is root or the effective user, never a third account, and the
-    mode is exactly 0600. A descriptor that cannot be read is not sound.
-    """
-    try:
-        info = os.fstat(fd)
-    except OSError:
-        return False
-    if not stat.S_ISREG(info.st_mode):
-        return False
-    if info.st_uid not in (0, euid):
-        return False
-    return (info.st_mode & 0o777) == 0o600
 
 
 def _validate(state: Any, repositories: frozenset[str]) -> dict[str, Any]:
@@ -345,7 +331,95 @@ def _validate(state: Any, repositories: frozenset[str]) -> dict[str, Any]:
     return state
 
 
-@contextmanager
+class FlockLease:
+    """The product's `ports.LeasePort`: an exclusive `flock` on a private file, and no phase.
+
+    `lease_port` holds an instance until a host sets another object. `executor_lock` asks
+    `validate_lock_fd` through `self`, so a subclass that replaces the check changes the lock
+    too. `phase` ignores the name. `pass_in_flight` refuses with `EXECUTOR_PORT_UNCONFIGURED`,
+    because a lock cannot show that no process of a pass still runs: only a host can answer it.
+    """
+
+    @contextmanager
+    def executor_lock(
+        self,
+        lock_path: Path,
+        /,
+        *,
+        wait_seconds: float,
+        poll_seconds: float,
+        clock: Callable[[], float],
+        sleep: Callable[[float], None],
+        on_wait: Callable[[], None] | None,
+    ) -> Generator[None, None, None]:
+        """Hold an exclusive `flock` on *lock_path* for the whole `with` body.
+
+        The directory of the lock must be private, and the file must be one that
+        `validate_lock_fd` accepts and that has no other name. The call does not block: a busy
+        lock is tried again until the deadline, as `executor_lock` below describes.
+        """
+        try:
+            private_directory(lock_path.parent)
+        except (FileNotFoundError, PermissionError) as exc:
+            raise QueueStateError("AUTOMERGE_STATE_DIRECTORY_UNAVAILABLE") from exc
+        try:
+            fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        except OSError as exc:
+            raise QueueStateError("AUTOMERGE_LOCK_UNAVAILABLE") from exc
+        try:
+            if not self.validate_lock_fd(fd, os.geteuid()) or os.fstat(fd).st_nlink != 1:
+                raise QueueStateError("AUTOMERGE_STATE_FILE_UNSAFE")
+            deadline = clock() + wait_seconds
+            waited = False
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError as exc:
+                    remaining = deadline - clock()
+                    if remaining <= 0:
+                        raise QueueStateError("AUTOMERGE_PASS_BUSY") from exc
+                if not waited and on_wait is not None:
+                    on_wait()
+                waited = True
+                sleep(min(poll_seconds, remaining))
+            yield
+        finally:
+            os.close(fd)
+
+    def pass_in_flight(self) -> bool:
+        """Refuse: only a host can prove that no process of an earlier pass still runs."""
+        port_unconfigured("pass_in_flight")
+
+    def validate_lock_fd(self, fd: int, euid: int, /) -> bool:
+        """True when an open lock file is a regular file that only its owner can use.
+
+        The owner is root or the effective user, never a third account, and the
+        mode is exactly 0600. A descriptor that cannot be read is not sound.
+        """
+        try:
+            info = os.fstat(fd)
+        except OSError:
+            return False
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        if info.st_uid not in (0, euid):
+            return False
+        return (info.st_mode & 0o777) == 0o600
+
+    def phase(self, name: str, /) -> None:
+        """Ignore *name*: the product keeps no context to put the phase in."""
+
+
+# The lease of the executor (see `ports.LeasePort`): the lock that holds one pass at a time, the
+# check of its file, the probe for a pass in flight and the name of the train's phase. The
+# functions below and `train._lock_phase` look it up when they run. It is never unset: until a
+# host sets another object, the product's own `FlockLease` locks a file with `flock` and ignores
+# a phase, and only its `pass_in_flight` refuses. A host sets it to an object that has the four
+# members.
+lease_port: LeasePort = FlockLease()
+
+
 def executor_lock(
     lock_path: Path = EXECUTOR_LOCK_PATH,
     *,
@@ -354,14 +428,15 @@ def executor_lock(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     on_wait: Callable[[], None] | None = None,
-) -> Generator[None, None, None]:
+) -> AbstractContextManager[None]:
     """Hold the exclusive automerge executor lock for the whole `with` body.
 
     The one owner of this lock: `QueueStore.locked()` takes it without
     waiting for each pass. A local deploy holds it from pinning through
     source apply and environment reconciliation. A remote deploy holds it
     through the same source boundary, with exact pin revalidation after
-    acquisition.
+    acquisition. The lock is the one that `lease_port` holds: the product's
+    `FlockLease` takes a `flock`, and a host's own lease takes its own lock.
     With `wait_seconds > 0` a busy lock is polled until the deadline.
     `on_wait` is called once when the first attempt found it busy. A lock
     still busy raises `AUTOMERGE_PASS_BUSY`. The descriptor is close-on-exec,
@@ -369,34 +444,15 @@ def executor_lock(
     A retained command has a scoped helper that keeps the native descriptor
     open until the command's descendants have settled.
     """
-    try:
-        private_directory(lock_path.parent)
-    except (FileNotFoundError, PermissionError) as exc:
-        raise QueueStateError("AUTOMERGE_STATE_DIRECTORY_UNAVAILABLE") from exc
-    try:
-        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    except OSError as exc:
-        raise QueueStateError("AUTOMERGE_LOCK_UNAVAILABLE") from exc
-    try:
-        if not _validate_lock_fd(fd, os.geteuid()) or os.fstat(fd).st_nlink != 1:
-            raise QueueStateError("AUTOMERGE_STATE_FILE_UNSAFE")
-        deadline = clock() + wait_seconds
-        waited = False
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError as exc:
-                remaining = deadline - clock()
-                if remaining <= 0:
-                    raise QueueStateError("AUTOMERGE_PASS_BUSY") from exc
-            if not waited and on_wait is not None:
-                on_wait()
-            waited = True
-            sleep(min(poll_seconds, remaining))
-        yield
-    finally:
-        os.close(fd)
+    return lease_port.executor_lock(
+        lock_path, wait_seconds=wait_seconds, poll_seconds=poll_seconds,
+        clock=clock, sleep=sleep, on_wait=on_wait,
+    )
+
+
+def _validate_lock_fd(fd: int, euid: int) -> bool:
+    """True when the open lock file *fd* is sound: what `lease_port.validate_lock_fd` answers."""
+    return lease_port.validate_lock_fd(fd, euid)
 
 
 class QueueStore:

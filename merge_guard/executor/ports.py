@@ -56,6 +56,15 @@ clean-refresh check alike. A host that keeps git elsewhere maps that item in its
 The merge train and the clean-refresh check run their calls with the `_runner` method of their
 host.
 
+`LeasePort` is the lease of the executor, and no part of that object either. Its `executor_lock` holds
+the exclusive lock of one pass, and its `validate_lock_fd` is the check that the lock makes of its file.
+Its `pass_in_flight` asks the host whether a process of a pass still runs, and its `phase` tells the
+host which part of the merge train works under the repository lock. A host sets
+`automerge_queue.lease_port` to an object that has the four. Until a host sets it, that name holds the
+product's own `automerge_queue.FlockLease`, so the executor never refuses for a missing lease: it locks
+a file with `flock` and ignores a phase. Only `pass_in_flight` refuses, with `EXECUTOR_PORT_UNCONFIGURED`
+and the seam `pass_in_flight`, because a lock cannot show that no process of an earlier pass still runs.
+
 This module holds types only, and it imports the standard library alone.
 """
 
@@ -63,6 +72,7 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any, Protocol, TypedDict, runtime_checkable
 
@@ -499,6 +509,71 @@ class GitPort(Protocol):
         `merge_open_prs.DiffError`. The empty set never stands for "could not tell", because
         the executor reads it as "this range changes nothing", and a pull request that changes
         nothing looks independent of every other.
+        """
+        ...
+
+
+@runtime_checkable
+class LeasePort(Protocol):
+    """The lease of the executor: the lock of one pass, the check of its file, and the phase of the train.
+
+    The queue takes the object from `automerge_queue.lease_port`, and `automerge_queue.executor_lock`
+    and the merge train look it up when they run. The executor passes every argument by position,
+    except the five that `executor_lock` takes by keyword, so each other parameter is positional-only
+    and a host may name its own parameters as it likes.
+
+    The check is runtime-checkable so that a test can assert it on the object that a host sets. It
+    compares names, not signatures.
+    """
+
+    def executor_lock(
+        self, lock_path: Path, /, *, wait_seconds: float, poll_seconds: float,
+        clock: Callable[[], float], sleep: Callable[[float], None],
+        on_wait: Callable[[], None] | None,
+    ) -> AbstractContextManager[None]:
+        """Hold the exclusive executor lock on the file *lock_path* for the whole `with` body.
+
+        The body runs once the lock is held, and the lock is released when the body ends, whether
+        it returns or raises. A lock that another holder owns is tried again until *wait_seconds*
+        have passed on *clock*: *sleep* waits for the shorter of *poll_seconds* and the time that
+        is left, and a *wait_seconds* of 0 tries once. *on_wait* is called once, before the first
+        wait, and it is None when there is nothing to call.
+
+        Every refusal is an `automerge_queue.QueueStateError` whose message is its code. A lock
+        that stays busy refuses with `AUTOMERGE_PASS_BUSY`, and the executor reads that code to
+        skip a pass. A directory or a file that cannot be used safely refuses with another code.
+        """
+        ...
+
+    def pass_in_flight(self) -> bool:
+        """Whether a process of an executor pass still runs.
+
+        True when one does, and False only when the host has proved that none does. A lock cannot
+        give that proof, because a process that a pass started may outlive the lock, so the host
+        answers from what it can read of its own process supervisor. A host that cannot tell
+        raises, and no caller may read a raise as False. A host that deploys the executor's own
+        code asks it before it replaces that code.
+        """
+        ...
+
+    def validate_lock_fd(self, fd: int, euid: int, /) -> bool:
+        """True when the open file *fd* is sound as the file of the executor lock.
+
+        It is sound when it is a regular file that only its owner can use: the owner is root or
+        the user *euid*, never a third account, and the mode is exactly 0600. A descriptor that
+        cannot be read is not sound. The answer is False then, and no error is raised. A lease
+        whose lock is a file asks it of every file that it opens, and refuses the file with
+        `AUTOMERGE_STATE_FILE_UNSAFE` on False.
+        """
+        ...
+
+    def phase(self, name: str, /) -> None:
+        """Name the part of the merge train that now works under the repository lock.
+
+        The train calls it as it enters each part, with `train-base`, `train-members`,
+        `train-history`, `train-reconcile` or `train-publish`, and it reads nothing from the call.
+        A host keeps the name in a context of its own, so that its diagnostics say which part held
+        the lock when something went wrong.
         """
         ...
 
