@@ -6,8 +6,8 @@ authority at a later `(H2, B2)`. Its whole claim is about commit-graph shape
 and whitespace-exact diff identity, so the repositories here are built rather
 than mocked: a `FakeRunner` answering `rev-list` and `diff` could only restate
 the expectation this file exists to check. Every git command the code issues
-is a real subprocess against a real repository, through the production
-`run_command` runner.
+is a real subprocess against a real repository, through the product's own
+git client (`support/refresh_host.py`).
 
 The fixtures deliberately include the near misses, because the failure this
 guard is exposed to is approving a refresh that quietly changed content:
@@ -30,22 +30,12 @@ reason.
 
 from __future__ import annotations
 
-import importlib.util as _iu
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+import refresh_host as gate
 from gitfixtures import git, git_config_deterministic, rev_parse
-
-SCRIPTS = Path(__file__).resolve().parents[3] / "tools-config" / "scripts"
-_spec = _iu.spec_from_file_location(
-    "gate_review_reuse_clean_refresh", str(SCRIPTS / "git_maintainer_gate.py")
-)
-gate = _iu.module_from_spec(_spec)
-sys.modules[_spec.name] = gate
-_spec.loader.exec_module(gate)
-
 
 # Twelve numbered lines, so a change can be placed at a chosen distance from
 # another one and the merge outcome follows from that distance alone.
@@ -94,30 +84,15 @@ def lane(tmp_path):
 
 
 def _application(repo: Path, runner=gate.run_command):
-    """The production mixin bound to *repo*, and the context it reads.
+    """The product's clean-refresh check on a host double, and the context it reads.
 
-    The policy on the context is synthetic and unread: the helpers answer from
-    the commit graph alone. Policy gating lives one level up and is covered by
-    the merge-review tests.
+    The host is the double in `support/refresh_host.py`: the product's mixin
+    over *runner*, which is the product's own git client unless a test gives
+    another. The context holds the directory of *repo* and nothing else,
+    because the check answers from the commit graph alone. Policy gating is for
+    the host that calls the check and is no part of these tests.
     """
-    policy = gate.RepositoryPolicy(
-        name="test/clean-refresh",
-        remote_url=str(repo),
-        managed_checkout=str(repo),
-        task_root=str(repo.parent),
-        forge="forgejo",
-        forge_repository="test/clean-refresh",
-    )
-    context = gate.WorktreeContext(
-        cwd=repo,
-        top_level=repo,
-        branch="lane",
-        origin=str(repo),
-        policy=policy,
-        registered_worktrees=frozenset({repo}),
-    )
-    application = gate.operations.GitMaintainerGate(runner=runner, cwd=repo)
-    return application, context
+    return gate.RefreshHost(runner), gate.CwdContext(repo)
 
 
 def _probe(repo: Path, runner=gate.run_command):
@@ -225,7 +200,7 @@ def test_two_consecutive_clean_refreshes_still_preserve_the_review(lane):
 
 
 def test_the_refresh_chain_is_bounded_at_its_declared_ceiling(lane):
-    """`_CLEAN_REFRESH_MAX_MERGES` read from both sides.
+    """`CLEAN_REFRESH_MAX_MERGES` read from both sides.
 
     The bound is a cost ceiling — each admitted commit costs two extra git
     probes — so the contract is that the last permitted chain still reuses and
@@ -233,9 +208,9 @@ def test_the_refresh_chain_is_bounded_at_its_declared_ceiling(lane):
     ids are asserted equal throughout, so the refusal at the ceiling cannot be
     mistaken for a content refusal.
     """
-    from git_gate import forge
+    from merge_guard.executor import clean_refresh
 
-    ceiling = forge._CLEAN_REFRESH_MAX_MERGES
+    ceiling = clean_refresh.CLEAN_REFRESH_MAX_MERGES
     repo, reviewed_base, reviewed_head = lane
     probe = _probe(repo)
 
