@@ -65,6 +65,16 @@ product's own `automerge_queue.FlockLease`, so the executor never refuses for a 
 a file with `flock` and ignores a phase. Only `pass_in_flight` refuses, with `EXECUTOR_PORT_UNCONFIGURED`
 and the seam `pass_in_flight`, because a lock cannot show that no process of an earlier pass still runs.
 
+`StatePort` is the state of the executor, and no part of that object either. It answers three paths:
+`state_path` for the file of the queue, `lock_path` for the file of the executor lock, and `followups_root`
+for the directory of the review follow-ups. A host sets `automerge_queue.state_port` to an object that has
+the three. Until a host sets it, that name holds the product's own `automerge_queue.FileState`, so the
+executor never refuses for a missing state port: it answers `automerge_queue.STATE_PATH`,
+`automerge_queue.EXECUTOR_LOCK_PATH` and `review_followups.ROOT`, which lie under `/var/lib/merge-guard`.
+The executor asks for a path when it first uses a store, the lock or a follow-up directory, and no module
+asks when it loads. The port names paths only: the executor still writes the queue and the follow-ups
+itself, atomically and private to its owner.
+
 This module holds types only, and it imports the standard library alone.
 """
 
@@ -574,6 +584,50 @@ class LeasePort(Protocol):
         `train-history`, `train-reconcile` or `train-publish`, and it reads nothing from the call.
         A host keeps the name in a context of its own, so that its diagnostics say which part held
         the lock when something went wrong.
+        """
+        ...
+
+
+@runtime_checkable
+class StatePort(Protocol):
+    """The state of the executor: where it keeps the queue, the lock of a pass and the review follow-ups.
+
+    The queue takes the object from `automerge_queue.state_port`, and a caller looks it up when it
+    needs a path and was given none: a `QueueStore` when it is built without a path,
+    `automerge_queue.executor_lock` when it is called without one, and each function of
+    `review_followups` when it is called without a root. No module asks it when it loads. Each member
+    takes no argument and answers one path. The port says where a file or a directory lies and never
+    opens it: the executor writes the queue and the follow-ups itself, atomically and in a directory
+    that only its owner can use, and it refuses a directory or a file that is not private, whatever
+    the port answers. The lock file is the lease's own, as `LeasePort` says.
+
+    The check is runtime-checkable so that a test can assert it on the object that a host sets. It
+    compares names, not signatures.
+    """
+
+    def state_path(self) -> Path:
+        """The file of the queue: whose turn is next, and why a pull request is parked.
+
+        A `QueueStore` that is built without a path keeps its state in this file, and the temporaries
+        of its atomic write go to the directory of the file.
+        """
+        ...
+
+    def lock_path(self) -> Path:
+        """The file of the executor lock.
+
+        `executor_lock` called without a path holds this file, and so does the pass of a `QueueStore`
+        that is built without a path. A host that fences a pass with `executor_lock` therefore locks
+        the file that the pass locks. A `QueueStore` that is built with a path locks the file
+        `automerge.lock` beside it and does not ask for this one.
+        """
+        ...
+
+    def followups_root(self) -> Path:
+        """The directory that holds the review follow-up records and the checkpoint of their discovery.
+
+        A function of `review_followups` that is called without a root keeps its files in this
+        directory.
         """
         ...
 

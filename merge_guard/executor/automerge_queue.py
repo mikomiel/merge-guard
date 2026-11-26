@@ -20,8 +20,12 @@ from pathlib import Path
 from typing import Any
 
 from .contracts import port_unconfigured
-from .ports import LeasePort
+from .ports import LeasePort, StatePort
 
+# The product's own paths, with `review_followups.ROOT` as the third. `FileState` answers them for
+# `state_port`, and the executor reads them there when it first uses a store, the lock or a follow-up
+# directory. No default argument binds one at import, and each is plain path arithmetic, so loading the
+# module opens no file.
 STATE_PATH = Path("/var/lib/merge-guard/automerge.json")
 EXECUTOR_LOCK_PATH = STATE_PATH.with_name("automerge.lock")
 LOCK_POLL_SECONDS = 1.0
@@ -420,8 +424,38 @@ class FlockLease:
 lease_port: LeasePort = FlockLease()
 
 
+class FileState:
+    """The product's `ports.StatePort`: the three paths of the product, under `/var/lib/merge-guard`.
+
+    `state_port` holds an instance until a host sets another object. Each member answers the module
+    constant that names its path, and it reads the constant when it is called, so a patch of
+    `STATE_PATH`, `EXECUTOR_LOCK_PATH` or `review_followups.ROOT` changes that answer and no other.
+    """
+
+    def state_path(self) -> Path:
+        return STATE_PATH
+
+    def lock_path(self) -> Path:
+        return EXECUTOR_LOCK_PATH
+
+    def followups_root(self) -> Path:
+        # `review_followups` imports this module, so this module cannot import it when it loads.
+        # It imports it on the first ask instead.
+        from . import review_followups
+
+        return review_followups.ROOT
+
+
+# The state of the executor (see `ports.StatePort`): the file of the queue, the file of the lock and the
+# directory of the review follow-ups. `QueueStore`, `executor_lock` and the functions of `review_followups`
+# look it up when they need a path and were given none. It is never unset: until a host sets another
+# object, the product's own `FileState` answers the paths of the product. A host sets it to an object
+# that has the three members.
+state_port: StatePort = FileState()
+
+
 def executor_lock(
-    lock_path: Path = EXECUTOR_LOCK_PATH,
+    lock_path: Path | None = None,
     *,
     wait_seconds: float = 0.0,
     poll_seconds: float = LOCK_POLL_SECONDS,
@@ -437,6 +471,8 @@ def executor_lock(
     through the same source boundary, with exact pin revalidation after
     acquisition. The lock is the one that `lease_port` holds: the product's
     `FlockLease` takes a `flock`, and a host's own lease takes its own lock.
+    Without *lock_path*, the file is the one that `state_port.lock_path()`
+    answers when the call runs.
     With `wait_seconds > 0` a busy lock is polled until the deadline.
     `on_wait` is called once when the first attempt found it busy. A lock
     still busy raises `AUTOMERGE_PASS_BUSY`. The descriptor is close-on-exec,
@@ -445,7 +481,8 @@ def executor_lock(
     open until the command's descendants have settled.
     """
     return lease_port.executor_lock(
-        lock_path, wait_seconds=wait_seconds, poll_seconds=poll_seconds,
+        state_port.lock_path() if lock_path is None else lock_path,
+        wait_seconds=wait_seconds, poll_seconds=poll_seconds,
         clock=clock, sleep=sleep, on_wait=on_wait,
     )
 
@@ -460,16 +497,25 @@ class QueueStore:
 
     `repositories` is the executor's own selection. A row naming any other
     repository makes the whole state invalid rather than silently ignored.
+
+    Built without a *path*, a store asks `state_port` for its state file and its lock file, once, when
+    it is built. Built with a *path*, it asks for neither: its lock is the file `automerge.lock` beside
+    that path.
     """
 
-    def __init__(self, path: Path = STATE_PATH, *, repositories: Iterable[str]) -> None:
-        self.path = path
+    def __init__(self, path: Path | None = None, *, repositories: Iterable[str]) -> None:
+        if path is None:
+            self.path = state_port.state_path()
+            self._lock_path = state_port.lock_path()
+        else:
+            self.path = path
+            self._lock_path = path.with_name("automerge.lock")
         self.repositories = frozenset(repositories)
 
     @contextmanager
     def locked(self) -> Generator[dict[str, Any], None, None]:
         """Hold the distinct, nonblocking executor lock for the whole pass."""
-        with executor_lock(self.path.with_name("automerge.lock")):
+        with executor_lock(self._lock_path):
             self._sweep_temporaries()
             yield self.read()
 

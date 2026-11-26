@@ -15,6 +15,12 @@ The lease port has the same shape. `LeasePort` names the four members that the e
 lock, and `automerge_queue.lease_port` holds the product's own `FlockLease` until a host sets another
 object. The tests of the lock and of its file check run on a real file in a temporary directory. The
 tests of the phase run each real call site of the merge train against a lease that records the name.
+
+The state port has the same shape. `StatePort` names the three paths that the executor keeps its files
+at, and `automerge_queue.state_port` holds the product's own `FileState` until a host sets another object.
+Each site that once took one of those paths as a default argument runs in two worlds: with a host port that
+names other paths, and with the product's port after a test has patched the constants that it reads. A
+fresh interpreter records every touch of a state path while the executor loads, and then at the first use.
 """
 
 from __future__ import annotations
@@ -26,6 +32,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,8 +40,14 @@ from types import SimpleNamespace
 import pytest
 from gitfixtures import commit_file, git, make_origin, rev_parse
 
-from merge_guard.executor import automerge_queue, contracts, merge_open_prs, train
-from merge_guard.executor.ports import ForgePort, GitPort, LeasePort
+from merge_guard.executor import (
+    automerge_queue,
+    contracts,
+    merge_open_prs,
+    review_followups,
+    train,
+)
+from merge_guard.executor.ports import ForgePort, GitPort, LeasePort, StatePort
 
 # The methods of the port, and its one data member.
 METHODS = frozenset({
@@ -1133,3 +1146,362 @@ def test_the_product_lease_refuses_the_probe_for_a_pass_in_flight():
             lease.pass_in_flight()
 
         assert _refusal(caught.value) == ("EXECUTOR_PORT_UNCONFIGURED", {"seam": "pass_in_flight"})
+
+
+# -- the state port ---------------------------------------------------------------
+
+STATE_METHODS = frozenset({"state_path", "lock_path", "followups_root"})
+# The paths that the executor has always used: what the product's own port answers.
+PRODUCT_ANSWERS = {"state_path": Path("/var/lib/merge-guard/automerge.json"),
+                   "lock_path": Path("/var/lib/merge-guard/automerge.lock"),
+                   "followups_root": Path("/var/lib/merge-guard/review-followups")}
+# `review_followups.status` as the module defines it. The fixture of these tests puts a wrapper in its
+# place for the length of a test, and the wrapper fixes the root, so a test of the default root reads it here.
+REAL_STATUS = review_followups.status
+# What `status` answers for a record that holds no finding, and for a pull request that has no record.
+STATUS_RECORDED = {"state": "pending", "scope": "local", "entries": []}
+STATUS_ABSENT = {"state": "unavailable", "scope": "local", "reason": "no recorded delivery intent"}
+# The names of the constants that hold a state path. A default argument takes its value when the module
+# loads, so none may name one: the port would never be asked.
+STATE_NAMES = frozenset({"STATE_PATH", "EXECUTOR_LOCK_PATH", "ROOT"})
+# The directory that a fresh interpreter puts on its import path to load the executor.
+PRODUCT_ROOT = Path(contracts.__file__).resolve().parents[2]
+
+# Runs in a fresh interpreter with no host. It wraps the calls that open, make, list or probe a path, and it
+# refuses every path under the product's state directory after it notes the touch. The executor loads first.
+# Then the first use of a queue, of the lock and of the follow-ups runs, and each has to touch a path: that
+# is the positive control, which shows that the wrapping sees a touch when there is one.
+WATCH = """
+import builtins, importlib, io, json, os, sys
+
+sys.path.insert(0, sys.argv[1])
+touched = []
+
+
+def watch(owner, name):
+    real = getattr(owner, name)
+
+    def watched(*arguments, **keywords):
+        path = arguments[0] if arguments else keywords.get("path")
+        if isinstance(path, str | bytes | os.PathLike) and os.fsdecode(path).startswith("/var/lib/merge-guard"):
+            touched.append(name)
+            raise FileNotFoundError(2, "no state directory", os.fsdecode(path))
+        return real(*arguments, **keywords)
+
+    setattr(owner, name, watched)
+
+
+for owner, name in [(os, "stat"), (os, "lstat"), (os, "open"), (os, "mkdir"), (os, "listdir"),
+                    (os, "scandir"), (builtins, "open"), (io, "open")]:
+    watch(owner, name)
+for name in sys.argv[2:]:
+    importlib.import_module("merge_guard.executor." + name)
+at_import = list(touched)
+
+from merge_guard.executor import automerge_queue, review_followups
+
+
+def read_queue():
+    automerge_queue.QueueStore(repositories=["core-repo"]).read()
+
+
+def take_lock():
+    with automerge_queue.executor_lock():
+        pass
+
+
+first_use = []
+for use in (read_queue, take_lock, review_followups.discovery_checkpoint):
+    before = len(touched)
+    try:
+        use()
+    except (OSError, automerge_queue.QueueStateError):
+        pass
+    first_use.append(len(touched) - before)
+print(json.dumps({"at_import": at_import, "first_use": first_use}))
+"""
+
+
+class _HostState:
+    """A state port that a host supplies: three paths of its own, and a record of each ask.
+
+    The lock lies in another directory than the queue and has no name that the product uses, so a caller
+    that derives one path from another gets the wrong one.
+    """
+
+    def __init__(self, base):
+        self.state = base / "host-queue.json"
+        self.lock = base / "locks" / "host-lock"
+        self.followups = base / "host-followups"
+        self.asked = []
+
+    def state_path(self):
+        self.asked.append("state_path")
+        return self.state
+
+    def lock_path(self):
+        self.asked.append("lock_path")
+        return self.lock
+
+    def followups_root(self):
+        self.asked.append("followups_root")
+        return self.followups
+
+
+def _state_stub(without=None):
+    """An object with the members of the state port and no other, less the one that *without* names."""
+    methods = {name: lambda self, *arguments, **keywords: None for name in STATE_METHODS - {without}}
+    return type("StateStub", (), methods)()
+
+
+def _owner_only(parent, name):
+    """A new directory that only its owner can use, which is what the executor requires of its own."""
+    directory = parent / name
+    directory.mkdir()
+    directory.chmod(0o700)
+    return directory
+
+
+def _hold(context):
+    """Enter the context manager *context* and leave it at once."""
+    with context:
+        pass
+
+
+@pytest.fixture(params=["host-port", "patched-constants"])
+def state_paths(request, monkeypatch, tmp_path):
+    """The three paths that the executor must use, in two worlds that differ in who names them.
+
+    With a host port, `state_port` is a host's object and the constants are the product's. With patched
+    constants, `state_port` is the product's own `FileState`, which the module built when it loaded, and a
+    patch moved the constants. A site that binds a path at import fails both worlds, and a port that
+    caches its answer fails the second. The result has `state`, `lock` and `followups`.
+    """
+    base = _owner_only(tmp_path, "state")
+    if request.param == "host-port":
+        host = _HostState(base)
+        monkeypatch.setattr(automerge_queue, "state_port", host)
+        return host
+    moved = SimpleNamespace(state=base / "queue.json", lock=base / "locks" / "queue-lock",
+                            followups=base / "followups")
+    monkeypatch.setattr(automerge_queue, "STATE_PATH", moved.state)
+    monkeypatch.setattr(automerge_queue, "EXECUTOR_LOCK_PATH", moved.lock)
+    monkeypatch.setattr(review_followups, "ROOT", moved.followups)
+    return moved
+
+
+def _defaults_that_name_a_state_path(tree):
+    """The line of each default value, in a function or a lambda, that names the constant of a state path."""
+    lines = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            defaults = [*node.args.defaults, *(value for value in node.args.kw_defaults if value is not None)]
+            lines += [value.lineno for value in defaults
+                      if any(isinstance(part, ast.Name) and part.id in STATE_NAMES
+                             or isinstance(part, ast.Attribute) and part.attr in STATE_NAMES
+                             for part in ast.walk(value))]
+    return sorted(lines)
+
+
+# One call of each site, with every path named by its caller. `named` is a directory that only its owner can use.
+NAMED_PATH_CALLS = [
+    pytest.param(lambda named: _hold(automerge_queue.executor_lock(named / "lock")), id="executor_lock"),
+    pytest.param(lambda named: _hold(automerge_queue.QueueStore(
+        named / "queue.json", repositories=["core-repo"]).locked()), id="QueueStore"),
+    pytest.param(lambda named: review_followups.request_path(FORGE_REPOSITORY, MEMBER_PR, named / "f"),
+                 id="request_path"),
+    pytest.param(lambda named: review_followups.record_request(FORGE_REPOSITORY, MEMBER_PR, root=named / "f"),
+                 id="record_request"),
+    pytest.param(lambda named: review_followups.discovery_checkpoint(named / "f"), id="discovery_checkpoint"),
+    pytest.param(lambda named: REAL_STATUS(FORGE_REPOSITORY, MEMBER_PR, root=named / "f"), id="status"),
+]
+
+
+def test_the_state_port_declares_exactly_these_members():
+    assert _methods(StatePort) == STATE_METHODS
+    assert set(StatePort.__annotations__) == set()
+
+
+def test_an_object_with_every_member_satisfies_the_state_port():
+    assert isinstance(_state_stub(), StatePort)
+
+
+@pytest.mark.parametrize("name", sorted(STATE_METHODS))
+def test_an_object_without_a_member_does_not_satisfy_the_state_port(name):
+    assert not isinstance(_state_stub(without=name), StatePort)
+
+
+def test_a_host_state_with_the_members_satisfies_the_state_port(tmp_path):
+    assert isinstance(_HostState(tmp_path), StatePort)
+
+
+def test_the_product_state_satisfies_the_port_and_is_the_default():
+    assert isinstance(automerge_queue.FileState(), StatePort)
+    assert type(automerge_queue.state_port) is automerge_queue.FileState
+
+
+@pytest.mark.parametrize("name", sorted(STATE_METHODS))
+def test_the_state_port_takes_no_argument_and_the_product_state_has_that_shape(name):
+    assert _shape(getattr(StatePort, name)) == []
+    assert _shape(getattr(automerge_queue.FileState, name)) == []
+
+
+# -- the paths of the product -----------------------------------------------------
+
+
+def test_the_product_state_answers_the_paths_that_the_product_always_used():
+    port = automerge_queue.state_port
+
+    assert {name: getattr(port, name)() for name in STATE_METHODS} == PRODUCT_ANSWERS
+    assert (automerge_queue.STATE_PATH, automerge_queue.EXECUTOR_LOCK_PATH,
+            review_followups.ROOT) == tuple(PRODUCT_ANSWERS.values())
+
+
+@pytest.mark.parametrize(("member", "owner", "constant"), [
+    ("state_path", automerge_queue, "STATE_PATH"),
+    ("lock_path", automerge_queue, "EXECUTOR_LOCK_PATH"),
+    ("followups_root", review_followups, "ROOT"),
+], ids=["state_path", "lock_path", "followups_root"])
+def test_the_product_state_reads_the_constant_of_a_path_when_it_is_asked_and_no_other(
+        monkeypatch, tmp_path, member, owner, constant):
+    monkeypatch.setattr(owner, constant, tmp_path)
+
+    answers = {name: getattr(automerge_queue.state_port, name)() for name in STATE_METHODS}
+
+    assert answers == {**PRODUCT_ANSWERS, member: tmp_path}
+
+
+def test_a_pass_of_the_product_runs_on_the_files_that_its_own_state_names(monkeypatch, tmp_path):
+    """The product's lease and the product's port, with no double: the lock and the atomic write."""
+    base = _owner_only(tmp_path, "pass")
+    monkeypatch.setattr(automerge_queue, "STATE_PATH", base / "queue.json")
+    monkeypatch.setattr(automerge_queue, "EXECUTOR_LOCK_PATH", base / "pass.lock")
+    store = automerge_queue.QueueStore(repositories=["core-repo"])
+
+    with store.locked() as queue:
+        store.save(queue)
+
+    assert sorted(path.name for path in base.iterdir()) == ["pass.lock", "queue.json"]
+    assert stat.S_IMODE((base / "pass.lock").stat().st_mode) == 0o600
+    assert stat.S_IMODE((base / "queue.json").stat().st_mode) == 0o600
+
+
+# -- a path that a caller leaves out is asked of the port when the call runs --------
+
+
+def test_a_lock_taken_without_a_path_holds_the_file_that_the_state_port_names(monkeypatch, state_paths):
+    lease = _HostLease()
+    monkeypatch.setattr(automerge_queue, "lease_port", lease)
+
+    _hold(automerge_queue.executor_lock())
+
+    assert lease.asked == [("executor_lock", state_paths.lock, *LOCK_DEFAULTS), ("held",), ("released",)]
+
+
+def test_a_store_built_without_a_path_keeps_its_state_where_the_state_port_names(state_paths):
+    store = automerge_queue.QueueStore(repositories=["core-repo"])
+
+    store.save(automerge_queue.empty_state())
+
+    assert store.path == state_paths.state
+    assert state_paths.state.is_file()
+    assert store.read() == automerge_queue.empty_state()
+
+
+def test_a_store_built_without_a_path_takes_the_lock_of_its_pass_from_the_state_port(monkeypatch, state_paths):
+    lease = _HostLease()
+    monkeypatch.setattr(automerge_queue, "lease_port", lease)
+
+    with automerge_queue.QueueStore(repositories=["core-repo"]).locked() as queue:
+        assert queue == automerge_queue.empty_state()
+
+    assert lease.asked == [("executor_lock", state_paths.lock, *LOCK_DEFAULTS), ("held",), ("released",)]
+
+
+def test_a_follow_up_request_path_lies_in_the_directory_that_the_state_port_names(state_paths):
+    path = review_followups.request_path(FORGE_REPOSITORY, MEMBER_PR)
+
+    assert path.parent == state_paths.followups
+    assert path.suffix == ".json"
+
+
+def test_a_follow_up_request_is_recorded_in_the_directory_that_the_state_port_names(state_paths):
+    path = review_followups.record_request(FORGE_REPOSITORY, MEMBER_PR)
+
+    assert path == review_followups.request_path(FORGE_REPOSITORY, MEMBER_PR)
+    assert path.is_file()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(state_paths.followups.stat().st_mode) == 0o700
+
+
+def test_the_discovery_checkpoint_lies_in_the_directory_that_the_state_port_names(state_paths):
+    path, value = review_followups.discovery_checkpoint()
+
+    assert path == state_paths.followups / "discovery.json"
+    assert path.is_file()
+    assert value["next_phase"] == "discover"
+
+
+def test_the_status_of_a_follow_up_is_read_from_the_directory_that_the_state_port_names(state_paths):
+    review_followups.record_request(FORGE_REPOSITORY, MEMBER_PR)
+
+    assert REAL_STATUS(FORGE_REPOSITORY, MEMBER_PR) == STATUS_RECORDED
+    assert REAL_STATUS(FORGE_REPOSITORY, OTHER_PR) == STATUS_ABSENT
+
+
+@pytest.mark.parametrize("call", NAMED_PATH_CALLS)
+def test_a_caller_that_names_its_paths_asks_the_state_port_for_nothing(monkeypatch, tmp_path, call):
+    host = _HostState(_owner_only(tmp_path, "host"))
+    monkeypatch.setattr(automerge_queue, "state_port", host)
+    monkeypatch.setattr(automerge_queue, "lease_port", _HostLease())
+
+    call(_owner_only(tmp_path, "named"))
+
+    assert host.asked == []
+
+
+# -- no state path is read or touched while the executor loads ---------------------
+
+
+@pytest.mark.parametrize("source", EXECUTOR_SOURCES, ids=lambda path: path.name)
+def test_no_default_argument_of_the_executor_binds_a_state_path_at_import(source):
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+
+    assert _defaults_that_name_a_state_path(tree) == []
+
+
+def test_the_scan_for_a_default_argument_that_binds_a_state_path_finds_one():
+    tree = ast.parse("def a(path=STATE_PATH): ...\n"
+                     "def b(*, root=queue.ROOT / 'x'): ...\n"
+                     "c = lambda lock=EXECUTOR_LOCK_PATH: lock\n"
+                     "def d(path=None, root=ROOTED): ...\n")
+
+    assert _defaults_that_name_a_state_path(tree) == [1, 2, 3]
+
+
+def test_loading_the_executor_touches_no_state_path_and_the_first_use_of_each_does():
+    done = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", WATCH, str(PRODUCT_ROOT),
+         "automerge_queue", "review_followups", "merge_open_prs", "train"],
+        capture_output=True, text=True, check=False, timeout=60)
+
+    assert done.returncode == 0, done.stderr
+    seen = json.loads(done.stdout)
+    assert seen["at_import"] == []
+    assert len(seen["first_use"]) == 3
+    assert min(seen["first_use"]) > 0
+
+
+def test_the_queue_does_not_load_the_follow_ups_and_the_product_state_loads_them_when_asked():
+    """`review_followups` imports the queue, so the queue imports it on the first ask for its directory."""
+    code = ("import sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from merge_guard.executor import automerge_queue\n"
+            "assert 'merge_guard.executor.review_followups' not in sys.modules\n"
+            "print(automerge_queue.state_port.followups_root())\n")
+
+    done = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(PRODUCT_ROOT)],
+                          capture_output=True, text=True, check=False, timeout=60)
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == str(PRODUCT_ANSWERS["followups_root"])

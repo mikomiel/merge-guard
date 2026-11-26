@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from . import automerge_queue
 from .automerge_queue import (
     STATE_PATH,
     QueueStateError,
@@ -18,6 +19,9 @@ from .automerge_queue import (
     private_directory,
 )
 
+# The product's own directory of follow-ups: `automerge_queue.FileState` answers it for
+# `automerge_queue.state_port`. A function below that is called without a *root* asks the port when it
+# runs, and nothing reads this constant at import.
 ROOT = STATE_PATH.parent / "review-followups"
 MAX_BYTES = 2 * 1024 * 1024
 SCHEMA = "review-followups.v1"
@@ -26,9 +30,14 @@ _STATES = {"pending", "creating", "uncertain", "delivered", "cancelled"}
 _KEY = re.compile(r"[0-9a-f]{64}\Z")
 
 
-def request_path(repository: str, pull_request: int, root: Path = ROOT) -> Path:
+def _root(root: Path | None) -> Path:
+    """*root* when the caller names one, else the directory that `state_port` answers now."""
+    return automerge_queue.state_port.followups_root() if root is None else root
+
+
+def request_path(repository: str, pull_request: int, root: Path | None = None) -> Path:
     key = hashlib.sha256(f"{repository}\0{pull_request}".encode()).hexdigest()
-    return root / f"{key}.json"
+    return _root(root) / f"{key}.json"
 
 
 def read(path: Path) -> dict[str, Any] | None:
@@ -88,7 +97,8 @@ def save(path: Path, value: dict[str, Any]) -> None:
             Path(temporary).unlink(missing_ok=True)
 
 
-def record_request(repository: str, pull_request: int, *, root: Path = ROOT) -> Path:
+def record_request(repository: str, pull_request: int, *, root: Path | None = None) -> Path:
+    root = _root(root)
     private_directory(root.parent)
     root.mkdir(mode=0o700, exist_ok=True)
     private_directory(root)
@@ -100,7 +110,8 @@ def record_request(repository: str, pull_request: int, *, root: Path = ROOT) -> 
     return path
 
 
-def discovery_checkpoint(root: Path = ROOT) -> tuple[Path, dict[str, Any]]:
+def discovery_checkpoint(root: Path | None = None) -> tuple[Path, dict[str, Any]]:
+    root = _root(root)
     private_directory(root.parent)
     root.mkdir(mode=0o700, exist_ok=True)
     private_directory(root)
@@ -133,7 +144,7 @@ def finding_key(repository: str, pull_request: int, finding: dict[str, str]) -> 
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def status(repository: str, pull_request: int, *, root: Path = ROOT) -> dict[str, Any]:
+def status(repository: str, pull_request: int, *, root: Path | None = None) -> dict[str, Any]:
     try:
         value = read(request_path(repository, pull_request, root))
     except (OSError, ValueError, QueueStateError):
