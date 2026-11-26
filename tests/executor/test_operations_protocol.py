@@ -4,6 +4,7 @@
 `operations_factory` returns and that the protocol requires. `review` and
 `retry_review_followups` are the optional facet `ReviewOperations` of the same
 object, and `rerun_lost` is an optional method, so the protocol lists none of them.
+Without `rerun_lost` the executor asks for no lost-job rerun and logs nothing.
 A fake of the executor tests that serves every required name satisfies the protocol
 structurally. The executor asks for each member of the facet alone: without `review`
 it retains a candidate that needs a review, without `retry_review_followups` it
@@ -417,3 +418,57 @@ def test_a_host_that_offers_only_review_has_its_reviews_run_and_retries_no_follo
 
     assert [call[:3] for call in gate.calls if call[0] == "review"] == [("review", "core-repo", 1)]
     assert "REVIEW_NOT_OFFERED" not in [record.get("reason") for record in summaries[0]["results"]]
+
+
+class _Rerunning:
+    """A host that offers `rerun_lost` and records each call."""
+
+    def __init__(self, answer: object) -> None:
+        self.answer = answer
+        self.calls: list[tuple[str, int]] = []
+
+    def rerun_lost(self, repository, pr):
+        self.calls.append((repository, pr))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+@pytest.mark.parametrize("wrap", [False, True], ids=["bare", "in_a_budget"])
+def test_a_host_without_rerun_lost_is_not_asked_and_nothing_is_logged(wrap, caplog):
+    """The park stands with no warning: a missing optional method is no failed call."""
+    caplog.set_level(logging.DEBUG, logger=merge_open_prs.__name__)
+    application = _stub()
+    if wrap:
+        application = merge_open_prs._ReviewBudget(application, None)
+    assert not merge_open_prs._offers(application, "rerun_lost")
+
+    answer = merge_open_prs._rerun_lost_ci(application, SimpleNamespace(name="core-repo"), 1)
+
+    assert answer is None
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize("wrap", [False, True], ids=["bare", "in_a_budget"])
+def test_an_offered_rerun_lost_is_asked_once_and_a_started_rerun_is_retained(wrap):
+    host = _Rerunning({"ok": True, "code": "RERUN_STARTED", "run_id": 7, "head_sha": HEAD,
+                       "rerun_jobs": [3]})
+    application = merge_open_prs._ReviewBudget(host, None) if wrap else host
+
+    answer = merge_open_prs._rerun_lost_ci(application, SimpleNamespace(name="core-repo"), 1)
+
+    assert host.calls == [("core-repo", 1)]
+    assert answer == {"pr": 1, "outcome": "retained", "reason": merge_open_prs.CI_RERUN_LOST,
+                      "run_id": 7, "head_sha": HEAD, "rerun_jobs": [3]}
+
+
+def test_an_offered_rerun_lost_that_fails_is_still_logged_as_a_failed_call(caplog):
+    """Only an absent method is silent; an error inside an offered one parks with a warning."""
+    caplog.set_level(logging.WARNING, logger=merge_open_prs.__name__)
+    host = _Rerunning(AttributeError("inside the host"))
+
+    answer = merge_open_prs._rerun_lost_ci(host, SimpleNamespace(name="core-repo"), 1)
+
+    assert answer is None
+    assert host.calls == [("core-repo", 1)]
+    assert caplog.messages == ["automerge: core-repo#1 lost-job rerun not asked: AttributeError"]

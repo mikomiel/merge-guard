@@ -30,7 +30,9 @@ request ahead of its turn. `--reopen-review` refuses with `EXECUTOR_PORT_UNCONFI
 and names the seam `review`. Without `retry_review_followups`, the pass retries no
 follow-up and goes on.
 
-`rerun_lost` is an optional method too. This module does not describe it.
+`rerun_lost(repository, pr)` is an optional method too. It asks the host for the one
+rerun of a CI job lost to infrastructure. Without it, a pull request that the pass
+would park `ci_failed` is parked as before, and nothing is asked or logged.
 
 This module holds types only, and it imports the standard library alone.
 """

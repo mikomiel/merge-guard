@@ -1457,10 +1457,11 @@ def _operations() -> ExecutorOperations:
 
 
 def _offers(application: Any, member: str) -> bool:
-    """True when *application* serves *member*, a member of the optional review facet.
+    """True when *application* serves *member*, an optional member of the operations.
 
-    The facet is `ports.ReviewOperations`: `review` and `retry_review_followups`.
-    Each member is asked alone, so a host may offer one without the other. A
+    The optional members are the review facet `ports.ReviewOperations` (`review`
+    and `retry_review_followups`) and `rerun_lost`. Each member is asked alone, so
+    a host may offer one without another. A
     `_ReviewBudget` defines `review` itself and proxies the rest, so it is asked
     about the operations that it wraps.
     """
@@ -2496,8 +2497,11 @@ def _rerun_lost_ci(application: Any, repository: Repository, pr: int) -> dict[st
     so this asks once and keeps no state: a retained result when the rerun
     started, which the caller holds like a CI wait, and None for every other
     answer, an error included, so the park stands exactly as before. Only a
-    deploy or train stop (`QueueStateError`) leaves the pass.
+    deploy or train stop (`QueueStateError`) leaves the pass. A host that offers
+    no `rerun_lost` is not asked: the park stands and nothing is logged.
     """
+    if not _offers(application, "rerun_lost"):
+        return None
     try:
         answer = application.rerun_lost(repository.name, pr)
     except QueueStateError:
