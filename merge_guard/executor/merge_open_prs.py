@@ -143,7 +143,8 @@ operations_factory: OperationsFactory | None = None
 # path only; a host with another location sets this attribute.
 TEA_PATH = "/usr/bin/tea"
 # The hard bound of one private review, in seconds. A pass deadline keeps this
-# much time, plus a margin, before it starts a review.
+# much time, plus a margin, before it starts a review. A host that offers `review`
+# (`ports.ReviewOperations`) sets it to the bound of its own review.
 PRIVATE_REVIEW_SUBPROCESS_TIMEOUT_SECONDS = 1330
 # The deploy marker that pauses automerge while a deploy runs. None: there is
 # no marker, so no deploy is in flight.
@@ -283,11 +284,15 @@ REVIEW_EXECUTION_FAILURE_CODES = frozenset({
     "REVIEW_PRIVATE_FILTER_UNAVAILABLE",
 })
 _REFUSAL_CODE_RE = re.compile(r"[A-Z][A-Z0-9_]*")
+# The answer for a review that the pass does not start because the host offers no
+# `review` (`ports.ReviewOperations`). The candidate is retained, never parked.
+REVIEW_NOT_OFFERED = "REVIEW_NOT_OFFERED"
 # Review refusals decided without the no-progress deadline: parked or alerted
-# by code, a pass-wide stop, or the pass's own budget, which is no stall.
+# by code, a pass-wide stop, or the pass's own budget, which is no stall. A review
+# that the host does not offer is not waited out either: nothing is parked on it.
 _REVIEW_REFUSALS_NOT_WAITED = (
     REVIEW_EXECUTION_FAILURE_CODES | AUTOMERGE_INTEGRITY_CODES | AUTOMERGE_AUTHORITY_CODES
-    | {"PR_CLAIM_UNAVAILABLE", "REVIEW_BUDGET_EXHAUSTED", "PASS_DEADLINE"}
+    | {"PR_CLAIM_UNAVAILABLE", "REVIEW_BUDGET_EXHAUSTED", "PASS_DEADLINE", REVIEW_NOT_OFFERED}
     # Self-resolving: each is owned by its own timer or the next pass's re-inspection.
     | {"REVIEW_ATTEMPT_BUSY", "REVIEW_STATE_CHANGED", "PR_CI_NOT_GREEN", "REVIEW_CANCELLED"})
 
@@ -1451,6 +1456,33 @@ def _operations() -> ExecutorOperations:
     return factory()
 
 
+def _offers(application: Any, member: str) -> bool:
+    """True when *application* serves *member*, a member of the optional review facet.
+
+    The facet is `ports.ReviewOperations`: `review` and `retry_review_followups`.
+    Each member is asked alone, so a host may offer one without the other. A
+    `_ReviewBudget` defines `review` itself and proxies the rest, so it is asked
+    about the operations that it wraps.
+    """
+    if isinstance(application, _ReviewBudget):
+        application = application._application
+    return callable(getattr(application, member, None))
+
+
+def _review_not_offered() -> dict[str, Any]:
+    """The answer for a review that the host does not offer: refused before any dispatch."""
+    return {"ok": False, "code": REVIEW_NOT_OFFERED, "dispatched": False}
+
+
+def _require_review(application: Any) -> None:
+    """Refuse unless *application* offers `review`; the reopen of a review chain needs the facet.
+
+    The refusal is `EXECUTOR_PORT_UNCONFIGURED` and names the seam `review`.
+    """
+    if not _offers(application, "review"):
+        port_unconfigured("review")
+
+
 # A fresh failed run returns REVIEW_INCOMPLETE and is left for the next pass;
 # that pass's reread returns REVIEW_EXECUTION_UNCERTAIN with cleanup proven,
 # and only then is the successor started. Retrying REVIEW_INCOMPLETE inline
@@ -1535,7 +1567,12 @@ def _retryable_uncertain(reviewed: dict[str, Any]) -> bool:
 
 def _review_with_recovery(application: Any, repository: str, pr: int,
                           head: str, base: str, executor_run: str) -> dict[str, Any]:
-    """Share one call and at most one linked retry between active and ahead."""
+    """Share one call and at most one linked retry between active and ahead.
+
+    A host that offers no `review` gets no call: the answer is `REVIEW_NOT_OFFERED`.
+    """
+    if not _offers(application, "review"):
+        return _review_not_offered()
     reviewed = application.review(repository, pr, head, base, executor_run)
     if not _retryable_uncertain(reviewed):
         return reviewed
@@ -1581,6 +1618,10 @@ class _ReviewBudget:
     forge. An authority or integrity failure the pass meets while choosing
     or settling a lookahead ends the call with `_TrainStop` once every
     review it started has ended.
+
+    A host that offers no `review` (`ports.ReviewOperations`) gets
+    `REVIEW_NOT_OFFERED` from `review()`: it counts no slot, publishes no status
+    and starts no lookahead.
     """
 
     def __init__(self, application: Any, maximum: int | None,
@@ -1740,6 +1781,8 @@ class _ReviewBudget:
 
     def review(self, repository: str, pr: int, head: str, base: str,
                executor_run: str, retry_of: str | None = None) -> Any:
+        if not _offers(self, "review"):
+            return _review_not_offered()
         if self.checkpoint is not None:
             self.checkpoint()
         if self.exhausted(repository):
@@ -3452,8 +3495,13 @@ def _review_ahead(
     never past its per-repository cap; the pass-wide inspection cap still
     bounds the whole call. A refusal the review owner marks
     `dispatched: false` is no review, so the repository's next candidate
-    may still take its turn.
+    may still take its turn. A host that offers no `review`
+    (`ports.ReviewOperations`) has no slot to lend: the call logs
+    `REVIEW_NOT_OFFERED` and inspects nothing.
     """
+    if not _offers(budget, "review"):
+        LOGGER.info("automerge: review ahead skipped %s", REVIEW_NOT_OFFERED)
+        return
     inspections = 0
     for repository in repositories:
         if budget.checkpoint is not None:
@@ -4510,12 +4558,13 @@ def _run_automerge_pass(
         budget.checkpoint = checkpoint
         application = budget
         checkpoint()  # The executor lock is already held; deploy can wait safely.
-        try:
-            followups = application.retry_review_followups()
-            if not followups.get("ok"):
-                LOGGER.warning("review follow-up retry pending: %s", followups.get("code"))
-        except (OSError, ValueError, RuntimeError, GateError, subprocess.SubprocessError) as exc:
-            LOGGER.warning("review follow-up retry pending: %s", type(exc).__name__)
+        if _offers(application, "retry_review_followups"):
+            try:
+                followups = application.retry_review_followups()
+                if not followups.get("ok"):
+                    LOGGER.warning("review follow-up retry pending: %s", followups.get("code"))
+            except (OSError, ValueError, RuntimeError, GateError, subprocess.SubprocessError) as exc:
+                LOGGER.warning("review follow-up retry pending: %s", type(exc).__name__)
 
         # The gap is measured on the host clock, not on `now`: `now` is the
         # pass's own clock for deadlines, and the two are one clock in
@@ -5528,6 +5577,10 @@ def _reopen_command(args: argparse.Namespace) -> int:
     without the owner; the queue's refresh follows. A PR parked for
     any other reason is refused before the owner is
     asked: its chain is not what holds it, and a reopen spent there is lost.
+
+    The reopen belongs to the review facet of the operations
+    (`ports.ReviewOperations`). A host that offers no `review` has no chain to
+    reopen, so the command refuses before it reads or changes any state.
     """
     try:
         records = load_repositories()
@@ -5541,6 +5594,7 @@ def _reopen_command(args: argparse.Namespace) -> int:
         return 2
     operator = _operator_name()
     application = _operations()
+    _require_review(application)
     store = QueueStore(repositories=managed)
     results: dict[str, dict[str, Any]] = {}
     unparked: dict[str, Any] = {}

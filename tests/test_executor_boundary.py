@@ -488,6 +488,8 @@ REFUSING_SEAMS = [
     ("merge_open_prs._http_status", "merge_open_prs", "_http_status", "mop._http_status(completed)"),
     ("forge_for", "merge_open_prs", "forge_for", "mop.forge_for(repository)"),
     ("operations_factory", "merge_open_prs", "operations_factory", "mop._operations()"),
+    # The seam of the optional review facet: a member of the operations object, no module name.
+    ("_require_review", "merge_open_prs", "review", "mop._require_review(SimpleNamespace())"),
     ("ForgejoForge", "merge_open_prs", "FORGEJO_LOGIN", "mop.ForgejoForge(repository)"),
     ("train._http_status", "train", "_http_status", "train._http_status(completed)"),
     ("train._response_is_2xx", "train", "_response_is_2xx", "train._response_is_2xx(completed)"),

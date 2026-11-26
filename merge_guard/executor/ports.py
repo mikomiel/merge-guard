@@ -17,10 +17,20 @@ the executor ignores. A key that is absent reads as unknown, except where a clas
 says that the executor indexes it. A result without a true ``ok`` is a refusal,
 and its ``code`` names it.
 
-`review`, `retry_review_followups` and `rerun_lost` are not required members. The
-executor also calls them on the same object, so a host that runs a whole pass
-offers them too. They are optional facets: this module does not describe them, and
-an object satisfies `ExecutorOperations` with or without them.
+`ReviewOperations` is an optional facet of the same object: `review` and
+`retry_review_followups`. It is not part of `ExecutorOperations`, which an object
+satisfies with or without it. The executor asks for each member of the facet alone,
+and it never requires one. Without `review`, the executor starts no review. A
+candidate that needs a review is neither merged nor parked: the pass retains it with
+`REVIEW_NOT_OFFERED` and spends no review slot. Like any retained candidate, it keeps
+its place at the head of its repository's queue, and a candidate behind it waits
+until it leaves. A candidate that needs no review is handled as it is with the
+facet, and the pass goes on to the next repository. The pass reviews no later pull
+request ahead of its turn. `--reopen-review` refuses with `EXECUTOR_PORT_UNCONFIGURED`
+and names the seam `review`. Without `retry_review_followups`, the pass retries no
+follow-up and goes on.
+
+`rerun_lost` is an optional method too. This module does not describe it.
 
 This module holds types only, and it imports the standard library alone.
 """
@@ -124,6 +134,44 @@ class ExecutorOperations(Protocol):
         """Close the train pull request *train_pr* and delete its branches.
 
         *reason* says why the train closes.
+        """
+        ...
+
+
+@runtime_checkable
+class ReviewOperations(Protocol):
+    """The optional operations that review a pull request before the executor merges it.
+
+    A host that reviews offers them on the object that offers `ExecutorOperations`.
+    The facet is a protocol of its own and no part of that one: the executor asks for
+    each member alone, and it never requires one (see the module docstring for what it
+    does without them). The check is runtime-checkable so that a test can assert it
+    on the object that a factory returns. It compares names, not signatures.
+
+    One review is bounded by `merge_open_prs.PRIVATE_REVIEW_SUBPROCESS_TIMEOUT_SECONDS`,
+    which a host sets on that module, as it sets a seam. The executor reads that name
+    to keep a pass deadline from starting a review that could outlast it. It is no
+    member of this protocol, because a member would give the bound a second owner.
+    """
+
+    def review(
+        self, repository: str, pr: int, head: str, base: str, executor_run: str, /,
+        *, retry_of: str | None = None,
+    ) -> ReviewResult:
+        """Review *pr*, which the executor last read at *head* on *base*.
+
+        The host reviews that range, publishes the verdict and answers with it.
+        *executor_run* names the executor's attempt: the run prefix, *repository* and
+        *pr*, joined by colons. The executor passes *retry_of* by keyword, and only
+        to retry once an uncertain result that asked for it: *retry_of* is the
+        `run_marker` of that result.
+        """
+        ...
+
+    def retry_review_followups(self) -> OperationResult:
+        """Retry the delivery of the follow-ups that earlier reviews left pending.
+
+        The executor asks once at the start of a pass. It logs a refusal and goes on.
         """
         ...
 
@@ -360,3 +408,44 @@ class TrainCloseResult(OperationResult, total=False):
 
     branch_deleted: bool
     detail: TrainCloseDetail
+
+
+class PrimaryNotStarted(TypedDict, total=False):
+    """The outage that a review reports when its primary reviewer never started."""
+
+    worker: str
+    error: str
+
+
+class ReviewResult(OperationResult, total=False):
+    """What `review` returns.
+
+    A review that does not reject carries ``ok`` true and a *verdict* other than
+    ``CHANGES_REQUIRED``. The executor then reads the pull request again, and it merges
+    only on the approval that read shows. It indexes no key that it did not find first,
+    and a key that is absent reads as unknown.
+    """
+
+    # "CHANGES_REQUIRED" rejects the head. "ACCEPT_STATIC_CHANGE" is the verdict that
+    # the re-review of a standing change request reads.
+    verdict: str
+    # False when the host refused before it dispatched a review: the pass then spends no
+    # review slot. True marks a fresh dispatch, and only then is *primary_not_started* logged.
+    dispatched: bool
+    primary_not_started: PrimaryNotStarted
+    # A refusal of ``REVIEW_EXECUTION_UNCERTAIN`` that carries a non-empty *run_marker*
+    # and a true *cleanup_proven* spends no review slot. With a *recovery_action* of
+    # "retry", the executor retries once and passes *run_marker* back as *retry_of*.
+    # On a ``REVIEW_INCOMPLETE`` refusal, "operator" parks the pull request for the operator.
+    recovery_action: str
+    run_marker: str
+    cleanup_proven: bool
+    # The executor copies these into the record of a refused review. It reads
+    # *claim_error* only when the code is one of the claim error codes.
+    review_error: str
+    review_error_detail: str
+    claim_error: str
+    # Set when an approval was carried across a clean refresh to this head, as in `Inspection`.
+    approval_basis: str
+    reviewed_head_sha: str
+    reviewed_base_sha: str

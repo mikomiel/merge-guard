@@ -13,6 +13,8 @@ import json
 import pytest
 from merge_open_prs_fixtures import merge_open_prs
 
+from merge_guard.executor import contracts
+
 HEAD = "a" * 40
 BASE = "b" * 40
 REASON = "The reviewer exited 1 under the unit sandbox"
@@ -31,6 +33,10 @@ class Application:
         self.calls.append((repository, pr))
         return self.inspected or {"ok": True, "pr_state": "open", "head_sha": HEAD,
                                   "base_sha": BASE}
+
+    def review(self, *arguments, **keywords):
+        """Offered and never called: the reopen needs the review facet, not a review."""
+        raise AssertionError("the reopen never reviews")
 
 
 @pytest.fixture
@@ -233,6 +239,34 @@ def test_an_uninspectable_pr_never_reaches_the_review_owner(queue, capsys):
 
     assert bridge == []
     assert _out(capsys)["reopen"]["1"]["code"] == "PR_SELECTION_MISMATCH"
+
+
+@pytest.mark.parametrize("argv", [
+    ["--reopen-review", "1", "--yes", "--reason", REASON, "core-repo"],
+    ["--reopen-review-all", "--yes", "--reason", REASON, "core-repo"],
+])
+def test_a_host_without_the_review_facet_refuses_the_reopen_before_it_reads_anything(
+        queue, monkeypatch, capsys, argv):
+    """The reopen belongs to the review facet: a host without `review` has no chain to reopen."""
+    store, _application, bridge, _answers = queue
+    before = store.path.read_bytes()
+
+    class WithoutReview:
+        """The operations that the reopen reads, less the review facet."""
+
+        def inspect(self, repository, pr):
+            raise AssertionError("the refusal comes before any read")
+
+    monkeypatch.setattr(merge_open_prs, "operations_factory", WithoutReview)
+
+    with pytest.raises(contracts.GateError) as caught:
+        merge_open_prs.main(argv)
+
+    assert (contracts.refusal_code(caught.value), contracts.refusal_context(caught.value)) == (
+        "EXECUTOR_PORT_UNCONFIGURED", {"seam": "review"})
+    assert bridge == []
+    assert capsys.readouterr().out == ""
+    assert store.path.read_bytes() == before
 
 
 @pytest.mark.parametrize("argv", [
