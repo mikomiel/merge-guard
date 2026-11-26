@@ -487,7 +487,7 @@ REFUSING_SEAMS = [
       'login="executor")')),
     ("merge_open_prs._http_status", "merge_open_prs", "_http_status", "mop._http_status(completed)"),
     ("forge_for", "merge_open_prs", "forge_for", "mop.forge_for(repository)"),
-    ("_gate_application", "merge_open_prs", "_gate_application", "mop._gate_application()"),
+    ("operations_factory", "merge_open_prs", "operations_factory", "mop._operations()"),
     ("ForgejoForge", "merge_open_prs", "FORGEJO_LOGIN", "mop.ForgejoForge(repository)"),
     ("train._http_status", "train", "_http_status", "train._http_status(completed)"),
     ("train._response_is_2xx", "train", "_response_is_2xx", "train._response_is_2xx(completed)"),

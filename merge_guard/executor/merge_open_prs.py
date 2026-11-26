@@ -114,6 +114,7 @@ from .contracts import (
     refusal_context,
 )
 from .policy import PolicyLoader, logins
+from .ports import ExecutorOperations, OperationsFactory
 
 # -- host seams -----------------------------------------------------------------
 # Each name below stands where the executor uses a behaviour that its host
@@ -134,6 +135,10 @@ FORGEJO_OPERATOR_LOGIN: str | None = None
 # refuses and names the seam `load_catalog_document`: the product has no default
 # location for the policy document. `configure_policy` sets it.
 POLICY_LOADER: PolicyLoader | None = None
+# The function that returns the operations object of the `--automerge` path (see
+# `ports.ExecutorOperations`). It takes no argument. The executor calls it when a
+# pass needs the object. Unset, that call refuses and names the seam `operations_factory`.
+operations_factory: OperationsFactory | None = None
 # The `tea` program of the Forgejo forge client. The product carries the system
 # path only; a host with another location sets this attribute.
 TEA_PATH = "/usr/bin/tea"
@@ -1438,9 +1443,12 @@ def run_one(repository: Repository, args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def _gate_application() -> Any:
-    """The gate API with its operations adapter: a host seam. Unset, it refuses."""
-    port_unconfigured("_gate_application")
+def _operations() -> ExecutorOperations:
+    """The host's operations: what `operations_factory` returns. Unset, it refuses."""
+    factory = operations_factory
+    if factory is None:
+        port_unconfigured("operations_factory")
+    return factory()
 
 
 # A fresh failed run returns REVIEW_INCOMPLETE and is left for the next pass;
@@ -2993,7 +3001,7 @@ def _publish_hold(
             for repository in repositories:
                 if state["repositories"].get(repository.name, {}).get("held") == hold:
                     continue
-                application = application or _gate_application()
+                application = application or _operations()
                 listed = application.candidates(repository.name)
                 if not listed.get("ok"):
                     LOGGER.warning("automerge hold not published: %s %s",
@@ -4496,7 +4504,7 @@ def _run_automerge_pass(
                 reason = "DEPLOY_WAITING" if status == "held" else "DEPLOY_LOCK_UNAVAILABLE"
                 raise _DeployYield(reason, detail, [summaries[repo.name] for repo in repositories])
 
-        application = application or _gate_application()
+        application = application or _operations()
         budget = _ReviewBudget(application, max_reviews, max_reviews_per_repo,
                                deadline=deadline, now=now, workers=review_workers)
         budget.checkpoint = checkpoint
@@ -5532,7 +5540,7 @@ def _reopen_command(args: argparse.Namespace) -> int:
         print(f"FATAL: not in the automerge queue: {name}", file=sys.stderr)
         return 2
     operator = _operator_name()
-    application = _gate_application()
+    application = _operations()
     store = QueueStore(repositories=managed)
     results: dict[str, dict[str, Any]] = {}
     unparked: dict[str, Any] = {}

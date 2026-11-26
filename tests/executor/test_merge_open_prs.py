@@ -2517,7 +2517,7 @@ def test_automerge_logs_review_execution_failures_at_error_and_verdicts_at_info(
         },
     )
     monkeypatch.setattr(merge_open_prs, "load_repositories", lambda: repositories)
-    monkeypatch.setattr(merge_open_prs, "_gate_application", lambda: application)
+    monkeypatch.setattr(merge_open_prs, "operations_factory", lambda: application)
     caplog.set_level(logging.INFO, logger=merge_open_prs.__name__)
 
     assert merge_open_prs.main(["--automerge", "--json"]) == 0
@@ -2566,7 +2566,7 @@ def test_review_execution_failure_parks_alerts_and_releases_the_slot(
         ("review", "core-repo", 1): refusal,
     })
     monkeypatch.setattr(merge_open_prs, "load_repositories", lambda: repositories)
-    monkeypatch.setattr(merge_open_prs, "_gate_application", lambda: application)
+    monkeypatch.setattr(merge_open_prs, "operations_factory", lambda: application)
     caplog.set_level(logging.INFO, logger=merge_open_prs.__name__)
 
     assert merge_open_prs.main(["--automerge", "--json"]) == 0
@@ -2613,7 +2613,7 @@ def test_oversized_diff_parks_the_pr_and_the_queue_continues(
                                      "dispatched": False},
     })
     monkeypatch.setattr(merge_open_prs, "load_repositories", lambda: repositories)
-    monkeypatch.setattr(merge_open_prs, "_gate_application", lambda: application)
+    monkeypatch.setattr(merge_open_prs, "operations_factory", lambda: application)
     caplog.set_level(logging.INFO, logger=merge_open_prs.__name__)
 
     assert merge_open_prs.main(["--automerge", "--json"]) == 0
@@ -2653,7 +2653,7 @@ def test_unavailable_private_filter_parks_the_pr_and_the_queue_continues(
                                           "review_error_detail": detail, "dispatched": False},
     })
     monkeypatch.setattr(merge_open_prs, "load_repositories", lambda: repositories)
-    monkeypatch.setattr(merge_open_prs, "_gate_application", lambda: application)
+    monkeypatch.setattr(merge_open_prs, "operations_factory", lambda: application)
 
     assert merge_open_prs.main(["--automerge", "--json"]) == 0
 
@@ -2766,7 +2766,7 @@ def test_automerge_logging_prefixes_only_under_journal_stream(
         },
     )
     monkeypatch.setattr(merge_open_prs, "load_repositories", lambda: repositories)
-    monkeypatch.setattr(merge_open_prs, "_gate_application", lambda: application)
+    monkeypatch.setattr(merge_open_prs, "operations_factory", lambda: application)
     root_logger = logging.getLogger()
     saved_handlers = list(root_logger.handlers)
     for handler in saved_handlers:
@@ -2805,7 +2805,7 @@ def test_automerge_json_prints_summary_and_keeps_diagnostics_in_logs(
     application = FakeGateApplication({"core-repo": [42], "docs-repo": [42]})
 
     monkeypatch.setattr(merge_open_prs, "load_repositories", lambda: repositories)
-    monkeypatch.setattr(merge_open_prs, "_gate_application", lambda: application)
+    monkeypatch.setattr(merge_open_prs, "operations_factory", lambda: application)
     caplog.set_level(logging.INFO, logger=merge_open_prs.__name__)
 
     assert merge_open_prs.main(["--automerge", "--json"]) == 0
@@ -2868,7 +2868,7 @@ def test_automerge_cli_reports_enumeration_failure_after_other_repository_runs(
         if repository == "core-repo" else original_candidates(repository)
     )
     monkeypatch.setattr(merge_open_prs, "load_repositories", lambda: repositories)
-    monkeypatch.setattr(merge_open_prs, "_gate_application", lambda: application)
+    monkeypatch.setattr(merge_open_prs, "operations_factory", lambda: application)
 
     assert merge_open_prs.main(["--automerge", "--json"]) == 2
 
@@ -2911,7 +2911,7 @@ def _automerge_cli_with_marker(monkeypatch, tmp_path, *, content: str | None,
     monkeypatch.setattr(merge_open_prs, "run_automerge_pass", ran)
     # A held pass publishes `queue=held` through the gate API; no
     # open PR here, so it writes nothing.
-    monkeypatch.setattr(merge_open_prs, "_gate_application",
+    monkeypatch.setattr(merge_open_prs, "operations_factory",
                         lambda: FakeGateApplication({name: [] for name in repositories}))
     marker = merge_open_prs.DEPLOY_MARKER_PATH
     if content is not None:
@@ -2953,7 +2953,7 @@ _HELD = "queue=held reason=deploy_in_progress owner=operator pos=-"
 def test_a_held_pass_publishes_the_hold_on_each_queued_pr(monkeypatch, tmp_path, capsys):
     _automerge_cli_with_marker(monkeypatch, tmp_path, content=_MARKER_JSON)
     gate = FakeGateApplication({"core-repo": [4, 5], "docs-repo": [9]})
-    monkeypatch.setattr(merge_open_prs, "_gate_application", lambda: gate)
+    monkeypatch.setattr(merge_open_prs, "operations_factory", lambda: gate)
 
     assert merge_open_prs.main(["--automerge", "--json"]) == 0
 
@@ -3462,7 +3462,7 @@ def test_automerge_cli_reports_candidate_error_and_continues(monkeypatch, tmp_pa
 
     gate = BrokenCandidate({"core-repo": [1], "docs-repo": [2]})
     monkeypatch.setattr(merge_open_prs, "load_repositories", lambda: repositories)
-    monkeypatch.setattr(merge_open_prs, "_gate_application", lambda: gate)
+    monkeypatch.setattr(merge_open_prs, "operations_factory", lambda: gate)
     assert merge_open_prs.main(["--automerge", "--json"]) == 0
     summaries = json.loads(capsys.readouterr().out)["repositories"]
     assert summaries[0]["results"][0]["reason"] == "CANDIDATE_ERROR:KeyError"
@@ -3497,7 +3497,7 @@ def test_automerge_cli_stops_after_shared_review_supervisor_failure(
         },
     )
     monkeypatch.setattr(merge_open_prs, "load_repositories", lambda: repositories)
-    monkeypatch.setattr(merge_open_prs, "_gate_application", lambda: application)
+    monkeypatch.setattr(merge_open_prs, "operations_factory", lambda: application)
 
     assert merge_open_prs.main(["--automerge", "--json"]) == 2
 
@@ -3522,7 +3522,7 @@ def _automerge_errors(monkeypatch, tmp_path, caplog, application, capsys):
         name, tmp_path / name, "forgejo", f"acme/{name}")
         for name in ("core-repo", "docs-repo")}
     monkeypatch.setattr(merge_open_prs, "load_repositories", lambda: repositories)
-    monkeypatch.setattr(merge_open_prs, "_gate_application", lambda: application)
+    monkeypatch.setattr(merge_open_prs, "operations_factory", lambda: application)
     caplog.set_level(logging.INFO, logger=merge_open_prs.__name__)
     code = merge_open_prs.main(["--automerge", "--json"])
     payload = json.loads(capsys.readouterr().out)
@@ -3981,7 +3981,7 @@ def test_automerge_records_and_logs_a_reused_clean_refresh_approval(
         responses={("inspect", "core-repo", 42): [reused, reused]},
     )
     monkeypatch.setattr(merge_open_prs, "load_repositories", lambda: repositories)
-    monkeypatch.setattr(merge_open_prs, "_gate_application", lambda: application)
+    monkeypatch.setattr(merge_open_prs, "operations_factory", lambda: application)
     caplog.set_level(logging.INFO, logger=merge_open_prs.__name__)
 
     assert merge_open_prs.main(["--automerge", "--json"]) == 0
@@ -4031,7 +4031,7 @@ def test_automerge_leaves_an_exact_approval_record_unadorned(
         responses={("inspect", "core-repo", 42): [exact, exact]},
     )
     monkeypatch.setattr(merge_open_prs, "load_repositories", lambda: repositories)
-    monkeypatch.setattr(merge_open_prs, "_gate_application", lambda: application)
+    monkeypatch.setattr(merge_open_prs, "operations_factory", lambda: application)
     caplog.set_level(logging.INFO, logger=merge_open_prs.__name__)
 
     assert merge_open_prs.main(["--automerge", "--json"]) == 0
@@ -6866,7 +6866,7 @@ def test_production_application_exposes_the_consent_proof() -> None:
     A missing method would raise AttributeError on the first externally
     refreshed consented head and abort the whole pass.
     """
-    application = merge_open_prs._gate_application()
+    application = merge_open_prs._operations()
     assert callable(getattr(application, "consent_preserved", None))
     assert callable(getattr(application.operations, "consent_preserved", None))
 
@@ -9526,7 +9526,7 @@ def test_an_authority_or_integrity_failure_inspecting_a_later_train_member_stops
     repositories = {"core-repo": _train_repository(tmp_path),
                     "docs-repo": _docs_repo(tmp_path)}
     monkeypatch.setattr(merge_open_prs, "load_repositories", lambda: repositories)
-    monkeypatch.setattr(merge_open_prs, "_gate_application", lambda: gate)
+    monkeypatch.setattr(merge_open_prs, "operations_factory", lambda: gate)
 
     code = merge_open_prs.main(["--automerge", "--json"])
 
@@ -11085,7 +11085,7 @@ class _FailingLookahead(FakeGateApplication):
 def _run_failing_lookahead(monkeypatch, tmp_path, capsys, gate):
     repositories = {"core-repo": _core_repo(tmp_path), "docs-repo": _docs_repo(tmp_path)}
     monkeypatch.setattr(merge_open_prs, "load_repositories", lambda: repositories)
-    monkeypatch.setattr(merge_open_prs, "_gate_application", lambda: gate)
+    monkeypatch.setattr(merge_open_prs, "operations_factory", lambda: gate)
 
     code = merge_open_prs.main(["--automerge", "--json", "--review-workers", "2"])
 
@@ -11441,7 +11441,7 @@ def _automerge_main(monkeypatch, tmp_path, merge_response):
         ("merge", "core-repo", 1): merge_response,
     })
     monkeypatch.setattr(merge_open_prs, "load_repositories", lambda: repositories)
-    monkeypatch.setattr(merge_open_prs, "_gate_application", lambda: application)
+    monkeypatch.setattr(merge_open_prs, "operations_factory", lambda: application)
     return merge_open_prs.main(["--automerge", "--json"])
 
 

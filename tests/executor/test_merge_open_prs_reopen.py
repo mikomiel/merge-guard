@@ -48,7 +48,7 @@ def queue(monkeypatch, tmp_path):
             "9": _park("review_execution_failed")}}
         store.save(state)
     application = Application()
-    monkeypatch.setattr(merge_open_prs, "_gate_application", lambda: application)
+    monkeypatch.setattr(merge_open_prs, "operations_factory", lambda: application)
     monkeypatch.setenv("SUDO_USER", "operator-user")
     bridge: list[list[str]] = []
     answers: dict[str, dict] = {}
