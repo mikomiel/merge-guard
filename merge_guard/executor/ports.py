@@ -75,6 +75,16 @@ The executor asks for a path when it first uses a store, the lock or a follow-up
 asks when it loads. The port names paths only: the executor still writes the queue and the follow-ups
 itself, atomically and private to its owner.
 
+`ClockPort` is the clock of the executor, and no part of that object either. Its `now` reads the wall clock,
+which a pass takes for its deadlines and for the stamps that it keeps on the queue, and which
+`review_followups` takes for the time of a new discovery checkpoint. Its `monotonic` reads the clock that a
+bounded wait is measured on, and its `sleep` waits. A host sets `merge_open_prs.clock_port` to an object that
+has the three. Until a host sets it, that name holds the product's own `merge_open_prs.SystemClock`, so the
+executor never refuses for a missing clock: it reads the clocks of the standard library and sleeps for real.
+A pass that is given its own `now` takes its deadlines and the stamps of its waits from that clock; the stamps
+of its own start and end, and the time that the executor was down, stay on `clock_port`. The lock of a pass
+keeps the `clock` and the `sleep` that `LeasePort.executor_lock` is given, and this port does not name them.
+
 This module holds types only, and it imports the standard library alone.
 """
 
@@ -628,6 +638,51 @@ class StatePort(Protocol):
 
         A function of `review_followups` that is called without a root keeps its files in this
         directory.
+        """
+        ...
+
+
+@runtime_checkable
+class ClockPort(Protocol):
+    """The clock of the executor: the wall clock, the clock that a wait is measured on, and the wait.
+
+    The batch merge and the merge train take the object from `merge_open_prs.clock_port`, and
+    `review_followups` takes the time of a new discovery checkpoint from it. Each caller looks it up
+    when it runs. The executor passes the one argument of `sleep` by position, so that parameter is
+    positional-only and a host may name it as it likes.
+
+    The check is runtime-checkable so that a test can assert it on the object that a host sets. It
+    compares names, not signatures.
+    """
+
+    def now(self) -> float:
+        """The wall clock, in seconds since the epoch.
+
+        A pass that is not given its own clock takes its deadlines and the stamps of its waits from this
+        one: when a head began to wait, and when a pull request was parked. The pass always stamps the start
+        and the end of its own run with it, and compares the stamp of its last run with it to find the time
+        that the executor was down. Those stamps outlive the process, so this is the wall clock and never the
+        clock that `monotonic` reads. `review_followups` writes it as the time at which a discovery
+        checkpoint was first made.
+        """
+        ...
+
+    def monotonic(self) -> float:
+        """A clock that does not go back, in seconds from a point of its own.
+
+        The merge train measures the bounded wait for the forge to compute the mergeability of a member on
+        it, and the executor reads it for that wait alone. A reading means nothing outside the process, and
+        the executor never compares one with a reading of `now`.
+        """
+        ...
+
+    def sleep(self, seconds: float, /) -> None:
+        """Wait for *seconds*, and return once `monotonic` has advanced by at least that much.
+
+        The wait of the merge train loops until `monotonic` reaches its deadline and sleeps between two
+        readings, so a `sleep` that returns without advancing that clock keeps the loop spinning. A host that
+        steps its own clock advances `monotonic` here. The batch merge also sleeps here, for a few seconds,
+        when the forge has not yet computed the mergeability of a pull request, and then asks again.
         """
         ...
 

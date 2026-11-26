@@ -115,6 +115,7 @@ from .contracts import (
 )
 from .policy import PolicyLoader, logins
 from .ports import (
+    ClockPort,
     DeployGuard,
     ExecutorOperations,
     ForgePort,
@@ -131,7 +132,8 @@ from .ports import (
 # deploy reads answer that no deploy is in flight, and the private review
 # answers that there is none. A third kind never lacks a value: `git_port`, below
 # `SubprocessGit`, holds the product's own git client until a host sets another,
-# and `_SIM_IDENT`, beside the preflight, holds the product's own commit identity.
+# `clock_port`, below `SystemClock`, holds the product's own clock likewise, and
+# `_SIM_IDENT`, beside the preflight, holds the product's own commit identity.
 
 # The forge account that the executor acts as, and the operator's own account.
 # Only a `queue/high` label that the operator's account added counts. Unset (None
@@ -215,6 +217,47 @@ class SubprocessGit:
 # sets another object, the product's own `SubprocessGit` runs the program that each argument
 # list names. A host sets it to an object that has `run` and `diff_paths`.
 git_port: GitPort = SubprocessGit()
+
+
+class SystemClock:
+    """The product's `ports.ClockPort`: the clocks and the sleep of the standard library.
+
+    `clock_port` holds an instance until a host sets another object. Each member reads the
+    module-global `time` when it is called, as `SubprocessGit` reads `subprocess`, so a patch of
+    `merge_open_prs.time`, or of one function on it, moves the clock of the executor and no other
+    module's.
+    """
+
+    def now(self) -> float:
+        """The wall clock, in seconds since the epoch."""
+        return time.time()
+
+    def monotonic(self) -> float:
+        """The clock that a bounded wait is measured on."""
+        return time.monotonic()
+
+    def sleep(self, seconds: float, /) -> None:
+        """Wait for *seconds*, as `time.sleep` does."""
+        time.sleep(seconds)
+
+
+# The clock of the executor (see `ports.ClockPort`). Every read of `time.time` and `time.monotonic`
+# and every `time.sleep` of this module goes through it, and so does the time of a new discovery
+# checkpoint of `review_followups`. The review train's `concurrent.futures.wait` with a timeout is
+# not among them: it reads no clock and does not sleep. `clock_port` is never unset: until a host
+# sets another object, the product's own `SystemClock` reads the clocks of the standard library.
+# A host sets it to an object that has `now`, `monotonic` and `sleep`.
+clock_port: ClockPort = SystemClock()
+
+
+def _wall_clock() -> float:
+    """The wall clock that `clock_port` answers now: the default of every `now` parameter below.
+
+    A default argument takes its value when the module loads, so those parameters hold this function
+    and not `clock_port.now`: the port is asked each time a clock is read, and a host that sets
+    another object after the module loads is still obeyed.
+    """
+    return clock_port.now()
 
 
 def load_catalog_document(path: Path | None = None) -> dict[str, Any]:
@@ -1106,7 +1149,7 @@ def merge_one(
         }
     state = forge.mergeable(pull)
     if state == "UNKNOWN":
-        time.sleep(UNKNOWN_RETRY_SECONDS)
+        clock_port.sleep(UNKNOWN_RETRY_SECONDS)
         state = forge.mergeable(pull)
 
     if state in {"HEAD_CHANGED", "HEAD_INVALID"}:
@@ -1526,7 +1569,7 @@ class _ReviewBudget:
     def __init__(self, application: Any, maximum: int | None,
                  per_repository: int | None = None, *,
                  deadline: float | None = None,
-                 now: Callable[[], float] = time.time,
+                 now: Callable[[], float] = _wall_clock,
                  workers: int = 1) -> None:
         self._application = application
         self.maximum = maximum
@@ -3366,7 +3409,7 @@ def _review_ahead(
     executor_run_prefix: str,
     eligible_reasons: dict[str, dict[int, str]],
     save: Callable[[], None],
-    now: Callable[[], float] = time.time,
+    now: Callable[[], float] = _wall_clock,
 ) -> None:
     """Spend an unused review slot on a later queued PR that is green now,
     or green on its recorded base.
@@ -3912,7 +3955,7 @@ def _settled_train_member_merge(
     exception, another refusal or an irreversible postcondition failure is
     never retried here. V1 keeps its single-attempt, later-pass behavior.
     """
-    deadline = None if settle_since is None else time.monotonic() + min(
+    deadline = None if settle_since is None else clock_port.monotonic() + min(
         MERGEABLE_SETTLE_SECONDS,
         max(0, MERGEABLE_SETTLE_SECONDS - (now() - settle_since)))
     while True:
@@ -3923,10 +3966,10 @@ def _settled_train_member_merge(
                 or not isinstance(detail, dict) or "mergeable" not in detail
                 or detail["mergeable"] is True):
             return result
-        remaining = deadline - time.monotonic()
+        remaining = deadline - clock_port.monotonic()
         if remaining <= 0:
             return result
-        time.sleep(min(2.0, remaining))
+        clock_port.sleep(min(2.0, remaining))
 
 
 def _advance_train(
@@ -4279,7 +4322,7 @@ def run_automerge_pass(
     max_reviews_per_repo: int | None = None,
     executor_run_prefix: str = DEFAULT_EXECUTOR_RUN_PREFIX,
     queue_store: QueueStore | None = None,
-    now: Any = time.time,
+    now: Any = _wall_clock,
     pass_deadline_seconds: int | None = None,
     review_workers: int = 1,
 ) -> list[dict[str, Any]]:
@@ -4313,7 +4356,7 @@ def _run_automerge_pass(
     max_reviews_per_repo: int | None = None,
     executor_run_prefix: str = DEFAULT_EXECUTOR_RUN_PREFIX,
     queue_store: QueueStore | None = None,
-    now: Any = time.time,
+    now: Any = _wall_clock,
     pass_deadline_seconds: int | None = None,
     review_workers: int = 1,
 ) -> list[dict[str, Any]]:
@@ -4349,7 +4392,7 @@ def _run_automerge_pass(
                 # gap. A yield before the entry re-base keeps the old stamp:
                 # stamping it would erase a gap that was never re-based.
                 if entered:
-                    state["last_pass"] = time.time()
+                    state["last_pass"] = clock_port.now()
                 save()
                 reason = "DEPLOY_WAITING" if status == "held" else "DEPLOY_LOCK_UNAVAILABLE"
                 raise _DeployYield(reason, detail, [summaries[repo.name] for repo in repositories])
@@ -4368,11 +4411,11 @@ def _run_automerge_pass(
             except (OSError, ValueError, RuntimeError, GateError, subprocess.SubprocessError) as exc:
                 LOGGER.warning("review follow-up retry pending: %s", type(exc).__name__)
 
-        # The gap is measured on the host clock, not on `now`: `now` is the
-        # pass's own clock for deadlines, and the two are one clock in
-        # production. A pass stamps `last_pass` on entry as well as on exit, so
+        # The gap is measured on the host clock, `clock_port`, not on `now`:
+        # `now` is the pass's own clock for deadlines, and the two are one clock
+        # in production. A pass stamps `last_pass` on entry as well as on exit, so
         # a crash after the shift cannot shift the same gap twice.
-        host_now = time.time()
+        host_now = clock_port.now()
         last_pass = state.get("last_pass")
         if last_pass is not None and host_now - last_pass > PASS_GAP_SECONDS:
             gap = host_now - last_pass
@@ -5274,7 +5317,7 @@ def _run_automerge_pass(
                  and parked["reason"] not in RENOVATE_LABEL_HOLD_REASONS), default=0))
             if not stop_all:  # An integrity stop ends every forge write.
                 _publish_queue(application, repository, row, descriptions)
-        state["last_pass"] = time.time()
+        state["last_pass"] = clock_port.now()
         if listed_by_repo:
             save()
     return [summaries[repository.name] for repository in repositories]

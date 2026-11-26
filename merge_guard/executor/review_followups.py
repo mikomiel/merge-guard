@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import automerge_queue
+from . import automerge_queue, merge_open_prs
 from .automerge_queue import (
     STATE_PATH,
     QueueStateError,
@@ -122,8 +122,11 @@ def discovery_checkpoint(root: Path | None = None) -> tuple[Path, dict[str, Any]
             raise ValueError("REVIEW_FOLLOWUPS_DISCOVERY_INVALID")
         value = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
+        # The time is the one that `merge_open_prs.clock_port` reads, so a host that sets another
+        # clock there moves this stamp too.
         value = {"schema": "review-followups-discovery.v1",
-                 "activated_at": datetime.now(UTC).replace(microsecond=0).isoformat(),
+                 "activated_at": datetime.fromtimestamp(
+                     merge_open_prs.clock_port.now(), UTC).replace(microsecond=0).isoformat(),
                  "cursor": "", "next_phase": "discover"}
         save(path, value)
     if (not isinstance(value, dict) or value.get("schema") != "review-followups-discovery.v1"

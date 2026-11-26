@@ -21,6 +21,13 @@ at, and `automerge_queue.state_port` holds the product's own `FileState` until a
 Each site that once took one of those paths as a default argument runs in two worlds: with a host port that
 names other paths, and with the product's port after a test has patched the constants that it reads. A
 fresh interpreter records every touch of a state path while the executor loads, and then at the first use.
+
+The clock port has the same shape. `ClockPort` names the three members that the executor calls on its
+clock, and `merge_open_prs.clock_port` holds the product's own `SystemClock` until a host sets another
+object. Each site that once read `time` runs in two worlds: with a host port that a test steps while the
+`time` of `merge_open_prs` fails on every read, and with the product's port after a test has replaced
+that `time`. A pass on a stepped clock drives each wait of the queue to its bound, and a scan of the syntax
+tree finds any read of a clock, or any sleep, that does not go through the port.
 """
 
 from __future__ import annotations
@@ -39,6 +46,15 @@ from types import SimpleNamespace
 
 import pytest
 from gitfixtures import commit_file, git, make_origin, rev_parse
+from merge_open_prs_fixtures import (
+    LOCK_HELD,
+    FakeDeployGuard,
+    FakeGateApplication,
+    _core_repo,
+    _in_progress,
+    _queue_inspect,
+    _queue_store,
+)
 
 from merge_guard.executor import (
     automerge_queue,
@@ -47,7 +63,13 @@ from merge_guard.executor import (
     review_followups,
     train,
 )
-from merge_guard.executor.ports import ForgePort, GitPort, LeasePort, StatePort
+from merge_guard.executor.ports import (
+    ClockPort,
+    ForgePort,
+    GitPort,
+    LeasePort,
+    StatePort,
+)
 
 # The methods of the port, and its one data member.
 METHODS = frozenset({
@@ -1505,3 +1527,539 @@ def test_the_queue_does_not_load_the_follow_ups_and_the_product_state_loads_them
 
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == str(PRODUCT_ANSWERS["followups_root"])
+
+
+# -- the clock port ---------------------------------------------------------------
+
+CLOCK_METHODS = frozenset({"now", "monotonic", "sleep"})
+# Where a stepped clock starts. The wall clock reads the first second of the year 2100 and the monotonic clock a
+# little over 52000 seconds, so a reading of the other clock, or of a real one, is never what a test expects.
+WALL_START, MONO_START = 4_102_444_800.0, 52_000.5
+# The modules that read the clock, and sleep, only through the port. The lock of a pass keeps the clock and the
+# sleep that its caller passes to it, so `automerge_queue` is not among them.
+CLOCK_SOURCES = [PRODUCT_ROOT / "merge_guard" / "executor" / "merge_open_prs.py",
+                 PRODUCT_ROOT / "merge_guard" / "executor" / "review_followups.py"]
+# The functions of `time` that the port names, and the constructors of `datetime` that read the same wall clock.
+CLOCK_TIME_FUNCTIONS = frozenset({"time", "monotonic", "sleep"})
+CLOCK_DATETIME_READS = frozenset({"now", "utcnow", "today"})
+# A default argument takes its value when the module loads, so none may name the seam: the port is never asked.
+CLOCK_NAMES = frozenset({"clock_port"})
+# One wait of the queue in each row: what the gate reports for the head, the bound of the wait in seconds, the
+# reason that the result names while it lasts, the reason that it names at the bound, and the reason of the park.
+CI_WAITS = [
+    pytest.param(_in_progress(), merge_open_prs.CI_WAIT_SECONDS,
+                 "CI_RUN_IN_PROGRESS", "CI_STALLED", "ci_stalled", id="run-in-progress"),
+    pytest.param(_queue_inspect(ci="pending", conclusion=None, blocking_reason="CI_RUN_QUEUED"),
+                 merge_open_prs.CI_START_WAIT_SECONDS,
+                 "CI_RUN_QUEUED", "CI_STALLED", "ci_stalled", id="run-never-started"),
+    pytest.param(_queue_inspect(ci="pending", conclusion=None, run=None, attempt=None,
+                                blocking_reason="CI_RUN_MISSING", recorded_base_sha="b" * 40),
+                 merge_open_prs.CI_MISSING_SECONDS,
+                 "CI_RUN_MISSING", "CI_RUN_MISSING_STALLED", "ci_run_missing", id="run-missing"),
+]
+
+
+class SteppedClock:
+    """A clock that a test steps: each reading is the value that the test last set, and `sleep` is the one move.
+
+    `sleep` records its argument and advances `mono` alone, as a real sleep advances the clock that a wait is
+    measured on. It fails the test once it is asked for more than *budget* sleeps, so that a loop that waits on
+    a clock that never moves ends the test and does not spin.
+    """
+
+    def __init__(self, *, budget=100):
+        self.wall, self.mono = WALL_START, MONO_START
+        self.sleeps = []
+        self.budget = budget
+
+    def now(self):
+        return self.wall
+
+    def monotonic(self):
+        return self.mono
+
+    def sleep(self, seconds, /):
+        if len(self.sleeps) >= self.budget:
+            pytest.fail(f"the clock was asked for more than {self.budget} sleeps", pytrace=False)
+        self.sleeps.append(seconds)
+        self.mono += seconds
+
+
+class _TimeStandIn:
+    """What a test puts in the place of `merge_open_prs.time`: three functions, and the real module for the rest.
+
+    The shared `time` module keeps its real clocks, so the waits of a subprocess and of a thread keep theirs.
+    """
+
+    def __init__(self, wall, monotonic, sleep):
+        self.time, self.monotonic, self.sleep = wall, monotonic, sleep
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def _no_read(name):
+    """A function of `time` that fails the test that calls it: the executor must have asked its clock port."""
+
+    def read(*arguments):
+        pytest.fail(f"the executor called time.{name} although its clock port is not the product's",
+                    pytrace=False)
+
+    return read
+
+
+@pytest.fixture(params=["host-port", "patched-module"])
+def stepped_clock(request, monkeypatch):
+    """The clock that the executor must read, in two worlds that differ in what stands behind it.
+
+    With a host port, `clock_port` is a host's object that the test steps, and the `time` of `merge_open_prs`
+    fails on every clock read and every sleep. With the patched module, `clock_port` is the product's own
+    `SystemClock`, which the module built when it loaded, and a patch moved the `time` that it reads. A site that
+    reads `time` itself fails the first world, and a port that binds the functions of `time` when it is built
+    fails the second. The result is the one clock that both worlds step.
+    """
+    stepped = SteppedClock()
+    if request.param == "host-port":
+        monkeypatch.setattr(merge_open_prs, "clock_port", stepped)
+        monkeypatch.setattr(merge_open_prs, "time", _TimeStandIn(
+            _no_read("time"), _no_read("monotonic"), _no_read("sleep")))
+    else:
+        assert type(merge_open_prs.clock_port) is merge_open_prs.SystemClock
+        monkeypatch.setattr(merge_open_prs, "time", _TimeStandIn(
+            lambda: stepped.wall, lambda: stepped.mono, stepped.sleep))
+    return stepped
+
+
+def _clock_stub(without=None):
+    """An object with the members of the clock port and no other, less the one that *without* names."""
+    methods = {name: lambda self, *arguments, **keywords: None for name in CLOCK_METHODS - {without}}
+    return type("ClockStub", (), methods)()
+
+
+def test_the_clock_port_declares_exactly_these_members():
+    assert _methods(ClockPort) == CLOCK_METHODS
+    assert set(ClockPort.__annotations__) == set()
+
+
+def test_an_object_with_every_member_satisfies_the_clock_port():
+    assert isinstance(_clock_stub(), ClockPort)
+
+
+@pytest.mark.parametrize("name", sorted(CLOCK_METHODS))
+def test_an_object_without_a_member_does_not_satisfy_the_clock_port(name):
+    assert not isinstance(_clock_stub(without=name), ClockPort)
+
+
+def test_a_stepped_clock_satisfies_the_clock_port():
+    assert isinstance(SteppedClock(), ClockPort)
+
+
+def test_the_product_clock_satisfies_the_port_and_is_the_default():
+    assert isinstance(merge_open_prs.SystemClock(), ClockPort)
+    assert type(merge_open_prs.clock_port) is merge_open_prs.SystemClock
+
+
+def test_the_clock_port_takes_the_sleep_by_position():
+    """A host may name its parameter as it likes, because the executor passes the seconds by position."""
+    positional, none = inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.empty
+    assert _shape(ClockPort.now) == []
+    assert _shape(ClockPort.monotonic) == []
+    assert _shape(ClockPort.sleep) == [("seconds", positional, none)]
+
+
+@pytest.mark.parametrize("name", sorted(CLOCK_METHODS))
+def test_the_product_clock_has_the_shape_that_the_port_declares(name):
+    assert _shape(getattr(merge_open_prs.SystemClock, name)) == _shape(getattr(ClockPort, name))
+
+
+# -- the clock of the product -----------------------------------------------------
+
+
+def test_the_product_clock_reads_the_clocks_of_the_standard_library_and_sleeps_on_them():
+    port = merge_open_prs.SystemClock()
+
+    before = time.time()
+    wall = port.now()
+    after = time.time()
+    assert before <= wall <= after
+
+    before = time.monotonic()
+    mono = port.monotonic()
+    after = time.monotonic()
+    assert before <= mono <= after
+
+    before = time.monotonic()
+    assert port.sleep(0.01) is None
+    assert time.monotonic() - before >= 0.01
+
+
+def test_the_product_clock_reads_the_time_module_of_its_own_module_each_time_it_is_asked(monkeypatch):
+    stepped = SteppedClock()
+    port = merge_open_prs.SystemClock()  # built before the patch, as the module builds `clock_port`
+    monkeypatch.setattr(merge_open_prs, "time", _TimeStandIn(
+        lambda: stepped.wall, lambda: stepped.mono, stepped.sleep))
+
+    assert (port.now(), port.monotonic()) == (WALL_START, MONO_START)
+    port.sleep(3.0)
+    stepped.wall += 5
+    assert (port.now(), port.monotonic()) == (WALL_START + 5, MONO_START + 3.0)
+    assert stepped.sleeps == [3.0]
+
+
+def test_the_default_clock_of_a_pass_asks_the_port_each_time_it_is_read(stepped_clock):
+    assert merge_open_prs._wall_clock() == WALL_START
+
+    stepped_clock.wall += 5
+
+    assert merge_open_prs._wall_clock() == WALL_START + 5
+
+
+@pytest.mark.parametrize("function", [
+    merge_open_prs.run_automerge_pass, merge_open_prs._run_automerge_pass, merge_open_prs._review_ahead,
+    merge_open_prs._ReviewBudget.__init__,
+], ids=lambda function: function.__qualname__)
+def test_the_default_clock_of_each_function_that_takes_one_is_the_reader_of_the_port(function):
+    """Neither the function of `time`, which never asks the port, nor `clock_port.now`, the product's object."""
+    assert inspect.signature(function).parameters["now"].default is merge_open_prs._wall_clock
+
+
+# -- a pass on a stepped clock ----------------------------------------------------
+
+
+def _single_pr_world(tmp_path, response):
+    """A store, and a gate that lists the pull request 1 and reports *response* for its head."""
+    gate = FakeGateApplication({"core-repo": [1]}, responses={("inspect", "core-repo", 1): dict(response)})
+    return _queue_store(tmp_path), gate
+
+
+def _run_pass(entry, tmp_path, gate, store):
+    """One pass through `merge_open_prs.<entry>` that is given no clock: it takes the one of the port."""
+    return getattr(merge_open_prs, entry)([_core_repo(tmp_path)], gate, queue_store=store)[0]
+
+
+def _pass_every_gap(stepped, run, until):
+    """Run a pass after each step of the wall clock of at most `PASS_GAP_SECONDS`, until it reads *until*.
+
+    A longer step is a downtime of the executor, which a pass does not count as waiting, so a wait is driven
+    on steps that stay under it. The result is the summary of the last pass.
+    """
+    summary = None
+    while stepped.wall < until:
+        stepped.wall = min(until, stepped.wall + merge_open_prs.PASS_GAP_SECONDS)
+        summary = run()
+    return summary
+
+
+@pytest.mark.parametrize("entry", ["run_automerge_pass", "_run_automerge_pass"])
+@pytest.mark.parametrize(("response", "seconds", "waiting", "stalled", "parked"), CI_WAITS)
+def test_a_pass_on_a_stepped_clock_parks_a_wait_at_its_bound_and_not_before(
+        stepped_clock, tmp_path, entry, response, seconds, waiting, stalled, parked):
+    store, gate = _single_pr_world(tmp_path, response)
+
+    def run():
+        return _run_pass(entry, tmp_path, gate, store)
+
+    run()
+    assert store.read()["repositories"]["core-repo"]["active"]["wait_since"] == WALL_START
+
+    before = _pass_every_gap(stepped_clock, run, WALL_START + seconds - 1)
+    assert before["results"] == [{"pr": 1, "outcome": "retained", "reason": waiting}]
+    assert store.read()["repositories"]["core-repo"]["parked"] == {}
+
+    at_the_bound = _pass_every_gap(stepped_clock, run, WALL_START + seconds)
+    assert at_the_bound["results"] == [{"pr": 1, "outcome": "retained", "reason": stalled}]
+    park = store.read()["repositories"]["core-repo"]["parked"]["1"]
+    assert (park["reason"], park["since"]) == (parked, WALL_START + seconds)
+
+
+@pytest.mark.parametrize(("gap", "waited"), [
+    (merge_open_prs.PASS_GAP_SECONDS + 1, 30),
+    (merge_open_prs.PASS_GAP_SECONDS, merge_open_prs.PASS_GAP_SECONDS + 30),
+], ids=["above-the-gap", "at-the-gap"])
+def test_a_pass_finds_the_time_that_the_executor_was_down_on_the_clock_of_the_port(
+        stepped_clock, tmp_path, gap, waited):
+    """A downtime above `PASS_GAP_SECONDS` is not waiting: the wait stamps move forward by the whole gap."""
+    store, gate = _single_pr_world(tmp_path, _in_progress())
+    with store.locked() as state:
+        state["repositories"]["core-repo"] = {
+            "active": {"pr": 1, "head": "a" * 40, "base": "b" * 40, "run": [11, 1],
+                       "wait_since": WALL_START - gap - 30, "started": True},
+            "parked": {}}
+        state["last_pass"] = WALL_START - gap
+        store.save(state)
+
+    summary = _run_pass("run_automerge_pass", tmp_path, gate, store)
+
+    assert summary["head_wait_s"] == waited
+    assert store.read()["repositories"]["core-repo"]["active"]["wait_since"] == WALL_START - waited
+
+
+def test_a_pass_stamps_the_end_of_its_work_with_the_clock_of_the_port(stepped_clock, tmp_path):
+    store, gate = _single_pr_world(tmp_path, _in_progress())
+    inspect_pull = gate.inspect
+
+    def inspect_slowly(repository, pr):
+        stepped_clock.wall += 7  # The work of the pass takes seven seconds.
+        return inspect_pull(repository, pr)
+
+    gate.inspect = inspect_slowly
+
+    _run_pass("run_automerge_pass", tmp_path, gate, store)
+
+    assert stepped_clock.wall > WALL_START
+    assert store.read()["last_pass"] == stepped_clock.wall
+
+
+@pytest.mark.parametrize("pass_clock", [{}, {"now": lambda: 1000.0}], ids=["clock-of-the-port", "own-clock"])
+def test_a_pass_that_yields_to_a_deploy_stamps_the_end_of_its_work_with_the_clock_of_the_port(
+        stepped_clock, tmp_path, monkeypatch, pass_clock):
+    """The start of the pass is stamped as well, and the stamp of the yield is the later of the two.
+
+    Both stamps are on the host clock, so a pass that is given its own clock stamps them on the port too.
+    """
+    guard = FakeDeployGuard()
+    monkeypatch.setattr(merge_open_prs, "deploy_guard", guard)
+    store, gate = _single_pr_world(tmp_path, _queue_inspect(review="missing"))
+    stamps = []
+
+    def review(repository, pr, head, base, executor_run, retry_of=None):
+        stamps.append(store.read()["last_pass"])
+        stepped_clock.wall += 40
+        guard.lock = LOCK_HELD  # The deploy arrives while the review runs.
+        return {"ok": True, "dispatched": True, "verdict": "APPROVED"}
+
+    gate.review = review
+
+    summary = merge_open_prs.run_automerge_pass(
+        [_core_repo(tmp_path)], gate, queue_store=store, **pass_clock)[0]
+
+    assert summary["hold"]["reason"] == "DEPLOY_WAITING"
+    assert stamps == [WALL_START]
+    assert store.read()["last_pass"] == WALL_START + 40
+
+
+def test_a_pass_that_is_given_its_own_clock_keeps_it_for_its_waits_and_stamps_its_run_on_the_port(
+        stepped_clock, tmp_path):
+    store, gate = _single_pr_world(tmp_path, _in_progress())
+
+    merge_open_prs.run_automerge_pass([_core_repo(tmp_path)], gate, queue_store=store, now=lambda: 1000.0)
+
+    state = store.read()
+    assert state["repositories"]["core-repo"]["active"]["wait_since"] == 1000.0
+    assert state["last_pass"] == WALL_START
+
+
+def test_the_review_budget_measures_the_pass_deadline_on_the_clock_of_the_port(stepped_clock):
+    room = (merge_open_prs.PRIVATE_REVIEW_SUBPROCESS_TIMEOUT_SECONDS
+            + merge_open_prs.PASS_DEADLINE_MARGIN_SECONDS)
+    budget = merge_open_prs._ReviewBudget(object(), 1, deadline=WALL_START + room + 1)
+
+    assert budget.out_of_time() is False
+
+    stepped_clock.wall += 2
+
+    assert budget.out_of_time() is True
+
+
+# -- the waits of the batch merge and of the merge train --------------------------
+
+
+class _MergeabilityForge:
+    """A forge client that answers each ask for the mergeability of a pull request from a script."""
+
+    def __init__(self, path, answers):
+        self.repository = SimpleNamespace(path=path)
+        self.answers = list(answers)
+        self.asked = 0
+
+    def mergeable(self, pull):
+        self.asked += 1
+        return self.answers.pop(0)
+
+
+def test_a_mergeability_that_the_forge_has_not_computed_is_waited_for_on_the_clock_port(
+        stepped_clock, tmp_path):
+    forge = _MergeabilityForge(tmp_path, ["UNKNOWN", "HEAD_CHANGED"])
+
+    record = merge_open_prs.merge_one(_pull_with_head(HEAD), forge, False)
+
+    assert record == {"pr": 7, "outcome": "failed",
+                      "reason": "pull-request head changed after batch selection"}
+    assert forge.asked == 2
+    assert stepped_clock.sleeps == [merge_open_prs.UNKNOWN_RETRY_SECONDS]
+    assert stepped_clock.mono == MONO_START + merge_open_prs.UNKNOWN_RETRY_SECONDS
+
+
+def test_a_mergeability_that_the_forge_has_computed_is_not_waited_for(stepped_clock, tmp_path):
+    forge = _MergeabilityForge(tmp_path, ["HEAD_CHANGED"])
+
+    merge_open_prs.merge_one(_pull_with_head(HEAD), forge, False)
+
+    assert forge.asked == 1
+    assert stepped_clock.sleeps == []
+
+
+class _RefusingHost:
+    """A host whose merge of a train member refuses for a mergeability that the forge has not computed.
+
+    It refuses *refusals* times and then merges. Without a count, it refuses every time. It fails the test
+    once it is asked more than *budget* times, so that a wait that no clock ends does not spin.
+    """
+
+    def __init__(self, refusals=None, *, budget=100):
+        self.refusals = refusals
+        self.budget = budget
+        self.asked = 0
+
+    def train_member_merge(self, repository, owner, member, head):
+        self.asked += 1
+        if self.asked > self.budget:
+            pytest.fail(f"the host was asked more than {self.budget} times: the wait does not end",
+                        pytrace=False)
+        if self.refusals is not None and self.asked > self.refusals:
+            return {"ok": True}
+        return {"ok": False, "code": "PR_MERGE_FAILED", "detail": {"mergeable": False}}
+
+
+REFUSED = {"ok": False, "code": "PR_MERGE_FAILED", "detail": {"mergeable": False}}
+
+
+@pytest.mark.parametrize(("elapsed", "refusals", "sleeps", "result"), [
+    (0, None, [2.0] * 30, REFUSED),
+    (45, None, [2.0] * 7 + [1.0], REFUSED),
+    (merge_open_prs.MERGEABLE_SETTLE_SECONDS, None, [], REFUSED),
+    (0, 3, [2.0] * 3, {"ok": True}),
+    (None, None, [], REFUSED),
+], ids=["whole-window", "part-of-the-window", "window-used-up", "mergeable-after-three", "no-window"])
+def test_the_wait_of_the_train_for_a_mergeability_runs_on_the_clock_port(
+        stepped_clock, tmp_path, elapsed, refusals, sleeps, result):
+    """The part of the 60 seconds that is left comes from the wall clock; the wait ends on the monotonic one."""
+    host = _RefusingHost(refusals)
+    since = None if elapsed is None else stepped_clock.wall - elapsed
+
+    answer = merge_open_prs._settled_train_member_merge(
+        host, _repository(tmp_path), {"pr": TRAIN_PR}, {"pr": MEMBER_PR, "head": HEAD},
+        stepped_clock.now, since)
+
+    assert answer == result
+    assert host.asked == len(sleeps) + 1
+    assert stepped_clock.sleeps == sleeps
+    assert stepped_clock.mono == MONO_START + sum(sleeps)
+    assert stepped_clock.wall == WALL_START
+
+
+# -- the follow-ups ---------------------------------------------------------------
+
+
+def test_a_new_discovery_checkpoint_is_stamped_with_the_clock_of_the_port(stepped_clock, tmp_path):
+    named = _owner_only(tmp_path, "named")
+    stepped_clock.wall = WALL_START + 0.75
+
+    _path, value = review_followups.discovery_checkpoint(named / "f")
+
+    assert value["activated_at"] == "2100-01-01T00:00:00+00:00"
+    stepped_clock.wall += 3600
+    assert review_followups.discovery_checkpoint(named / "f")[1] == value  # The first time stays.
+
+
+# -- no read of a clock, and no sleep, outside the port ---------------------------
+
+
+def _clock_reads(tree):
+    """The line of each reference to a clock of the standard library, or to a sleep, outside `SystemClock`.
+
+    A reference counts, and not only a call: a default argument of `time.time` binds the clock when the module
+    loads. It is the `time`, `monotonic` or `sleep` of the module `time`, under its own name or under an alias,
+    a name that `from time import` brings in, and the `now`, `utcnow` or `today` of `datetime`.
+    """
+    modules = {"time"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules |= {alias.asname for alias in node.names if alias.name == "time" and alias.asname}
+    allowed = {id(inner) for node in ast.walk(tree)
+               if isinstance(node, ast.ClassDef) and node.name == "SystemClock" for inner in ast.walk(node)}
+    lines = []
+    for node in ast.walk(tree):
+        if id(node) in allowed:
+            continue
+        if isinstance(node, ast.ImportFrom):
+            lines += [node.lineno for alias in node.names
+                      if node.module == "time" and alias.name in CLOCK_TIME_FUNCTIONS]
+        elif isinstance(node, ast.Attribute):
+            owner = node.value
+            from_time = (isinstance(owner, ast.Name) and owner.id in modules
+                         and node.attr in CLOCK_TIME_FUNCTIONS)
+            from_datetime = node.attr in CLOCK_DATETIME_READS and (
+                isinstance(owner, ast.Name) and owner.id in {"datetime", "date"}
+                or isinstance(owner, ast.Attribute) and owner.attr in {"datetime", "date"})
+            if from_time or from_datetime:
+                lines.append(node.lineno)
+    return sorted(lines)
+
+
+def _defaults_that_name_the_clock_port(tree):
+    """The line of each default value, in a function or a lambda, that names the seam of the clock."""
+    lines = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            defaults = [*node.args.defaults, *(value for value in node.args.kw_defaults if value is not None)]
+            lines += [value.lineno for value in defaults
+                      if any(isinstance(part, ast.Name) and part.id in CLOCK_NAMES
+                             or isinstance(part, ast.Attribute) and part.attr in CLOCK_NAMES
+                             for part in ast.walk(value))]
+    return sorted(lines)
+
+
+@pytest.mark.parametrize("source", CLOCK_SOURCES, ids=lambda path: path.name)
+def test_no_routed_module_reads_a_clock_or_sleeps_outside_the_product_clock(source):
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+
+    assert _clock_reads(tree) == []
+
+
+def test_the_scan_for_a_read_of_a_clock_finds_each_form_of_one():
+    tree = ast.parse("import time\n"                                   # 1: not a read
+                     "import time as clock\n"                          # 2: not a read
+                     "from time import monotonic\n"                    # 3: a name that is brought in
+                     "from datetime import UTC, datetime\n"            # 4: not a read
+                     "time.sleep(1)\n"                                 # 5: a call
+                     "def a(now=time.time): ...\n"                     # 6: a reference
+                     "clock.monotonic()\n"                             # 7: an alias
+                     "datetime.now(UTC)\n"                             # 8: the wall clock of datetime
+                     "datetime.datetime.utcnow()\n"                    # 9: the same, by the module
+                     "datetime.fromtimestamp(0, UTC)\n"                # 10: a conversion
+                     "datetime.fromisoformat('2100-01-01T00:00:00+00:00')\n"  # 11: a parse
+                     "time.strftime('%Y', time.gmtime(0))\n"           # 12: a format of a given instant
+                     "class SystemClock:\n"                            # 13: the one place that may read
+                     "    def now(self):\n"                            # 14
+                     "        return time.time()\n"                    # 15
+                     "    def wait(self):\n"                           # 16
+                     "        time.sleep(1)\n")                        # 17
+
+    assert _clock_reads(tree) == [3, 5, 6, 7, 8, 9]
+
+
+def test_the_product_clock_holds_exactly_the_three_reads_of_the_time_module():
+    tree = ast.parse(CLOCK_SOURCES[0].read_text(encoding="utf-8"))
+    product = next(node for node in ast.walk(tree)
+                   if isinstance(node, ast.ClassDef) and node.name == "SystemClock")
+
+    assert sorted(node.attr for node in ast.walk(product)
+                  if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                  and node.value.id == "time") == ["monotonic", "sleep", "time"]
+
+
+@pytest.mark.parametrize("source", CLOCK_SOURCES, ids=lambda path: path.name)
+def test_no_default_argument_of_a_routed_module_binds_the_clock_port_at_import(source):
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+
+    assert _defaults_that_name_the_clock_port(tree) == []
+
+
+def test_the_scan_for_a_default_argument_that_binds_the_clock_port_finds_one():
+    tree = ast.parse("def a(now=clock_port.now): ...\n"
+                     "def b(*, wait=merge_open_prs.clock_port.sleep): ...\n"
+                     "c = lambda now=clock_port: now\n"
+                     "def d(now=_wall_clock, port=None): ...\n")
+
+    assert _defaults_that_name_the_clock_port(tree) == [1, 2, 3]
