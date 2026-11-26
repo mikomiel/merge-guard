@@ -34,13 +34,18 @@ follow-up and goes on.
 rerun of a CI job lost to infrastructure. Without it, a pull request that the pass
 would park `ci_failed` is parked as before, and nothing is asked or logged.
 
+`DeployGuard` is a separate hook, and no part of that object. A host that deploys the
+executor's own code sets `merge_open_prs.deploy_guard` to an object with its three
+methods, and they tell the executor when to pause. The executor never requires one:
+until a host sets it, no deploy is ever in flight and the outer deploy lock is absent.
+
 This module holds types only, and it imports the standard library alone.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Protocol, TypedDict, runtime_checkable
+from collections.abc import Callable, Mapping
+from typing import Any, Protocol, TypedDict, runtime_checkable
 
 # -- the operations -------------------------------------------------------------
 
@@ -174,6 +179,66 @@ class ReviewOperations(Protocol):
         """Retry the delivery of the follow-ups that earlier reviews left pending.
 
         The executor asks once at the start of a pass. It logs a refusal and goes on.
+        """
+        ...
+
+
+@runtime_checkable
+class DeployGuard(Protocol):
+    """The optional hook that pauses the executor while its host deploys the executor's own code.
+
+    A host that does so sets `merge_open_prs.deploy_guard` to an object with these three
+    methods. The hook is no part of `ExecutorOperations`, and the executor never requires
+    it: unset, no deploy is ever in flight and the outer deploy lock is absent. The check
+    is runtime-checkable so that a test can assert it on the object that a host sets. It
+    compares names, not signatures.
+
+    The `--automerge` command asks `in_progress` before it starts a pass. The pass asks
+    `in_progress` and `probe_lock` at its checkpoints: when it starts, between its
+    inspections and before each write that it asks of the host. The answers describe the
+    host at that moment, so the executor asks again each time and keeps none. It does not
+    read a method that raises as an answer, and the write that the checkpoint precedes is
+    not asked of the host, so a guard that cannot answer lets no write through. The error
+    leaves the pass, or the pass reports it as the `CANDIDATE_ERROR:<type>` result of the
+    pull request that it was working on.
+    """
+
+    def in_progress(self) -> Mapping[str, Any] | None:
+        """The fields of the skip record while a deploy is in flight on the executor host, else None.
+
+        On an answer the `--automerge` command runs no pass and merges nothing. It skips
+        every repository that it selected, copies the fields into the summary of each, and
+        publishes a hold on the queued pull requests. The fields carry `reason`, which is
+        `DEPLOY_IN_PROGRESS`, and may carry `deploy`, a mapping that describes the deploy.
+        The executor reads one key of `deploy`: `plan_id`, a string of 1 to 128 letters,
+        digits and `._:+-` that names the hold. A hold is published once while it keeps its
+        name, and a hold without one is named `-`.
+
+        At a checkpoint of a pass, an answer counts as a held lock whatever `probe_lock`
+        says, and the executor does not ask `source_applied`.
+        """
+        ...
+
+    def source_applied(self) -> bool:
+        """True when the holder of the outer deploy lock has applied source, so the pass need not yield to it.
+
+        The pass asks it at a checkpoint only when `in_progress` answers None and
+        `probe_lock` answers `held`. On True the pass goes on, because the steps of the
+        holder that remain leave the executor's code alone. On False it yields. Answer
+        True only when that is certain: a new deploy may hold the lock while it waits for
+        the executor.
+        """
+        ...
+
+    def probe_lock(self) -> tuple[str, str]:
+        """The state of the outer deploy lock and a detail.
+
+        The state is `held`, `free`, `absent` or `unavailable`. On `held` the pass yields
+        with `DEPLOY_WAITING`, unless `source_applied` answers True: it saves its state,
+        publishes a hold on the queued pull requests and parks none. On `unavailable` it
+        yields with `DEPLOY_LOCK_UNAVAILABLE`, which is an error, because a lock that
+        cannot be read is not shown free. On `free` or `absent` it goes on. The executor
+        copies the detail into the hold of the summary of each repository.
         """
         ...
 

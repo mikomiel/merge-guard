@@ -9,12 +9,10 @@ pass: the rerun is a forge write, like a refresh or a merge.
 
 from __future__ import annotations
 
-import fcntl
-import os
-from pathlib import Path
-
 import pytest
 from merge_open_prs_fixtures import (
+    LOCK_HELD,
+    FakeDeployGuard,
     FakeGateApplication,
     _core_repo,
     _in_progress,
@@ -210,37 +208,28 @@ def test_the_gate_is_never_asked_for_a_pr_parked_for_another_reason(tmp_path, fi
 
 
 @pytest.fixture
-def deploy_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    import deploy_chain.state as deploy_state
-
-    path = tmp_path / "deploy.lock"
-    path.write_text("")
-    path.chmod(0o644)
-    monkeypatch.setattr(deploy_state, "DEPLOY_LOCK_PATH", path)
-    return path
+def guard(monkeypatch: pytest.MonkeyPatch) -> FakeDeployGuard:
+    """The host's deploy guard: no deploy in flight and a free lock until a test says so."""
+    fake = FakeDeployGuard()
+    monkeypatch.setattr(merge_open_prs, "deploy_guard", fake)
+    return fake
 
 
-def test_a_deploy_arriving_before_the_rerun_yields_the_pass_and_keeps_the_pr(tmp_path, deploy_path):
+def test_a_deploy_arriving_before_the_rerun_yields_the_pass_and_keeps_the_pr(tmp_path, guard):
     store = _queue_store(tmp_path)
     gate = _gate(STARTED)
     read = gate.inspect
-    holders: list[int] = []
 
     def inspect(repository, pr):
         answer = read(repository, pr)
-        if pr == 1 and answer.get("ci_state") == "red" and not holders:
-            holders.append(os.open(deploy_path, os.O_RDONLY))
-            fcntl.flock(holders[0], fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if pr == 1 and answer.get("ci_state") == "red":
+            guard.lock = LOCK_HELD
         return answer
 
     gate.inspect = inspect
-    try:
-        summary = _pass(gate, store, tmp_path)
-    finally:
-        for fd in holders:
-            os.close(fd)
+    summary = _pass(gate, store, tmp_path)
 
-    assert holders, "the read must exercise the deployment arrival"
+    assert guard.lock == LOCK_HELD, "the read must exercise the deployment arrival"
     assert summary["hold"]["reason"] == "DEPLOY_WAITING"
     assert _asked(gate) == []
     assert _row(store)["parked"] == {}
@@ -323,11 +312,10 @@ def test_review_ahead_does_not_ask_for_a_pr_it_would_not_park(tmp_path, second, 
     assert _row(store)["parked"] == {}
 
 
-def test_a_deploy_arriving_before_the_review_ahead_rerun_yields_the_pass(tmp_path, deploy_path):
+def test_a_deploy_arriving_before_the_review_ahead_rerun_yields_the_pass(tmp_path, guard):
     store = _queue_store(tmp_path)
     gate = _ahead_gate(STARTED)
     read = gate.inspect
-    holders: list[int] = []
     reads_of_pr_2: list[int] = []
 
     def inspect(repository, pr):
@@ -337,18 +325,13 @@ def test_a_deploy_arriving_before_the_review_ahead_rerun_yields_the_pass(tmp_pat
             # The selection reads PR 2 first; the review-ahead scan reads it again
             # and asks the gate next, with no other checkpoint between the two.
             if len(reads_of_pr_2) == 2:
-                holders.append(os.open(deploy_path, os.O_RDONLY))
-                fcntl.flock(holders[0], fcntl.LOCK_EX | fcntl.LOCK_NB)
+                guard.lock = LOCK_HELD
         return answer
 
     gate.inspect = inspect
-    try:
-        summary = _pass_ahead(gate, store, tmp_path)
-    finally:
-        for fd in holders:
-            os.close(fd)
+    summary = _pass_ahead(gate, store, tmp_path)
 
-    assert holders, "the read must exercise the deployment arrival"
+    assert guard.lock == LOCK_HELD, "the read must exercise the deployment arrival"
     assert summary["hold"]["reason"] == "DEPLOY_WAITING"
     assert _asked(gate) == []
     assert _row(store)["parked"] == {}

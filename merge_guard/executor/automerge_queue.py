@@ -37,8 +37,8 @@ TRAIN_BRANCH = re.compile(
 TRAIN_PHASES = frozenset({"owner_wait", "owner_parked", "merging", "cleanup"})
 TRAIN_MAX_MEMBERS = 3
 TRAIN_CLOSE_REASON = re.compile(r"[A-Za-z0-9_#:,. -]{1,200}\Z")
-# The deploy hold a row last published `queue=held` for: the deploy marker's
-# plan id, or "-" when the marker names none.
+# The deploy hold a row last published `queue=held` for: the plan id that the
+# deploy guard reported, or "-" when it names none.
 HOLD_ID = re.compile(r"[A-Za-z0-9._:+-]{1,128}\Z")
 # Who must act before a parked PR can move. The executor publishes this as the
 # `owner=` word of the `gate/queue` commit status.

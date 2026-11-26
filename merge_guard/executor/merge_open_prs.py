@@ -84,7 +84,6 @@ import time
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
-from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -114,7 +113,7 @@ from .contracts import (
     refusal_context,
 )
 from .policy import PolicyLoader, logins
-from .ports import ExecutorOperations, OperationsFactory
+from .ports import DeployGuard, ExecutorOperations, OperationsFactory
 
 # -- host seams -----------------------------------------------------------------
 # Each name below stands where the executor uses a behaviour that its host
@@ -139,6 +138,9 @@ POLICY_LOADER: PolicyLoader | None = None
 # `ports.ExecutorOperations`). It takes no argument. The executor calls it when a
 # pass needs the object. Unset, that call refuses and names the seam `operations_factory`.
 operations_factory: OperationsFactory | None = None
+# The hook that reports a deploy of the executor's own code (see `ports.DeployGuard`).
+# Unset (None): no deploy is ever in flight, and the outer deploy lock is absent.
+deploy_guard: DeployGuard | None = None
 # The `tea` program of the Forgejo forge client. The product carries the system
 # path only; a host with another location sets this attribute.
 TEA_PATH = "/usr/bin/tea"
@@ -146,11 +148,6 @@ TEA_PATH = "/usr/bin/tea"
 # much time, plus a margin, before it starts a review. A host that offers `review`
 # (`ports.ReviewOperations`) sets it to the bound of its own review.
 PRIVATE_REVIEW_SUBPROCESS_TIMEOUT_SECONDS = 1330
-# The deploy marker that pauses automerge while a deploy runs. None: there is
-# no marker, so no deploy is in flight.
-DEPLOY_MARKER_PATH: Path | None = None
-# How long a running deploy marker stays authoritative.
-DEPLOY_MARKER_TTL_SECONDS = 2 * 60 * 60
 # The errors of a catalog that cannot be read or cannot be used, besides those that
 # the policy loader declares: a file that cannot be read, and a selection that the
 # catalog cannot satisfy. The commands report these errors and the loader's, and
@@ -218,8 +215,9 @@ def _http_status(result: subprocess.CompletedProcess[str]) -> int | None:
 
 
 def probe_deploy_lock() -> tuple[str, str]:
-    """The state of the outer deploy lock, and a detail: no lock is absent."""
-    return "absent", ""
+    """The state of the outer deploy lock, and a detail: the guard's answer, else absent."""
+    guard = deploy_guard
+    return ("absent", "") if guard is None else guard.probe_lock()
 
 
 def private_reopen_review(arguments: list[str]) -> dict[str, Any]:
@@ -4291,117 +4289,17 @@ def _advance_train(
                    "merged")
 
 
-#: How a running deploy marker pauses automerge, for at most
-#: `DEPLOY_MARKER_TTL_SECONDS`.
-#: The deploy step claims the marker before its first mutation
-#: and releases it after COMPLETE. The pause exists only while a deploy may be
-#: swapping this executor's own code, so it covers every repository, and it
-#: ends earlier than COMPLETE: once the deploy has applied source and
-#: reconciled the Python environments (the executor's own venv)
-#: it writes `applied_at` into the still-running marker, and a marker carrying
-#: it no longer pauses, because the steps that follow leave the executor's
-#: code alone. A resumed deploy re-claims the marker
-#: without `applied_at`, so the pause returns until it passes that point again.
-#: A run that stops without COMPLETE keeps the marker -- it still
-#: refuses every other deploy -- but rewrites its `state` to
-#: `failed`; such a marker never pauses automerge, and the pass logs one
-#: warning naming it instead. A running marker, a legacy one without `state`,
-#: or one this reader cannot parse pauses while it is fresh. Its age runs from
-#: `claimed_at` when that parses, else from the file's mtime, so a fresh but
-#: unreadable marker still pauses. `claimed_at` is the claim that made the
-#: marker running: re-claiming a still-running marker of the same deploy
-#: plan keeps it, so a periodic resume of a plan
-#: left in a running or uncertain state does not renew the pause. An older marker is
-#: presumed abandoned (a crash that could not mark it failed): the pass runs,
-#: with a warning.
-
-
-def _marker_claim_time(value: Any) -> float | None:
-    """The POSIX time of an ISO `claimed_at` with an offset; None otherwise."""
-    if not isinstance(value, str):
-        return None
-    try:
-        claimed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return claimed.timestamp() if claimed.tzinfo is not None else None
-
-
 def _deploy_in_progress() -> dict[str, Any] | None:
-    """The skip record fields while a running deploy marker is fresh here.
-
-    Read-only: the automerge service has read-only access to the marker's
-    directory and never writes or removes the marker. None when there is no
-    marker, when it cannot be
-    examined, when it records a failed deploy, when it records that source is
-    applied (an offset-aware ISO `applied_at`), or when it is older than DEPLOY_MARKER_TTL_SECONDS.
-    """
-    if DEPLOY_MARKER_PATH is None:
-        return None
-    try:
-        mtime = DEPLOY_MARKER_PATH.stat().st_mtime
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        LOGGER.warning("automerge: cannot examine deploy marker %s: %s",
-                       DEPLOY_MARKER_PATH, exc)
-        return None
-    try:
-        marker = json.loads(DEPLOY_MARKER_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        marker = None
-    if not isinstance(marker, dict):
-        marker = {}
-    # Only the writer's own schema may lift the pause or move its clock.
-    current = marker.get("schema") == "deploy-marker.v1"
-    if current and marker.get("state") == "failed":
-        LOGGER.warning("automerge: deploy marker %s records a failed deploy (origin %s, "
-                       "plan %s, failed at %s); automerge continues; an operator must "
-                       "finish or remove it", DEPLOY_MARKER_PATH, marker.get("origin"),
-                       marker.get("plan_id"), marker.get("failed_at"))
-        return None
-    applied_at = marker.get("applied_at") if current and marker.get("state") == "running" else None
-    if _marker_claim_time(applied_at) is not None:
-        LOGGER.info("automerge: deploy marker %s records applied source (origin %s, plan %s, "
-                    "applied at %s); later deploy steps still running; automerge continues",
-                    DEPLOY_MARKER_PATH, marker.get("origin"), marker.get("plan_id"), applied_at)
-        return None
-    claimed = _marker_claim_time(marker.get("claimed_at")) if current else None
-    age = time.time() - (mtime if claimed is None else claimed)
-    if age >= DEPLOY_MARKER_TTL_SECONDS:
-        LOGGER.warning("automerge: ignoring stale deploy marker %s (%d minutes old); "
-                       "remove it once no deploy is running", DEPLOY_MARKER_PATH, age // 60)
-        return None
-    fields: dict[str, Any] = {"reason": "DEPLOY_IN_PROGRESS"}
-    held = {key: marker[key] for key in ("origin", "plan_id", "started_at",
-                                         "claimed_at", "state")
-            if isinstance(marker.get(key), str)}
-    if held:
-        fields["deploy"] = held
-    return fields
+    """The skip record fields while the deploy guard reports a deploy in flight, else None."""
+    guard = deploy_guard
+    fields = None if guard is None else guard.in_progress()
+    return None if fields is None else dict(fields)
 
 
 def _deploy_source_applied() -> bool:
-    """True when the outer deploy lock belongs to a run past its release point.
-
-    Only a current-schema `running` marker whose `applied_at` and `claimed_at`
-    are offset-aware ISO timestamps, claimed less than
-    DEPLOY_MARKER_TTL_SECONDS ago, qualifies. Anything else, an absent or
-    failed marker included, may mean a new deploy holds the outer lock and
-    waits for the executor lock, so the pass must still yield to it.
-    """
-    if DEPLOY_MARKER_PATH is None:
-        return False
-    try:
-        marker = json.loads(DEPLOY_MARKER_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    if not (isinstance(marker, dict) and marker.get("schema") == "deploy-marker.v1"
-            and marker.get("state") == "running"
-            and _marker_claim_time(marker.get("applied_at")) is not None):
-        return False
-    claimed = _marker_claim_time(marker.get("claimed_at"))
-    return claimed is not None and time.time() - claimed < DEPLOY_MARKER_TTL_SECONDS
+    """True when the deploy guard reports that the holder of the outer lock applied source."""
+    guard = deploy_guard
+    return False if guard is None else guard.source_applied()
 
 
 # A pass starts one timer interval (`OnUnitInactiveSec` in
@@ -4539,7 +4437,7 @@ def _run_automerge_pass(
             deploy = _deploy_in_progress()
             status, detail = probe_deploy_lock()
             if deploy is not None:
-                # A remote deploy announces through its marker.
+                # A remote deploy announces through `in_progress`.
                 # It never holds the outer deployment lock.
                 status, detail = "held", "deployment intent is active on the executor host"
             elif status == "held" and _deploy_source_applied():

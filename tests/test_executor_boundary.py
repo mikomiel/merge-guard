@@ -23,9 +23,7 @@ import json
 import os
 import subprocess
 import sys
-import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -501,7 +499,7 @@ REFUSING_SEAMS = [
 # queue, and without a reuse policy no approval survives a refresh.
 UNSET_ANSWERS = [
     ("probe_deploy_lock", "mop.probe_deploy_lock()", ["absent", ""]),
-    ("DEPLOY_MARKER_PATH", "mop.DEPLOY_MARKER_PATH", None),
+    ("deploy_guard", "mop.deploy_guard", None),
     ("_deploy_in_progress", "mop._deploy_in_progress()", None),
     ("_deploy_source_applied", "mop._deploy_source_applied()", False),
     ("private_reopen_review",
@@ -625,21 +623,24 @@ def test_only_a_catalog_error_is_reported(monkeypatch, capsys):
     assert "FATAL: the catalog is not valid" in capsys.readouterr().err
 
 
-def test_a_set_deploy_marker_path_is_read_when_the_pass_asks(monkeypatch, tmp_path):
+def test_a_set_deploy_guard_is_asked_when_the_pass_asks(monkeypatch):
     mop = _load("merge_open_prs")
-    marker = tmp_path / "marker.json"
-    claimed = datetime.fromtimestamp(time.time() - 60, tz=UTC).isoformat()
-    marker.write_text(json.dumps({"schema": "deploy-marker.v1", "state": "running",
-                                  "claimed_at": claimed}), encoding="utf-8")
-    monkeypatch.setattr(mop, "DEPLOY_MARKER_PATH", marker)
-    assert mop._deploy_in_progress() == {
-        "reason": "DEPLOY_IN_PROGRESS", "deploy": {"claimed_at": claimed, "state": "running"}}
-    assert mop._deploy_source_applied() is False
-    marker.write_text(json.dumps({"schema": "deploy-marker.v1", "state": "running",
-                                  "claimed_at": claimed, "applied_at": claimed}),
-                      encoding="utf-8")
-    assert mop._deploy_in_progress() is None
+    in_progress = {"reason": "DEPLOY_IN_PROGRESS", "deploy": {"plan_id": "0123abcd"}}
+
+    class Guard:
+        def in_progress(self):
+            return in_progress
+
+        def source_applied(self):
+            return True
+
+        def probe_lock(self):
+            return "held", "deployment holds the outer lock"
+
+    monkeypatch.setattr(mop, "deploy_guard", Guard())
+    assert mop._deploy_in_progress() == in_progress
     assert mop._deploy_source_applied() is True
+    assert mop.probe_deploy_lock() == ("held", "deployment holds the outer lock")
 
 
 # -- trust ------------------------------------------------------------------------

@@ -41,12 +41,10 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import subprocess
 import threading
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -56,6 +54,7 @@ from gitfixtures import DETERMINISTIC_GIT_ENV, commit_file, git, make_origin
 from merge_open_prs_fixtures import (
     QUEUE_STORE_TYPE,
     REPO_ROOT,
+    FakeDeployGuard,
     FakeGateApplication,
     _core_repo,
     _in_progress,
@@ -2896,8 +2895,7 @@ def test_automerge_cli_skips_busy_pass_without_error_alert(monkeypatch, tmp_path
     assert not any(record.levelno >= logging.ERROR for record in caplog.records)
 
 
-def _automerge_cli_with_marker(monkeypatch, tmp_path, *, content: str | None,
-                               age_seconds: float = 60):
+def _automerge_cli_with_guard(monkeypatch, tmp_path, *, fields: dict | None):
     repositories = {name: merge_open_prs.Repository(
         name, tmp_path / name, "forgejo", f"acme/{name}")
         for name in ("core-repo", "docs-repo")}
@@ -2913,22 +2911,18 @@ def _automerge_cli_with_marker(monkeypatch, tmp_path, *, content: str | None,
     # open PR here, so it writes nothing.
     monkeypatch.setattr(merge_open_prs, "operations_factory",
                         lambda: FakeGateApplication({name: [] for name in repositories}))
-    marker = merge_open_prs.DEPLOY_MARKER_PATH
-    if content is not None:
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text(content)
-        stamp = time.time() - age_seconds
-        os.utime(marker, (stamp, stamp))
+    if fields is not None:
+        monkeypatch.setattr(merge_open_prs, "deploy_guard", FakeDeployGuard(fields=fields))
     return passes
 
 
-_MARKER_JSON = json.dumps({"schema": "deploy-marker.v1", "origin": "dev-host",
-                           "plan_id": "0123abcd", "started_at": "2020-01-01T00:00:00+00:00"})
+_IN_PROGRESS = {"reason": "DEPLOY_IN_PROGRESS", "deploy": {
+    "origin": "dev-host", "plan_id": "0123abcd", "started_at": "2020-01-01T00:00:00+00:00"}}
 
 
 def test_automerge_skips_while_a_fresh_deploy_marker_is_present(
         monkeypatch, tmp_path, capsys, caplog):
-    passes = _automerge_cli_with_marker(monkeypatch, tmp_path, content=_MARKER_JSON)
+    passes = _automerge_cli_with_guard(monkeypatch, tmp_path, fields=_IN_PROGRESS)
     caplog.set_level(logging.INFO, logger=merge_open_prs.__name__)
 
     assert merge_open_prs.main(["--automerge", "--json"]) == 0
@@ -2951,7 +2945,7 @@ _HELD = "queue=held reason=deploy_in_progress owner=operator pos=-"
 
 
 def test_a_held_pass_publishes_the_hold_on_each_queued_pr(monkeypatch, tmp_path, capsys):
-    _automerge_cli_with_marker(monkeypatch, tmp_path, content=_MARKER_JSON)
+    _automerge_cli_with_guard(monkeypatch, tmp_path, fields=_IN_PROGRESS)
     gate = FakeGateApplication({"core-repo": [4, 5], "docs-repo": [9]})
     monkeypatch.setattr(merge_open_prs, "operations_factory", lambda: gate)
 
@@ -3224,185 +3218,11 @@ def test_a_hold_never_fails_the_pass_it_rides_on(tmp_path, caplog):
     assert not any(record.levelno >= logging.WARNING for record in caplog.records)
 
 
-def test_automerge_skips_on_a_fresh_marker_it_cannot_parse(monkeypatch, tmp_path, capsys):
-    passes = _automerge_cli_with_marker(monkeypatch, tmp_path, content="{truncated")
-
-    assert merge_open_prs.main(["--automerge", "--json"]) == 0
-
-    assert passes == []
-    assert json.loads(capsys.readouterr().out)["repositories"][0] == {
-        "repository": "core-repo", "skipped": True, "reason": "DEPLOY_IN_PROGRESS"}
-
-
-def test_automerge_runs_past_a_stale_marker_and_warns(monkeypatch, tmp_path, capsys, caplog):
-    age = merge_open_prs.DEPLOY_MARKER_TTL_SECONDS + 60
-    passes = _automerge_cli_with_marker(monkeypatch, tmp_path, content=_MARKER_JSON,
-                                        age_seconds=age)
-    caplog.set_level(logging.INFO, logger=merge_open_prs.__name__)
-    before = merge_open_prs.DEPLOY_MARKER_PATH.read_bytes()
-
-    assert merge_open_prs.main(["--automerge", "--json"]) == 0
-
-    assert passes == [["core-repo", "docs-repo"]]
-    capsys.readouterr()
-    warnings = [record.message for record in caplog.records
-                if record.levelno == logging.WARNING]
-    assert len(warnings) == 1
-    assert "stale deploy marker" in warnings[0]
-    assert str(merge_open_prs.DEPLOY_MARKER_PATH) in warnings[0]
-    assert merge_open_prs.DEPLOY_MARKER_PATH.read_bytes() == before, "read-only"
-
-
-def _iso(seconds_ago: float) -> str:
-    return datetime.fromtimestamp(time.time() - seconds_ago, timezone.utc).isoformat(  # noqa: UP017
-        timespec="seconds")
-
-
-def test_automerge_runs_past_a_failed_deploy_marker_and_warns(
-        monkeypatch, tmp_path, capsys, caplog):
-    """a deploy that stopped without COMPLETE keeps its marker for
-    the other origin, but it is not running, so automerge does not pause."""
-    content = json.dumps({"schema": "deploy-marker.v1", "origin": "dev-host",
-                          "plan_id": "0123abcd", "state": "failed",
-                          "started_at": _iso(3600), "claimed_at": _iso(60),
-                          "failed_at": "2020-01-01T07:00:12+00:00"})
-    passes = _automerge_cli_with_marker(monkeypatch, tmp_path, content=content)
-    caplog.set_level(logging.INFO, logger=merge_open_prs.__name__)
-    before = merge_open_prs.DEPLOY_MARKER_PATH.read_bytes()
-
-    assert merge_open_prs.main(["--automerge", "--json"]) == 0
-
-    assert passes == [["core-repo", "docs-repo"]]
-    capsys.readouterr()
-    warnings = [record.message for record in caplog.records
-                if record.levelno == logging.WARNING]
-    assert len(warnings) == 1
-    assert "records a failed deploy" in warnings[0]
-    for detail in ("dev-host", "0123abcd", "2020-01-01T07:00:12+00:00",
-                   str(merge_open_prs.DEPLOY_MARKER_PATH)):
-        assert detail in warnings[0]
-    assert merge_open_prs.DEPLOY_MARKER_PATH.read_bytes() == before, "read-only"
-
-
-def test_automerge_ages_a_running_marker_from_its_claim_not_its_mtime(
-        monkeypatch, tmp_path, capsys, caplog):
-    """Livelock: a marker rewritten moments ago (fresh mtime) whose
-    claim is older than the TTL is stale; a fresh claim pauses."""
-    def marker(claimed_at: str) -> str:
-        return json.dumps({"schema": "deploy-marker.v1", "origin": "dev-host",
-                           "plan_id": "0123abcd", "state": "running",
-                           "started_at": "2020-01-01T00:00:00+00:00",
-                           "claimed_at": claimed_at})
-
-    old = merge_open_prs.DEPLOY_MARKER_TTL_SECONDS + 60
-    passes = _automerge_cli_with_marker(monkeypatch, tmp_path, content=marker(_iso(old)),
-                                        age_seconds=60)
-    caplog.set_level(logging.INFO, logger=merge_open_prs.__name__)
-    assert merge_open_prs.main(["--automerge", "--json"]) == 0
-    assert passes == [["core-repo", "docs-repo"]]
-    capsys.readouterr()
-    warnings = [record.message for record in caplog.records
-                if record.levelno == logging.WARNING]
-    assert len(warnings) == 1 and "stale deploy marker" in warnings[0]
-
-    claimed = _iso(60)
-    merge_open_prs.DEPLOY_MARKER_PATH.write_text(marker(claimed))
-    stamp = time.time() - old
-    os.utime(merge_open_prs.DEPLOY_MARKER_PATH, (stamp, stamp))
-    passes.clear()
-    assert merge_open_prs.main(["--automerge", "--json"]) == 0
-    assert passes == []
-    deploy = json.loads(capsys.readouterr().out)["repositories"][0]["deploy"]
-    assert deploy == {"origin": "dev-host", "plan_id": "0123abcd", "state": "running",
-                      "started_at": "2020-01-01T00:00:00+00:00", "claimed_at": claimed}
-
-
-def _applied_marker(**overrides) -> str:
-    return json.dumps({"schema": "deploy-marker.v1", "origin": "dev-host",
-                       "plan_id": "0123abcd", "state": "running",
-                       "started_at": _iso(3600), "claimed_at": _iso(60),
-                       "applied_at": _iso(30), **overrides})
-
-
-def test_automerge_resumes_once_a_running_marker_records_applied_source(
-        monkeypatch, tmp_path, capsys, caplog):
-    """The steps after the source apply and the Python environment
-    reconcile leave the executor's code alone, so the still-running
-    marker no longer pauses a fresh pass."""
-    content = _applied_marker(applied_at="2020-01-01T00:30:00+00:00")
-    passes = _automerge_cli_with_marker(monkeypatch, tmp_path, content=content)
-    caplog.set_level(logging.INFO, logger=merge_open_prs.__name__)
-    before = merge_open_prs.DEPLOY_MARKER_PATH.read_bytes()
-
-    assert merge_open_prs.main(["--automerge", "--json"]) == 0
-
-    assert passes == [["core-repo", "docs-repo"]]
-    capsys.readouterr()
-    notes = [record.message for record in caplog.records
-             if "records applied source" in record.message]
-    assert len(notes) == 1
-    for detail in ("dev-host", "0123abcd", "2020-01-01T00:30:00+00:00",
-                   "later deploy steps still running"):
-        assert detail in notes[0]
-    assert not any(record.levelno >= logging.WARNING for record in caplog.records)
-    assert merge_open_prs.DEPLOY_MARKER_PATH.read_bytes() == before, "read-only"
-
-
-@pytest.mark.parametrize("overrides", [
-    {"applied_at": None}, {"applied_at": ""}, {"applied_at": 1577836800},
-    {"applied_at": ["2020-01-01T00:30:00+00:00"]}, {"applied_at": "soon"},
-    {"applied_at": "2020-01-01T00:30:00"},
-    {"schema": "deploy-marker.v0"}, {"state": None}, {"state": "orphaned"},
-], ids=["null", "empty", "number", "list", "not-iso", "no-offset", "other-schema",
-        "no-state", "unknown-state"])
-def test_automerge_keeps_pausing_unless_applied_at_is_a_timestamp_on_a_running_marker(
-        monkeypatch, tmp_path, capsys, overrides):
-    content = json.loads(_applied_marker())
-    content.update(overrides)
-    content = {key: value for key, value in content.items() if value is not None}
-    passes = _automerge_cli_with_marker(monkeypatch, tmp_path, content=json.dumps(content))
-
-    assert merge_open_prs.main(["--automerge", "--json"]) == 0
-
-    assert passes == []
-    assert json.loads(capsys.readouterr().out)["repositories"][0]["reason"] == (
-        "DEPLOY_IN_PROGRESS")
-
-
-def test_automerge_pauses_on_a_running_marker_without_applied_at(
-        monkeypatch, tmp_path, capsys):
-    content = json.loads(_applied_marker())
-    del content["applied_at"]
-    passes = _automerge_cli_with_marker(monkeypatch, tmp_path, content=json.dumps(content))
-
-    assert merge_open_prs.main(["--automerge", "--json"]) == 0
-
-    assert passes == []
-    assert json.loads(capsys.readouterr().out)["repositories"][0]["reason"] == (
-        "DEPLOY_IN_PROGRESS")
-
-
-def test_a_failed_marker_that_recorded_applied_source_still_warns_as_failed(
-        monkeypatch, tmp_path, capsys, caplog):
-    content = _applied_marker(state="failed", failed_at="2020-01-01T07:00:12+00:00")
-    passes = _automerge_cli_with_marker(monkeypatch, tmp_path, content=content)
-    caplog.set_level(logging.INFO, logger=merge_open_prs.__name__)
-
-    assert merge_open_prs.main(["--automerge", "--json"]) == 0
-
-    assert passes == [["core-repo", "docs-repo"]]
-    capsys.readouterr()
-    warnings = [record.message for record in caplog.records
-                if record.levelno == logging.WARNING]
-    assert len(warnings) == 1 and "records a failed deploy" in warnings[0]
-
-
 @pytest.mark.parametrize("action", ["merge", "refresh", "review", "train_build", "train_member_merge"])
 def test_remote_deploy_intent_during_inspection_prevents_the_next_action(
         tmp_path, monkeypatch, action):
-    marker = tmp_path / "marker.json"
-    monkeypatch.setattr(merge_open_prs, "DEPLOY_MARKER_PATH", marker)
-    monkeypatch.setattr(merge_open_prs, "probe_deploy_lock", lambda: ("free", ""))
+    guard = FakeDeployGuard()
+    monkeypatch.setattr(merge_open_prs, "deploy_guard", guard)
     store = _queue_store(tmp_path)
     repository = _core_repo(tmp_path)
     if action in {"train_build", "train_member_merge"}:
@@ -3422,10 +3242,8 @@ def test_remote_deploy_intent_during_inspection_prevents_the_next_action(
 
     def inspect(*args, **kwargs):
         observed = original(*args, **kwargs)
-        marker.write_text(json.dumps({
-            "schema": "deploy-marker.v1", "state": "running", "origin": "remote-origin",
-            "plan_id": "remote-plan", "claimed_at": datetime.now(timezone.utc).isoformat(),  # noqa: UP017
-        }))
+        guard.fields = {"reason": "DEPLOY_IN_PROGRESS", "deploy": {
+            "origin": "remote-origin", "plan_id": "remote-plan"}}
         return observed
 
     setattr(gate, inspected_name, inspect)
@@ -3439,7 +3257,7 @@ def test_remote_deploy_intent_during_inspection_prevents_the_next_action(
 
 
 def test_automerge_runs_without_a_marker(monkeypatch, tmp_path, capsys, caplog):
-    passes = _automerge_cli_with_marker(monkeypatch, tmp_path, content=None)
+    passes = _automerge_cli_with_guard(monkeypatch, tmp_path, fields=None)
     caplog.set_level(logging.INFO, logger=merge_open_prs.__name__)
 
     assert merge_open_prs.main(["--automerge", "--json"]) == 0
@@ -9294,16 +9112,13 @@ def test_remote_intent_during_train_merge_settlement_stops_the_next_attempt(tmp_
     gate = _v2_election_gate({("train_member_merge", "core-repo", 1): {
         "ok": False, "code": "PR_MERGE_FAILED", "detail": {"mergeable": False}}})
     _election_pass(tmp_path, gate, store, policy="train-v2", clock=clock)
-    marker = tmp_path / "deploy-intent.json"
-    monkeypatch.setattr(merge_open_prs, "DEPLOY_MARKER_PATH", marker)
+    guard = FakeDeployGuard()
+    monkeypatch.setattr(merge_open_prs, "deploy_guard", guard)
     sleep = merge_open_prs.time.sleep
 
     def announce(seconds):
         sleep(seconds)
-        marker.write_text(json.dumps({
-            "schema": "deploy-marker.v1", "state": "running", "origin": "remote-origin",
-            "claimed_at": datetime.now(timezone.utc).isoformat(),  # noqa: UP017
-        }))
+        guard.fields = {"reason": "DEPLOY_IN_PROGRESS", "deploy": {"origin": "remote-origin"}}
 
     monkeypatch.setattr(merge_open_prs.time, "sleep", announce)
     summary = _election_pass(tmp_path, gate, store, policy="train-v2", clock=clock)
@@ -10518,8 +10333,8 @@ def test_a_deploy_yield_met_during_a_review_waits_for_it_and_keeps_the_train(
     store, gate = _train_beside_a_review(tmp_path)
     deploying = threading.Event()
     yielded = threading.Event()
-    marker = tmp_path / "deploy-marker.json"
-    monkeypatch.setattr(merge_open_prs, "DEPLOY_MARKER_PATH", marker)
+    guard = FakeDeployGuard()
+    monkeypatch.setattr(merge_open_prs, "deploy_guard", guard)
     original_intent = merge_open_prs._deploy_in_progress
 
     def deploy_intent():
@@ -10543,10 +10358,8 @@ def test_a_deploy_yield_met_during_a_review_waits_for_it_and_keeps_the_train(
         reviewed = original_review(repository, pr, head, base, executor_run, retry_of)
         gate.responses.pop(("train_inspect", "core-repo"))  # Both prefixes turn green.
         if intent == "marker":
-            marker.write_text(json.dumps({
-                "schema": "deploy-marker.v1", "state": "running", "origin": "remote-origin",
-                "plan_id": "mid-review", "claimed_at": datetime.now(timezone.utc).isoformat(),  # noqa: UP017
-            }))
+            guard.fields = {"reason": "DEPLOY_IN_PROGRESS", "deploy": {
+                "origin": "remote-origin", "plan_id": "mid-review"}}
         deploying.set()
         assert yielded.wait(timeout=5), "the pass must probe the deploy lock mid-review"
         returned.set()

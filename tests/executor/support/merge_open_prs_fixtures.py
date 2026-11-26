@@ -19,10 +19,9 @@ def _private_automerge_state(monkeypatch, tmp_path):
     directory.mkdir(mode=0o700)
     monkeypatch.setattr(merge_open_prs, "QueueStore",
                         lambda **kwargs: QUEUE_STORE_TYPE(directory / "automerge.json", **kwargs))
-    # The deploy marker on the machine running the suite must never
-    # pause a test's pass; the marker tests write their own here.
-    monkeypatch.setattr(merge_open_prs, "DEPLOY_MARKER_PATH",
-                        tmp_path / "deploy-state" / "marker.json")
+    # A deploy guard that a host set must never pause a test's pass; the deploy
+    # tests set a `FakeDeployGuard` of their own.
+    monkeypatch.setattr(merge_open_prs, "deploy_guard", None)
     original_status = review_followups.status
     private_journal = tmp_path / "followups"
     private_journal.mkdir(mode=0o700)
@@ -126,6 +125,37 @@ class FakeGateApplication:
             ("refresh", repository, pr),
             {"ok": True, "code": "PR_REFRESHED", "head_sha": "c" * 40},
         )
+
+LOCK_FREE = ("free", "")
+LOCK_HELD = ("held", "deployment holds the outer lock")
+LOCK_UNAVAILABLE = ("unavailable", "the outer deploy lock cannot be read")
+
+
+class FakeDeployGuard:
+    """A host's deploy guard that a test drives, and that records what the executor asked.
+
+    It answers what a test last set: *fields* for `in_progress`, *applied* for
+    `source_applied` and *lock* for `probe_lock`. A test flips one of them when its
+    deploy "arrives", as a host's guard would answer from then on.
+    """
+
+    def __init__(self, *, fields=None, applied=False, lock=LOCK_FREE):
+        self.fields = fields
+        self.applied = applied
+        self.lock = lock
+        self.asked = []
+
+    def in_progress(self):
+        self.asked.append("in_progress")
+        return self.fields
+
+    def source_applied(self):
+        self.asked.append("source_applied")
+        return self.applied
+
+    def probe_lock(self):
+        self.asked.append("probe_lock")
+        return self.lock
 
 def _queue_store(tmp_path, repositories=("core-repo", "docs-repo")):
     directory = tmp_path / "persistent-queue"
