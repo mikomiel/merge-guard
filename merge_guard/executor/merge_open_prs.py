@@ -99,6 +99,7 @@ from .automerge_queue import (
 from .ci import STRONGEST_PROFILE, TERMINAL_FAILURE_CONCLUSIONS
 from .contracts import (
     CLAIM_ERROR_CODES,
+    GIT_PATH,
     HOLD_LABEL,
     QUEUE_BACKPRESSURE_THRESHOLD,
     QUEUE_DONE,
@@ -113,7 +114,13 @@ from .contracts import (
     refusal_context,
 )
 from .policy import PolicyLoader, logins
-from .ports import DeployGuard, ExecutorOperations, ForgePort, OperationsFactory
+from .ports import (
+    DeployGuard,
+    ExecutorOperations,
+    ForgePort,
+    GitPort,
+    OperationsFactory,
+)
 
 # -- host seams -----------------------------------------------------------------
 # Each name below stands where the executor uses a behaviour that its host
@@ -122,7 +129,9 @@ from .ports import DeployGuard, ExecutorOperations, ForgePort, OperationsFactory
 # EXECUTOR_PORT_UNCONFIGURED and names itself in the refusal's ``seam``. Two
 # kinds answer instead of refusing, because their absence is a plain fact: the
 # deploy reads answer that no deploy is in flight, and the private review
-# answers that there is none.
+# answers that there is none. A third kind never lacks a value: `git_port`, below
+# `SubprocessGit`, holds the product's own git client until a host sets another,
+# and `_SIM_IDENT`, beside the preflight, holds the product's own commit identity.
 
 # The forge account that the executor acts as, and the operator's own account.
 # Only a `queue/high` label that the operator's account added counts. Unset (None
@@ -160,6 +169,54 @@ class DiffError(RuntimeError):
     """A diff between two revisions that git could not compute."""
 
 
+class SubprocessGit:
+    """The product's `ports.GitPort`: it runs git as a child process and reads one range.
+
+    `git_port` holds an instance until a host sets another object. `run` starts the program
+    of the argument list in the directory it is given and captures the text of both streams.
+    `diff_paths` runs the diff of one range through `run`, so a subclass that replaces `run`
+    changes how this diff runs too.
+    """
+
+    def run(self, argv: list[str], cwd: str | Path | None, /) -> subprocess.CompletedProcess[str]:
+        """Run *argv* in *cwd* and return the finished process, whatever its return code."""
+        return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False)
+
+    def diff_paths(self, checkout: str, before: str, after: str, /, *,
+                   merge_base: bool = False) -> set[str]:
+        """The paths that change from *before* to *after* in *checkout*, from one NUL-framed diff.
+
+        An empty *before*, or one that equals *after*, answers the empty set and runs no git:
+        it is an ordinary outcome, as for a branch that has no earlier revision. A return code
+        other than 0 raises DiffError, because the empty set would then stand for "could not
+        tell" and read as "this range changes nothing". The message is bounded: it shortens the
+        two revisions to 12 characters and keeps the first 200 characters of the text that git
+        printed. NUL framing keeps non-ASCII names and newlines in a name, and `--no-renames`
+        reports both sides of a rename.
+        """
+        if not before or before == after:
+            return set()
+        separator = "..." if merge_base else ".."
+        result = self.run(
+            [GIT_PATH, "-C", checkout, "diff", "--name-only", "--no-renames", "-z",
+             f"{before}{separator}{after}"],
+            None,
+        )
+        if result.returncode != 0:
+            raise DiffError(
+                f"git diff failed for {before[:12]}{separator}{after[:12]}: "
+                f"{(result.stderr or result.stdout).strip()[:200]}"
+            )
+        return {path for path in result.stdout.split("\0") if path}
+
+
+# The git client of the executor (see `ports.GitPort`). Every git call of this module runs
+# through it, and so do the changed paths of a pull request. It is never unset: until a host
+# sets another object, the product's own `SubprocessGit` runs the program that each argument
+# list names. A host sets it to an object that has `run` and `diff_paths`.
+git_port: GitPort = SubprocessGit()
+
+
 def load_catalog_document(path: Path | None = None) -> dict[str, Any]:
     """The repository catalog document at *path*, as a mapping.
 
@@ -194,12 +251,12 @@ def configure_policy(loader: PolicyLoader) -> None:
 
 def _diff_paths(checkout: str, before: str, after: str, *,
                 merge_base: bool = False) -> set[str]:
-    """The paths that change from *before* to *after* in *checkout*.
+    """The paths that change from *before* to *after* in *checkout*: what `git_port` answers.
 
     With *merge_base*, the diff runs from the merge base. A diff that git cannot
     compute raises DiffError.
     """
-    port_unconfigured("_diff_paths")
+    return git_port.diff_paths(checkout, before, after, merge_base=merge_base)
 
 
 def probe_deploy_lock() -> tuple[str, str]:
@@ -544,10 +601,8 @@ class _JournalPriorityFormatter(logging.Formatter):
 
 
 def _run(argv: list[str], cwd: str | None = None) -> tuple[int, str]:
-    """Run a command, returning (returncode, combined output)."""
-    proc = subprocess.run(
-        argv, cwd=cwd, capture_output=True, text=True, check=False
-    )
+    """Run a git call through `git_port`, returning (returncode, combined output)."""
+    proc = git_port.run(argv, cwd)
     return proc.returncode, (proc.stdout + proc.stderr).strip()
 
 
@@ -560,12 +615,12 @@ def _bounded_first_line(output: str, fallback: str) -> str:
 def _fresh_remote_main(cwd: str) -> tuple[str | None, str | None]:
     """Fetch canonical main and return its exact SHA or a bounded reason."""
     code, output = _run(
-        ["git", "fetch", "origin", "main:refs/remotes/origin/main"], cwd=cwd
+        [GIT_PATH, "fetch", "origin", "main:refs/remotes/origin/main"], cwd=cwd
     )
     if code != 0:
         reason = _bounded_first_line(output, "git fetch failed")
         return None, f"cannot fetch canonical main: {reason}"
-    code, output = _run(["git", "rev-parse", "origin/main"], cwd=cwd)
+    code, output = _run([GIT_PATH, "rev-parse", "origin/main"], cwd=cwd)
     sha = output.strip().lower()
     if code != 0 or not SHA_RE.fullmatch(sha):
         return None, "fresh canonical main did not resolve to one commit"
@@ -574,7 +629,7 @@ def _fresh_remote_main(cwd: str) -> tuple[str | None, str | None]:
 
 def _is_ancestor(cwd: str, ancestor: str, descendant: str) -> bool:
     code, _output = _run(
-        ["git", "merge-base", "--is-ancestor", ancestor, descendant], cwd=cwd
+        [GIT_PATH, "merge-base", "--is-ancestor", ancestor, descendant], cwd=cwd
     )
     return code == 0
 
@@ -757,15 +812,15 @@ def ensure_head_local(pull: Pull, cwd: str) -> bool:
     `changed_paths` and the preflight read `origin/<base>`, and a rewritten
     main is the operator's to accept.
     """
-    _run(["git", "fetch", "-q", "origin", f"refs/pull/{pull.number}/head"], cwd=cwd)
+    _run([GIT_PATH, "fetch", "-q", "origin", f"refs/pull/{pull.number}/head"], cwd=cwd)
     code, output = _run(
-        ["git", "fetch", "-q", "--refmap=", "origin",
+        [GIT_PATH, "fetch", "-q", "--refmap=", "origin",
          f"refs/heads/{pull.base_ref}:refs/remotes/origin/{pull.base_ref}"], cwd=cwd)
     if code != 0:
         raise RuntimeError(
             f"#{pull.number}: cannot fast-forward origin/{pull.base_ref}: "
             f"{_bounded_first_line(output, 'git fetch failed')}")
-    code, _ = _run(["git", "cat-file", "-e", f"{pull.head_sha}^{{commit}}"], cwd=cwd)
+    code, _ = _run([GIT_PATH, "cat-file", "-e", f"{pull.head_sha}^{{commit}}"], cwd=cwd)
     return code == 0
 
 
@@ -827,7 +882,7 @@ def conflicting_paths(pull: Pull, cwd: str) -> list[str]:
     if not pull.head_sha:
         return []
     code, out = _run(
-        ["git", "merge-tree", "--write-tree", "--name-only",
+        [GIT_PATH, "merge-tree", "--write-tree", "--name-only",
          f"origin/{pull.base_ref}", pull.head_sha],
         cwd=cwd,
     )
@@ -869,6 +924,10 @@ def _conflicted_names(out: str) -> list[str]:
 # simulation would then withhold a PR that would have landed.  Let the operator
 # read it and decide.
 
+# A host seam: the identity of the unreferenced commits that the simulation writes, as the `-c`
+# arguments of `git commit-tree`: `user.name` and `user.email`. A host sets the name on this
+# module to give those commits its own identity, and `_project` looks it up when it runs.
+# Until a host sets it, it holds a fixed synthetic identity. It is no policy key.
 _SIM_IDENT = [
     "-c", "user.name=merge-preflight",
     "-c", "user.email=merge-preflight@example.invalid",
@@ -917,7 +976,7 @@ def _merge_tree(base: str, head: str, cwd: str) -> tuple[MergeVerdict, str, list
     Accepts both OID lengths so this keeps working on a sha256 repository.
     """
     code, out = _run(
-        ["git", "merge-tree", "--write-tree", "--name-only", base, head], cwd=cwd
+        [GIT_PATH, "merge-tree", "--write-tree", "--name-only", base, head], cwd=cwd
     )
     lines = out.splitlines()
     tree = lines[0].strip() if lines else ""
@@ -938,7 +997,7 @@ def _project(base: str, head: str, tree: str, cwd: str) -> str:
     base that no longer reflects what has landed.
     """
     code, out = _run(
-        ["git", *_SIM_IDENT, "commit-tree", tree, "-p", base, "-p", head,
+        [GIT_PATH, *_SIM_IDENT, "commit-tree", tree, "-p", base, "-p", head,
          "-m", "merge preflight (simulated, unreferenced)"],
         cwd=cwd,
     )

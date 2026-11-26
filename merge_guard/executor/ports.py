@@ -46,6 +46,16 @@ takes a repository record and returns one, and `merge_open_prs.forge_for` calls 
 host sets it, `forge_for` refuses with `EXECUTOR_PORT_UNCONFIGURED` and names the seam
 `forge_factory`. The train takes its client from the `_backend_for` method of its host.
 
+`GitPort` is the git of the executor, and no part of that object either. The batch merge
+runs every git call through its `run`, and it reads the paths that a pull request changes from
+its `diff_paths`. A host sets `merge_open_prs.git_port` to an object that has both. Until a
+host sets it, that name holds the product's own `merge_open_prs.SubprocessGit`, so the executor
+never refuses for a missing git port. The executor writes `contracts.GIT_PATH` as the first
+item of every git argument list it builds, in the batch merge, the merge train and the
+clean-refresh check alike. A host that keeps git elsewhere maps that item in its own `run`.
+The merge train and the clean-refresh check run their calls with the `_runner` method of their
+host.
+
 This module holds types only, and it imports the standard library alone.
 """
 
@@ -447,6 +457,48 @@ class ForgePort(Protocol):
         `forge_status` on a queued row), and `total_count`, the number of rows. The executor
         compares failed job names only on a complete inventory. Any other answer reads as
         unknown.
+        """
+        ...
+
+
+@runtime_checkable
+class GitPort(Protocol):
+    """The git of the executor: how it runs a git call, and which paths a range of commits changes.
+
+    The batch merge takes the object from `merge_open_prs.git_port`. The executor passes every
+    argument by position, except *merge_base*, so each parameter is positional-only and a host
+    may name its own parameters as it likes.
+
+    The check is runtime-checkable so that a test can assert it on the object that a host sets.
+    It compares names, not signatures.
+    """
+
+    def run(self, argv: list[str], cwd: str | Path | None, /) -> subprocess.CompletedProcess[str]:
+        """Run the git argument list *argv* in *cwd*, and return the finished process.
+
+        The first item of *argv* is the git program. The executor writes `contracts.GIT_PATH`
+        there for every git call, so a host that keeps git elsewhere maps that item here. *cwd*
+        is None when the call names its own directory, as `git -C` does. A call that git
+        refuses is no error of `run`: the process comes back with its return code, and
+        `stdout` and `stderr` hold its text. A program that cannot start raises OSError.
+        """
+        ...
+
+    def diff_paths(
+        self, checkout: str, before: str, after: str, /, *, merge_base: bool = False
+    ) -> set[str]:
+        """The paths that change from *before* to *after* in the checkout *checkout*.
+
+        With *merge_base*, the range is `before...after`: the paths that a pull request adds
+        to its base. Without it, the range is `before..after`: the paths that moved from one
+        revision to the other. A rename gives both of its paths. A path keeps its non-ASCII
+        characters and its newlines.
+
+        An empty *before*, or a *before* equal to *after*, is an ordinary outcome: the answer
+        is the empty set, and no git call runs. A diff that git cannot compute raises
+        `merge_open_prs.DiffError`. The empty set never stands for "could not tell", because
+        the executor reads it as "this range changes nothing", and a pull request that changes
+        nothing looks independent of every other.
         """
         ...
 

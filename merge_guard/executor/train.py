@@ -78,7 +78,8 @@ from .ports import ForgePort
 # supplies. A host sets the name on this module, and every caller looks it up
 # when it runs. Unset, it only traces. The train reaches the forge through the
 # `_backend_for` method of its host (see `TrainOperationsMixin`), not through a
-# seam of this module.
+# seam of this module. `_TRAIN_IDENT`, below, is a second kind of seam: it always
+# holds a value, and a host replaces that value.
 
 
 def _lock_phase(phase: str) -> None:
@@ -119,8 +120,24 @@ _CLOSE_REASON_RE = re.compile(r"[A-Za-z0-9_#:,. -]{1,200}\Z")
 # lost (`merge_open_prs.TRAIN_OWNER_LOST`); the code names which loss it read.
 _TRAIN_OWNER_LOST_CLOSE_RE = re.compile(
     r"TRAIN_OWNER_CI_LOST: CI_RUN_(?:CANCELED|SKIPPED|MISSING|FAILED)\Z")
-# A fixed identity: the managed checkout carries no committer of its own.
+# A host seam: the identity of every train commit, as the `-c` arguments of the `git
+# commit-tree` call that writes it: `user.name` and `user.email`. The checkout carries no
+# committer of its own. A host sets the name on this module to use its own identity. The build
+# and the check of a train chain look it up when they run, and the check reads only those two
+# settings (`_train_identity`), so a chain that carries any other identity is invalid. Until a
+# host sets it, it holds a fixed synthetic identity. It is no policy key.
 _TRAIN_IDENT = ["-c", "user.name=merge-train", "-c", "user.email=merge-train@example.invalid"]
+
+
+def _train_identity() -> list[str | None]:
+    """The name and the email of `_TRAIN_IDENT`, twice: author, then committer.
+
+    It is what `git show --format=%an%n%ae%n%cn%n%ce` prints for a commit that `git
+    commit-tree` wrote under `_TRAIN_IDENT`. A seam that leaves out the name or the email
+    gives None, which no commit carries, so every chain then reads as invalid.
+    """
+    settings = dict(item.split("=", 1) for item in _TRAIN_IDENT if "=" in item)
+    return [settings.get("user.name"), settings.get("user.email")] * 2
 
 
 def _train_branch_parts(branch: str) -> tuple[str, dict[str, str | None]] | None:
@@ -1912,7 +1929,7 @@ class TrainOperationsMixin:
                 [GIT_PATH, "show", "-s", "--format=%an%n%ae%n%cn%n%ce", candidate],
                 context.cwd, "TRAIN_INVALID",
             ).strip().splitlines()
-            if ident != ["merge-train", "merge-train@example.invalid"] * 2:
+            if ident != _train_identity():
                 fail("TRAIN_INVALID")
             tree, conflicts = self._auto_merge(context.cwd, before, str(member["head"]))
             if conflicts or self._train_tree(context, candidate) != tree:

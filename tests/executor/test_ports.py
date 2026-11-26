@@ -5,10 +5,16 @@ from `forge_for`, which returns what `merge_open_prs.forge_factory` builds for t
 The merge train takes it from the `_backend_for` method of its host. The executor reads a status
 only through the port's `http_status` and `response_is_2xx` and never parses a result itself, so
 each test below gives the port a verdict that the text of the result contradicts.
+
+The git port has the same shape. `GitPort` names the two members that the executor calls on its
+git client, and `merge_open_prs.git_port` holds the product's own client until a host sets another.
+The tests of the git port run real git in a temporary repository. A test that scripts the answer
+instead checks the argument list that the client runs and the text of an error.
 """
 
 from __future__ import annotations
 
+import ast
 import inspect
 import json
 import subprocess
@@ -16,9 +22,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from gitfixtures import commit_file, git, make_origin, rev_parse
 
 from merge_guard.executor import contracts, merge_open_prs, train
-from merge_guard.executor.ports import ForgePort
+from merge_guard.executor.ports import ForgePort, GitPort
 
 # The methods of the port, and its one data member.
 METHODS = frozenset({
@@ -384,3 +391,409 @@ def test_a_listing_status_other_than_200_from_the_port_parks_the_build(tmp_path,
     assert _refusal(caught.value) == (
         "TRAIN_BUILD_FAILED", {"step": "owner_lookup_unavailable", "park": True})
     assert forge.asked == ["http_status"]
+
+
+# -- the git port -----------------------------------------------------------------
+
+GIT_METHODS = frozenset({"run", "diff_paths"})
+HOST_IDENTITY = ["-c", "user.name=Host Name", "-c", "user.email=host@example.invalid"]
+EXECUTOR_SOURCES = sorted(Path(contracts.__file__).parent.glob("*.py"))
+
+
+class _Git(merge_open_prs.SubprocessGit):
+    """The product's git client, with a record of each call that it was asked to run.
+
+    Given an *answer*, it returns that and starts no process. Without one, each call runs for real.
+    """
+
+    def __init__(self, answer=None):
+        self.answer = answer
+        self.calls = []
+
+    def run(self, argv, cwd, /):
+        self.calls.append((list(argv), cwd))
+        return super().run(argv, cwd) if self.answer is None else self.answer
+
+
+class _HostGit:
+    """A git port that a host supplies: it answers from a script and starts no process."""
+
+    def __init__(self):
+        self.asked = []
+
+    def run(self, argv, cwd, /):
+        self.asked.append(("run", list(argv), cwd))
+        return _finished(0, stdout="out\n", stderr="err\n")
+
+    def diff_paths(self, checkout, before, after, /, *, merge_base=False):
+        self.asked.append(("diff_paths", checkout, before, after, merge_base))
+        return {"changed.txt"}
+
+
+class _GitTrainHost(train.TrainOperationsMixin):
+    """The merge train as a host builds it, with a `_run` that starts real git and one fixed chain.
+
+    The chain is one member. Its candidate is the head that the train check is asked about,
+    and the merge of the member gives the tree that the test passes in.
+    """
+
+    def __init__(self, base, member_head, tree):
+        self.base, self.member_head, self.tree = base, member_head, tree
+
+    def _run(self, argv, cwd, code):
+        finished = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False)
+        if finished.returncode != 0:
+            raise contracts.GateError(code)
+        return finished.stdout
+
+    def _train_chain(self, context, branch, head):
+        return self.base, [{"pr": MEMBER_PR, "head": self.member_head, "candidate": head}]
+
+    def _auto_merge(self, cwd, before, head):
+        return self.tree, []
+
+
+def _shape(function):
+    """The parameters of *function* after `self`, as (name, kind, default)."""
+    parameters = list(inspect.signature(function).parameters.values())[1:]
+    return [(parameter.name, parameter.kind, parameter.default) for parameter in parameters]
+
+
+def _git_stub(without=None):
+    """An object with the members of the git port and no other, less the one that *without* names."""
+    methods = {name: lambda self, *arguments, **keywords: None for name in GIT_METHODS - {without}}
+    return type("GitStub", (), methods)()
+
+
+def _pull_with_head(head_sha):
+    return merge_open_prs.Pull(number=7, title="a change", head_ref="task/change", head_sha=head_sha,
+                               base_ref="main", labels=(), is_draft=False)
+
+
+def _subcommand(argv):
+    """The git subcommand of *argv*: the first item after the program that is no global option."""
+    items = iter(argv[1:])
+    for item in items:
+        if item not in {"-C", "-c"}:
+            return item
+        next(items)
+    raise AssertionError(f"no git subcommand in {argv}")
+
+
+def _clear_identity_env(monkeypatch):
+    """git takes an author and a committer from these variables before it reads any `-c` setting."""
+    for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _commit_identity(repo, commit):
+    """The author name, author email, committer name and committer email of *commit*."""
+    return git(["show", "-s", "--format=%an%n%ae%n%cn%n%ce", commit], repo).stdout.strip().splitlines()
+
+
+def test_the_git_port_declares_exactly_these_members():
+    assert _methods(GitPort) == GIT_METHODS
+    assert set(GitPort.__annotations__) == set()
+
+
+def test_an_object_with_every_member_satisfies_the_git_port():
+    assert isinstance(_git_stub(), GitPort)
+
+
+@pytest.mark.parametrize("name", sorted(GIT_METHODS))
+def test_an_object_without_a_member_does_not_satisfy_the_git_port(name):
+    assert not isinstance(_git_stub(without=name), GitPort)
+
+
+def test_the_product_git_client_satisfies_the_port_and_is_the_default():
+    assert isinstance(merge_open_prs.SubprocessGit(), GitPort)
+    assert type(merge_open_prs.git_port) is merge_open_prs.SubprocessGit
+
+
+def test_the_git_port_takes_every_argument_by_position_except_merge_base():
+    """A host may name its parameters as it likes, because the executor passes them by position."""
+    positional, keyword, none = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.KEYWORD_ONLY,
+                                 inspect.Parameter.empty)
+    assert _shape(GitPort.run) == [("argv", positional, none), ("cwd", positional, none)]
+    assert _shape(GitPort.diff_paths) == [
+        ("checkout", positional, none), ("before", positional, none), ("after", positional, none),
+        ("merge_base", keyword, False)]
+
+
+@pytest.mark.parametrize("name", sorted(GIT_METHODS))
+def test_the_product_git_client_has_the_shape_that_the_port_declares(name):
+    assert _shape(getattr(merge_open_prs.SubprocessGit, name)) == _shape(getattr(GitPort, name))
+
+
+def test_the_product_git_client_returns_a_call_that_git_refuses(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))  # no repository above the test
+
+    finished = merge_open_prs.SubprocessGit().run([contracts.GIT_PATH, "rev-parse", "--git-dir"], tmp_path)
+
+    assert finished.returncode != 0
+    assert isinstance(finished.stderr, str)
+    assert finished.stderr.strip()
+
+
+def test_the_product_git_client_raises_for_a_program_that_cannot_start(tmp_path):
+    with pytest.raises(OSError):
+        merge_open_prs.SubprocessGit().run([str(tmp_path / "no-such-git"), "status"], None)
+
+
+# -- the changed paths of a range: the argument list and the text of an error -----
+
+
+@pytest.mark.parametrize(("merge_base", "separator"), [(False, ".."), (True, "...")])
+def test_diff_paths_runs_one_nul_framed_name_only_diff_of_the_range(merge_base, separator):
+    client = _Git(_finished(0, stdout="a.txt\0dir/b.txt\0"))
+
+    paths = client.diff_paths("the-checkout", BASE, HEAD, merge_base=merge_base)
+
+    assert paths == {"a.txt", "dir/b.txt"}
+    assert client.calls == [([contracts.GIT_PATH, "-C", "the-checkout", "diff", "--name-only",
+                              "--no-renames", "-z", f"{BASE}{separator}{HEAD}"], None)]
+
+
+def test_diff_paths_reads_a_diff_with_no_output_as_no_change():
+    client = _Git(_finished(0))
+
+    assert client.diff_paths("the-checkout", BASE, HEAD) == set()
+    assert len(client.calls) == 1  # git ran: the empty set is its answer, not a short cut
+
+
+@pytest.mark.parametrize("merge_base", [False, True])
+@pytest.mark.parametrize(("before", "after"), [("", HEAD), ("", ""), (HEAD, HEAD)],
+                         ids=["no-before", "no-revision", "unchanged"])
+def test_diff_paths_answers_the_empty_set_without_running_git(before, after, merge_base):
+    client = _Git(_finished(128, stderr="a call that must not happen"))
+
+    assert client.diff_paths("the-checkout", before, after, merge_base=merge_base) == set()
+    assert client.calls == []
+
+
+def test_diff_paths_raises_diff_error_with_a_bounded_message():
+    client = _Git(_finished(128, stderr="e" * 500, stdout="stdout is read only when stderr is empty"))
+
+    with pytest.raises(merge_open_prs.DiffError) as caught:
+        client.diff_paths("the-checkout", "1" * 40, "2" * 40, merge_base=True)
+
+    assert str(caught.value) == f"git diff failed for {'1' * 12}...{'2' * 12}: {'e' * 200}"
+
+
+def test_diff_paths_names_stdout_when_stderr_is_empty():
+    client = _Git(_finished(1, stdout="  what git printed  \n"))
+
+    with pytest.raises(merge_open_prs.DiffError) as caught:
+        client.diff_paths("the-checkout", "1" * 40, "2" * 40)
+
+    assert str(caught.value) == f"git diff failed for {'1' * 12}..{'2' * 12}: what git printed"
+
+
+def test_diff_paths_never_returns_the_paths_of_a_diff_that_failed():
+    client = _Git(_finished(1, stdout="a.txt\0"))
+
+    with pytest.raises(merge_open_prs.DiffError):
+        client.diff_paths("the-checkout", BASE, HEAD)
+
+
+# -- the changed paths of a range, on real git ------------------------------------
+
+
+def test_diff_paths_keeps_a_non_ascii_name_and_a_newline_in_a_name(tmp_path):
+    repo = make_origin(tmp_path).clone
+    before = rev_parse(repo)
+    names = ["zażółć.txt", "line\nbreak.txt", "dir/sub dir/plain.txt"]
+    for name in names:
+        after = commit_file(repo, name, "content\n", "add one path")
+
+    assert merge_open_prs.SubprocessGit().diff_paths(str(repo), before, after) == set(names)
+
+
+def test_diff_paths_reports_both_paths_of_a_rename_and_a_path_that_was_deleted(tmp_path):
+    repo = make_origin(tmp_path).clone
+    commit_file(repo, "old/name.txt", "enough content for git to read the move as a rename\n" * 6, "add")
+    commit_file(repo, "gone.txt", "a path that is deleted below\n", "add")
+    before = rev_parse(repo)
+    (repo / "new").mkdir()
+    git(["mv", "old/name.txt", "new/name.txt"], repo)
+    git(["rm", "-q", "gone.txt"], repo)
+    git(["commit", "-q", "-m", "move one path and delete another"], repo)
+    after = rev_parse(repo)
+
+    # The premise: unless `--no-renames` says otherwise, git names only the new side of a rename.
+    assert git(["diff", "--name-only", f"{before}..{after}"], repo).stdout.split() == [
+        "gone.txt", "new/name.txt"]
+    assert merge_open_prs.SubprocessGit().diff_paths(str(repo), before, after) == {
+        "old/name.txt", "new/name.txt", "gone.txt"}
+
+
+def test_diff_paths_reads_the_range_from_the_merge_base_or_from_the_tips(tmp_path):
+    repo = make_origin(tmp_path).clone
+    git(["checkout", "-q", "-b", "side"], repo)
+    side = commit_file(repo, "feature.txt", "feature\n", "the work of the pull request")
+    git(["checkout", "-q", "main"], repo)
+    main = commit_file(repo, "other.txt", "other\n", "later work on main")
+    client = merge_open_prs.SubprocessGit()
+
+    # What the pull request adds to its base, then every path that differs between the two tips.
+    assert client.diff_paths(str(repo), main, side, merge_base=True) == {"feature.txt"}
+    assert client.diff_paths(str(repo), main, side) == {"feature.txt", "other.txt"}
+
+
+def test_diff_paths_answers_the_empty_set_for_commits_that_change_no_path(tmp_path):
+    repo = make_origin(tmp_path).clone
+    before = rev_parse(repo)
+    git(["commit", "-q", "--allow-empty", "-m", "no change"], repo)
+
+    assert merge_open_prs.SubprocessGit().diff_paths(str(repo), before, rev_parse(repo)) == set()
+
+
+def test_diff_paths_raises_diff_error_for_a_revision_that_names_no_object(tmp_path):
+    repo = make_origin(tmp_path).clone
+    before, missing = rev_parse(repo), "c" * 40
+
+    with pytest.raises(merge_open_prs.DiffError) as caught:
+        merge_open_prs.SubprocessGit().diff_paths(str(repo), before, missing)
+
+    prefix = f"git diff failed for {before[:12]}..{missing[:12]}: "
+    assert str(caught.value).startswith(prefix)
+    assert 0 < len(str(caught.value)) - len(prefix) <= 200  # what git printed, bounded
+
+
+def test_diff_paths_raises_diff_error_outside_a_repository(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))  # no repository above the test
+
+    with pytest.raises(merge_open_prs.DiffError):
+        merge_open_prs.SubprocessGit().diff_paths(str(tmp_path), BASE, HEAD)
+
+
+# -- the seam of the batch merge --------------------------------------------------
+
+
+def test_a_host_git_port_replaces_the_product_client_for_every_git_call(monkeypatch):
+    host = _HostGit()
+    monkeypatch.setattr(merge_open_prs, "git_port", host)
+    status = [contracts.GIT_PATH, "status"]
+
+    assert isinstance(host, GitPort)
+    assert merge_open_prs._diff_paths("the-checkout", BASE, HEAD, merge_base=True) == {"changed.txt"}
+    assert merge_open_prs._run(status, "the-directory") == (0, "out\nerr")
+    assert merge_open_prs._run(status) == (0, "out\nerr")
+    assert host.asked == [("diff_paths", "the-checkout", BASE, HEAD, True),
+                          ("run", status, "the-directory"), ("run", status, None)]
+
+
+def test_the_changed_paths_of_a_pull_come_from_the_port_over_the_range_from_its_merge_base(monkeypatch):
+    host = _HostGit()
+    monkeypatch.setattr(merge_open_prs, "git_port", host)
+
+    assert merge_open_prs.changed_paths(_pull_with_head(HEAD), "the-checkout") == {"changed.txt"}
+    assert host.asked == [("diff_paths", "the-checkout", "origin/main", HEAD, True)]
+
+
+def test_a_diff_that_git_refuses_stops_the_changed_paths_of_a_pull(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))  # no repository above the test
+
+    with pytest.raises(RuntimeError, match="#7: cannot diff against its base: git diff failed for origin/main"):
+        merge_open_prs.changed_paths(_pull_with_head(HEAD), str(tmp_path))
+
+
+def test_a_diff_that_git_refuses_does_not_park_a_head_as_adding_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))  # no repository above the test
+
+    assert merge_open_prs._head_adds_nothing(
+        _repository(tmp_path), {"head_sha": HEAD, "base_sha": BASE}) is False
+
+
+# -- one program for every git call -----------------------------------------------
+
+
+def test_every_git_call_of_the_batch_merge_runs_through_the_port_under_one_program(tmp_path, monkeypatch):
+    repo = make_origin(tmp_path).clone
+    base = rev_parse(repo)
+    git(["checkout", "-q", "-b", "side"], repo)
+    head = commit_file(repo, "feature.txt", "feature\n", "the head of the pull request")
+    git(["checkout", "-q", "main"], repo)
+    client = _Git()
+    monkeypatch.setattr(merge_open_prs, "git_port", client)
+    pull, cwd = _pull_with_head(head), str(repo)
+
+    assert merge_open_prs._fresh_remote_main(cwd) == (base, None)
+    assert merge_open_prs._is_ancestor(cwd, base, head)
+    assert merge_open_prs.ensure_head_local(pull, cwd)
+    assert merge_open_prs.changed_paths(pull, cwd) == {"feature.txt"}
+    assert merge_open_prs.conflicting_paths(pull, cwd) == []
+    verdict, tree, _conflicted = merge_open_prs._merge_tree(base, head, cwd)
+    assert verdict is merge_open_prs.MergeVerdict.CLEAN
+    assert merge_open_prs._project(base, head, tree, cwd)
+
+    assert {argv[0] for argv, _cwd in client.calls} == {contracts.GIT_PATH}
+    assert {_subcommand(argv) for argv, _cwd in client.calls} == {
+        "fetch", "rev-parse", "merge-base", "cat-file", "diff", "merge-tree", "commit-tree"}
+
+
+@pytest.mark.parametrize("source", EXECUTOR_SOURCES, ids=lambda path: path.name)
+def test_no_argument_list_of_the_executor_starts_with_a_literal_git(source):
+    """The argument lists write `contracts.GIT_PATH`, so that one rule names the git program."""
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    literal = [node.lineno for node in ast.walk(tree)
+               if isinstance(node, ast.List) and node.elts
+               and isinstance(node.elts[0], ast.Constant) and isinstance(node.elts[0].value, str)
+               and Path(node.elts[0].value).name == "git"]
+
+    assert literal == []
+
+
+# -- the identity of the commits that the executor writes -------------------------
+
+
+def test_the_preflight_commits_under_the_identity_of_its_seam(tmp_path, monkeypatch):
+    _clear_identity_env(monkeypatch)
+    repo = make_origin(tmp_path).clone
+    base = rev_parse(repo)
+    git(["checkout", "-q", "-b", "side"], repo)
+    head = commit_file(repo, "feature.txt", "feature\n", "the head of the pull request")
+    tree, cwd = rev_parse(repo, "HEAD^{tree}"), str(repo)
+
+    default = merge_open_prs._project(base, head, tree, cwd)
+    assert _commit_identity(repo, default) == ["merge-preflight", "merge-preflight@example.invalid"] * 2
+
+    monkeypatch.setattr(merge_open_prs, "_SIM_IDENT", HOST_IDENTITY)
+
+    hosted = merge_open_prs._project(base, head, tree, cwd)
+    assert _commit_identity(repo, hosted) == ["Host Name", "host@example.invalid"] * 2
+
+
+def test_the_merge_train_commits_and_checks_under_the_identity_of_its_seam(tmp_path, monkeypatch):
+    _clear_identity_env(monkeypatch)
+    repo = make_origin(tmp_path).clone
+    base = rev_parse(repo)
+    head = commit_file(repo, "feature.txt", "feature\n", "the head of the member")
+    tree = rev_parse(repo, "HEAD^{tree}")
+    host, context = _GitTrainHost(base, head, tree), _context(repo)
+
+    default = host._train_link(context, base, MEMBER_PR, head, tree=tree)
+    assert _commit_identity(repo, default) == ["merge-train", "merge-train@example.invalid"] * 2
+    assert host._train_cleanup_chain(context, FAMILY, default)[0] == base
+
+    monkeypatch.setattr(train, "_TRAIN_IDENT", HOST_IDENTITY)
+
+    hosted = host._train_link(context, base, MEMBER_PR, head, tree=tree)
+    assert _commit_identity(repo, hosted) == ["Host Name", "host@example.invalid"] * 2
+    assert host._train_cleanup_chain(context, FAMILY, hosted)[0] == base
+    with pytest.raises(contracts.GateError) as caught:  # a chain from before the seam changed
+        host._train_cleanup_chain(context, FAMILY, default)
+    assert _refusal(caught.value)[0] == "TRAIN_INVALID"
+
+
+@pytest.mark.parametrize(("seam", "expected"), [
+    (["-c", "user.name=merge-train", "-c", "user.email=merge-train@example.invalid"],
+     ["merge-train", "merge-train@example.invalid"] * 2),
+    (HOST_IDENTITY, ["Host Name", "host@example.invalid"] * 2),
+    (["-c", "user.name=Only Name"], ["Only Name", None] * 2),
+    ([], [None, None] * 2),
+], ids=["default", "host", "no-email", "empty"])
+def test_the_train_identity_is_read_from_its_seam(monkeypatch, seam, expected):
+    monkeypatch.setattr(train, "_TRAIN_IDENT", seam)
+
+    assert train._train_identity() == expected

@@ -454,8 +454,6 @@ from merge_guard.executor import contracts, merge_open_prs as mop, train
 
 tmp = Path("unused-checkout")
 repository = mop.Repository("core-repo", tmp, "forgejo", "acme/core-repo")
-pull = mop.Pull(number=7, title="change", head_ref="task/change", head_sha="a" * 40,
-                base_ref="main", labels=(), is_draft=False)
 answers = {}
 for key, source in json.loads(sys.argv[2]).items():
     try:
@@ -473,11 +471,6 @@ REFUSING_SEAMS = [
     ("load_repositories", "merge_open_prs", "load_catalog_document",
      'mop.load_repositories(tmp / "catalog")'),
     ("main", "merge_open_prs", "load_catalog_document", 'mop.main(["--dry-run"])'),
-    ("_diff_paths", "merge_open_prs", "_diff_paths",
-     'mop._diff_paths(str(tmp), "b" * 40, "a" * 40, merge_base=True)'),
-    ("changed_paths", "merge_open_prs", "_diff_paths", "mop.changed_paths(pull, str(tmp))"),
-    ("_head_adds_nothing", "merge_open_prs", "_diff_paths",
-     'mop._head_adds_nothing(repository, {"head_sha": "a" * 40, "base_sha": "b" * 40})'),
     # `forge_for` is the accessor of the seam `forge_factory`, as `_operations` is of `operations_factory`.
     ("forge_for", "merge_open_prs", "forge_factory", "mop.forge_for(repository)"),
     ("operations_factory", "merge_open_prs", "operations_factory", "mop._operations()"),
