@@ -81,7 +81,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from enum import StrEnum
@@ -120,6 +120,7 @@ from .ports import (
     ExecutorOperations,
     ForgePort,
     GitPort,
+    JournalPort,
     OperationsFactory,
 )
 
@@ -132,7 +133,8 @@ from .ports import (
 # deploy reads answer that no deploy is in flight, and the private review
 # answers that there is none. A third kind never lacks a value: `git_port`, below
 # `SubprocessGit`, holds the product's own git client until a host sets another,
-# `clock_port`, below `SystemClock`, holds the product's own clock likewise, and
+# `clock_port`, below `SystemClock`, holds the product's own clock likewise,
+# `journal_port`, below `StreamJournal`, holds the product's own journal likewise, and
 # `_SIM_IDENT`, beside the preflight, holds the product's own commit identity.
 
 # The forge account that the executor acts as, and the operator's own account.
@@ -641,6 +643,42 @@ class _JournalPriorityFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         priority = _SYSLOG_PRIORITY.get(record.levelno, 6)
         return f"<{priority}>{super().format(record)}"
+
+
+class StreamJournal:
+    """The product's `ports.JournalPort`: log lines on stderr, and the summary on stdout.
+
+    `journal_port` holds an instance until a host sets another object. Each member reads the
+    environment and builds its stream handler when it is called, and the instance keeps none of
+    them, so a test that sets `JOURNAL_STREAM` or replaces a stream after the module loads is obeyed.
+    """
+
+    def log_handler(self, level_prefix: bool, /) -> logging.Handler:
+        """A handler on the standard error stream whose lines read `LEVEL message`.
+
+        Each line carries the syslog priority in front, `<N>LEVEL message`, when `JOURNAL_STREAM` is
+        set and not empty, or when *level_prefix* is true. systemd sets that variable for a process
+        whose standard error stream is the journal, and journald reads the priority off the line. A
+        terminal or a file keeps the plain form.
+        """
+        formatter = (_JournalPriorityFormatter("%(levelname)s %(message)s")
+                     if (os.environ.get("JOURNAL_STREAM") or level_prefix)
+                     else logging.Formatter("%(levelname)s %(message)s"))
+        handler = logging.StreamHandler()
+        handler.setFormatter(formatter)
+        return handler
+
+    def write_summary(self, payload: Mapping[str, Any], /, *, indent: int | None) -> None:
+        """Print *payload* as one JSON document on the standard output stream, laid out by *indent*."""
+        print(json.dumps(payload, indent=indent))
+
+
+# The journal of the executor (see `ports.JournalPort`): the handler of the log lines of an `--automerge`
+# run, and the writer of the summary that a run ends with. `main` looks it up when it runs. The results of
+# `--queue-show`, `--unpark`, `--unpark-all`, `--reopen-review` and `--reopen-review-all` are no summary,
+# and they do not go through it. It is never unset: until a host sets another object, the product's own
+# `StreamJournal` answers. A host sets it to an object that has `log_handler` and `write_summary`.
+journal_port: JournalPort = StreamJournal()
 
 
 def _run(argv: list[str], cwd: str | None = None) -> tuple[int, str]:
@@ -5630,12 +5668,8 @@ def main(argv: list[str] | None = None) -> int:
         return _queue_command(args)
 
     if args.automerge:
-        formatter = (_JournalPriorityFormatter("%(levelname)s %(message)s")
-                     if (os.environ.get("JOURNAL_STREAM") or args.level_prefix)
-                     else logging.Formatter("%(levelname)s %(message)s"))
-        handler = logging.StreamHandler()
-        handler.setFormatter(formatter)
-        logging.basicConfig(level=logging.INFO, handlers=[handler])
+        logging.basicConfig(level=logging.INFO,
+                            handlers=[journal_port.log_handler(args.level_prefix)])
 
     if args.automerge and (
         args.dry_run
@@ -5749,7 +5783,7 @@ def main(argv: list[str] | None = None) -> int:
             ),
         }
         LOGGER.info("automerge result %s", json.dumps(payload, separators=(",", ":")))
-        print(json.dumps(payload, indent=2) if args.json else json.dumps(payload))
+        journal_port.write_summary(payload, indent=2 if args.json else None)
         return worst
     for repository in selected:
         if not args.json:
@@ -5786,7 +5820,7 @@ def main(argv: list[str] | None = None) -> int:
         payload = {"repositories": summaries}
         if args.automerge:
             LOGGER.info("automerge result %s", json.dumps(payload, separators=(",", ":")))
-        print(json.dumps(payload, indent=2))
+        journal_port.write_summary(payload, indent=2)
     return worst
 
 

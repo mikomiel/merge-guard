@@ -85,11 +85,25 @@ A pass that is given its own `now` takes its deadlines and the stamps of its wai
 of its own start and end, and the time that the executor was down, stay on `clock_port`. The lock of a pass
 keeps the `clock` and the `sleep` that `LeasePort.executor_lock` is given, and this port does not name them.
 
+`JournalPort` is the journal of the executor, and no part of that object either. Its `log_handler` gives the
+handler that carries the log lines of an `--automerge` run, and its `write_summary` writes the summary that a
+run ends with: the one of `--automerge`, and the one of the batch merge under `--json`. A host sets
+`merge_open_prs.journal_port` to an object that has both. Until a host sets it, that name holds the product's
+own `merge_open_prs.StreamJournal`, so the executor never refuses for a missing journal: it logs to the
+standard error stream, with the syslog priority prefix that journald reads when `JOURNAL_STREAM` is set or the
+operator passes `--level-prefix`, and it prints the summary on the standard output stream. The command asks
+for the handler once per `--automerge` run, before it reads the catalog, and writes the summary once, when the
+run has its result: a run that cannot read its catalog writes none. The tag that `--executor-run` names is no
+part of the journal. It reaches this port only as the `executor_run` key of the `--automerge` summary, so the
+port has no member for it. The results of `--queue-show`, `--unpark`, `--unpark-all`, `--reopen-review` and
+`--reopen-review-all` are no summary, and they do not go through it.
+
 This module holds types only, and it imports the standard library alone.
 """
 
 from __future__ import annotations
 
+import logging
 import subprocess
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
@@ -683,6 +697,46 @@ class ClockPort(Protocol):
         readings, so a `sleep` that returns without advancing that clock keeps the loop spinning. A host that
         steps its own clock advances `monotonic` here. The batch merge also sleeps here, for a few seconds,
         when the forge has not yet computed the mergeability of a pull request, and then asks again.
+        """
+        ...
+
+
+@runtime_checkable
+class JournalPort(Protocol):
+    """The journal of the executor: the handler of its log lines, and the writer of the summary of a run.
+
+    The command takes the object from `merge_open_prs.journal_port`, and it looks the name up when it
+    runs. The executor passes every argument by position, except *indent*, so each other parameter is
+    positional-only and a host may name its own parameters as it likes.
+
+    The check is runtime-checkable so that a test can assert it on the object that a host sets. It
+    compares names, not signatures.
+    """
+
+    def log_handler(self, level_prefix: bool, /) -> logging.Handler:
+        """The handler that carries the log lines of an `--automerge` run.
+
+        The command asks once per run, before it reads the catalog, and installs the answer with
+        `logging.basicConfig(level=logging.INFO, handlers=[handler])`. The handler decides where a line goes,
+        and its formatter decides the form of the line: `basicConfig` gives a handler that has no formatter
+        the default form `%(levelname)s:%(name)s:%(message)s`. It installs nothing while the root logger
+        already has a handler, and the answer is then unused. *level_prefix* is true when the operator passed
+        `--level-prefix`, which asks for the syslog priority prefix `<N>` in front of each line even where
+        the host would not add it on its own. The executor reads no environment variable for this: whether
+        the standard error stream is a journal is for the answer to tell.
+        """
+        ...
+
+    def write_summary(self, payload: Mapping[str, Any], /, *, indent: int | None) -> None:
+        """Write the summary of one run, a mapping of JSON values.
+
+        The command calls it once, when the run has its result. The summary of an `--automerge` run holds
+        `repositories`, one summary for each repository, `executor_run`, the tag that names the run, and
+        `ok`. The summary of a batch merge under `--json` holds `repositories` alone, and a batch merge
+        without `--json` writes none. *indent* is the argument that `json.dumps` takes: 2 when the operator
+        passed `--json`, and None for the single compact line of an `--automerge` run without it. An
+        `--automerge` run has logged the same summary as its `automerge result` record before it calls, so a
+        host that writes the summary elsewhere loses no journal line.
         """
         ...
 

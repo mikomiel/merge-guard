@@ -28,6 +28,13 @@ object. Each site that once read `time` runs in two worlds: with a host port tha
 `time` of `merge_open_prs` fails on every read, and with the product's port after a test has replaced
 that `time`. A pass on a stepped clock drives each wait of the queue to its bound, and a scan of the syntax
 tree finds any read of a clock, or any sleep, that does not go through the port.
+
+The journal port has the same shape. `JournalPort` names the two members that the executor calls to write its
+output, and `merge_open_prs.journal_port` holds the product's own `StreamJournal` until a host sets another
+object. The output of the product is pinned as literal text: the log lines under each way to ask for the
+priority prefix, and the summary of a run in each layout. Each site that writes through the port runs against
+a host journal that a test sets after the module loads, while the product's own journal fails the test if it
+is asked, and a scan of the syntax tree finds any write that does not go through the port.
 """
 
 from __future__ import annotations
@@ -35,7 +42,9 @@ from __future__ import annotations
 import ast
 import contextlib
 import inspect
+import io
 import json
+import logging
 import os
 import stat
 import subprocess
@@ -67,6 +76,7 @@ from merge_guard.executor.ports import (
     ClockPort,
     ForgePort,
     GitPort,
+    JournalPort,
     LeasePort,
     StatePort,
 )
@@ -2063,3 +2073,580 @@ def test_the_scan_for_a_default_argument_that_binds_the_clock_port_finds_one():
                      "def d(now=_wall_clock, port=None): ...\n")
 
     assert _defaults_that_name_the_clock_port(tree) == [1, 2, 3]
+
+
+# -- the journal port -------------------------------------------------------------
+
+JOURNAL_METHODS = frozenset({"log_handler", "write_summary"})
+# The tag that the operator names with `--executor-run`, and the summary of an `--automerge` run over one repository
+# that has nothing to merge, as `main` builds it.
+RUN_TAG = "run:1"
+PAYLOAD = {"repositories": [{"repository": "core-repo", "results": []}], "executor_run": RUN_TAG, "ok": True}
+# The text that the product writes for that summary in each layout, the record that a run logs for it, and the
+# text of the summary of a batch merge under `--json`. They are literal, so that a change of an indent, of a
+# separator or of the order of the keys shows.
+SUMMARY_INDENTED = """\
+{
+  "repositories": [
+    {
+      "repository": "core-repo",
+      "results": []
+    }
+  ],
+  "executor_run": "run:1",
+  "ok": true
+}
+"""
+SUMMARY_COMPACT = (
+    '{"repositories": [{"repository": "core-repo", "results": []}], "executor_run": "run:1", "ok": true}\n')
+JOURNAL_RECORD = ('automerge result {"repositories":[{"repository":"core-repo","results":[]}],'
+                  '"executor_run":"run:1","ok":true}')
+BATCH_SUMMARY = """\
+{
+  "repositories": [
+    {
+      "repository": "core-repo",
+      "notes": [],
+      "results": []
+    }
+  ]
+}
+"""
+# A line at each level that has a syslog priority, as the product writes it with the prefix and without it.
+JOURNAL_LEVELS = (logging.CRITICAL, logging.ERROR, logging.WARNING, logging.INFO, logging.DEBUG)
+PREFIXED_LINES = ["<2>CRITICAL boom", "<3>ERROR boom", "<4>WARNING boom", "<6>INFO boom", "<7>DEBUG boom"]
+PLAIN_LINES = ["CRITICAL boom", "ERROR boom", "WARNING boom", "INFO boom", "DEBUG boom"]
+# What systemd puts in `JOURNAL_STREAM` for a process whose standard error stream is the journal: a device and
+# an inode.
+STREAM_OF_A_JOURNAL = "8:12345"
+# The tag that a run without `--executor-run` names in its summary.
+DEFAULT_RUN_TAG = merge_open_prs.DEFAULT_EXECUTOR_RUN_PREFIX
+# The module that holds the journal of the product, and the class that is it. The scan below lets that class build
+# handlers and formatters and read `JOURNAL_STREAM`, and nothing else does.
+JOURNAL_SOURCE = PRODUCT_ROOT / "merge_guard" / "executor" / "merge_open_prs.py"
+JOURNAL_OWNER = "StreamJournal"
+# The calls of a logger that give text to a log record.
+RECORD_CALLS = frozenset({"debug", "info", "warning", "error", "critical", "exception", "log"})
+
+
+class _HostHandler(logging.Handler):
+    """The handler of a host: it keeps what reaches it as an event, and it writes nothing."""
+
+    def __init__(self, events):
+        super().__init__()
+        self.events = events
+
+    def emit(self, record):
+        self.events.append(("log", record.levelname, record.getMessage()))
+
+
+class _HostJournal:
+    """A host's journal that a test scripts, and that records what the executor asked of it.
+
+    One list holds the requests, in the order of the calls, and each log record that reaches the handler of this
+    journal, so that a test reads the order of the output too. The parameters carry names that the port does not
+    use, because the port declares them positional-only: a call by keyword fails here.
+    """
+
+    def __init__(self):
+        self.events = []
+        self.handler = _HostHandler(self.events)
+
+    def log_handler(self, wanted, /):
+        self.events.append(("log_handler", wanted))
+        return self.handler
+
+    def write_summary(self, document, /, *, indent):
+        self.events.append(("write_summary", document, indent))
+
+
+def _no_journal(name):
+    """A member of the product's journal that fails the test that calls it: the executor must ask its port."""
+
+    def asked(*arguments, **keywords):
+        pytest.fail(f"the executor asked the product's journal for {name}, not its journal port", pytrace=False)
+
+    return asked
+
+
+@pytest.fixture
+def host_journal(monkeypatch):
+    """A host's journal in the place of the product's, and the product's journal made to fail a test that asks it.
+
+    The members that fail are set on the class, so an instance that the module built when it loaded fails too. A
+    site that does not ask `journal_port` when it runs, or that asks the product's journal itself, fails the test.
+    """
+    host = _HostJournal()
+    monkeypatch.setattr(merge_open_prs, "journal_port", host)
+    for name in sorted(JOURNAL_METHODS):
+        monkeypatch.setattr(merge_open_prs.StreamJournal, name, _no_journal(name))
+    return host
+
+
+def _journal_stub(without=None):
+    """An object with the members of the journal port and no other, less the one that *without* names."""
+    methods = {name: lambda self, *arguments, **keywords: None for name in JOURNAL_METHODS - {without}}
+    return type("JournalStub", (), methods)()
+
+
+@contextlib.contextmanager
+def _bare_root_logger():
+    """The root logger as a process that has just started has it: no handler, so `basicConfig` installs one.
+
+    pytest keeps handlers of its own on the root logger, and `basicConfig` does nothing while there is one. The
+    logger comes back as it was, with its handlers and its level, which `basicConfig` sets.
+    """
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    for handler in handlers:
+        root.removeHandler(handler)
+    try:
+        yield root
+    finally:
+        for handler in list(root.handlers):
+            root.removeHandler(handler)
+        for handler in handlers:
+            root.addHandler(handler)
+        root.setLevel(level)
+
+
+def _run_main(argv):
+    """`main(argv)` on a bare root logger: its exit code, the handlers that it left on the logger, and the level."""
+    with _bare_root_logger() as root:
+        code = merge_open_prs.main(argv)
+        return code, list(root.handlers), root.level
+
+
+def _automerge_world(monkeypatch, tmp_path):
+    """The `--automerge` command over the default repositories, with a pass that finds nothing to merge."""
+    monkeypatch.delenv("GATE_AUTOMERGE_PASS_DEADLINE_SECONDS", raising=False)
+    records = {name: merge_open_prs.Repository(name, tmp_path / name, "forgejo", f"acme/{name}")
+               for name in merge_open_prs.DEFAULT_REPOSITORIES}
+    monkeypatch.setattr(merge_open_prs, "load_repositories", lambda: records)
+    monkeypatch.setattr(merge_open_prs, "_deploy_in_progress", lambda: None)
+    monkeypatch.setattr(merge_open_prs, "run_automerge_pass",
+                        lambda selected, **keywords: [{"repository": "core-repo", "results": []}])
+
+
+def _batch_world(monkeypatch, tmp_path):
+    """The batch merge of `core-repo`, whose run finds no pull request."""
+    monkeypatch.setattr(merge_open_prs, "load_repositories", lambda: {"core-repo": _repository(tmp_path)})
+    monkeypatch.setattr(merge_open_prs, "run_one", lambda record, args: {
+        "repository": record.name, "notes": [], "results": []})
+
+
+def _no_catalog():
+    raise RuntimeError("no catalog")
+
+
+def test_the_journal_port_declares_exactly_these_members():
+    assert _methods(JournalPort) == JOURNAL_METHODS
+    assert set(JournalPort.__annotations__) == set()
+
+
+def test_an_object_with_every_member_satisfies_the_journal_port():
+    assert isinstance(_journal_stub(), JournalPort)
+
+
+@pytest.mark.parametrize("name", sorted(JOURNAL_METHODS))
+def test_an_object_without_a_member_does_not_satisfy_the_journal_port(name):
+    assert not isinstance(_journal_stub(without=name), JournalPort)
+
+
+def test_a_host_journal_satisfies_the_journal_port():
+    assert isinstance(_HostJournal(), JournalPort)
+
+
+def test_the_product_journal_satisfies_the_port_and_is_the_default():
+    assert isinstance(merge_open_prs.StreamJournal(), JournalPort)
+    assert type(merge_open_prs.journal_port) is merge_open_prs.StreamJournal
+
+
+def test_the_journal_port_takes_its_arguments_as_the_executor_passes_them():
+    """A host names its parameters as it likes: the executor passes the flag and the summary by position."""
+    positional, keyword, none = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.KEYWORD_ONLY,
+                                 inspect.Parameter.empty)
+    assert _shape(JournalPort.log_handler) == [("level_prefix", positional, none)]
+    assert _shape(JournalPort.write_summary) == [("payload", positional, none), ("indent", keyword, none)]
+
+
+@pytest.mark.parametrize("name", sorted(JOURNAL_METHODS))
+def test_the_product_journal_has_the_shape_that_the_port_declares(name):
+    assert _shape(getattr(merge_open_prs.StreamJournal, name)) == _shape(getattr(JournalPort, name))
+
+
+# -- the journal of the product ---------------------------------------------------
+
+
+@pytest.mark.parametrize(("indent", "text"), [(2, SUMMARY_INDENTED), (None, SUMMARY_COMPACT)],
+                         ids=["indented", "compact"])
+def test_the_product_journal_prints_the_summary_in_the_layout_of_its_indent(capsys, indent, text):
+    assert merge_open_prs.StreamJournal().write_summary(PAYLOAD, indent=indent) is None
+
+    assert capsys.readouterr() == (text, "")
+
+
+@pytest.mark.parametrize(("environment", "level_prefix", "prefixed"), [
+    pytest.param(None, False, False, id="terminal"),
+    pytest.param(STREAM_OF_A_JOURNAL, False, True, id="journal"),
+    pytest.param("", False, False, id="empty-journal-stream"),
+    pytest.param(None, True, True, id="flag"),
+    pytest.param("", True, True, id="flag-and-empty-journal-stream"),
+    pytest.param(STREAM_OF_A_JOURNAL, True, True, id="flag-and-journal"),
+])
+def test_the_product_journal_prefixes_a_line_with_its_priority_for_a_journal_or_on_request(
+        monkeypatch, environment, level_prefix, prefixed):
+    if environment is None:
+        monkeypatch.delenv("JOURNAL_STREAM", raising=False)
+    else:
+        monkeypatch.setenv("JOURNAL_STREAM", environment)
+
+    handler = merge_open_prs.StreamJournal().log_handler(level_prefix)
+
+    lines = [handler.format(logging.LogRecord("x", level, __file__, 1, "boom", (), None))
+             for level in JOURNAL_LEVELS]
+    assert lines == (PREFIXED_LINES if prefixed else PLAIN_LINES)
+    assert type(handler) is logging.StreamHandler
+
+
+def test_the_product_journal_reads_the_environment_and_the_streams_when_it_is_asked(monkeypatch):
+    monkeypatch.delenv("JOURNAL_STREAM", raising=False)
+    # Built before the environment and the streams change, as the module builds `journal_port`.
+    journal = merge_open_prs.StreamJournal()
+    stderr, stdout = io.StringIO(), io.StringIO()
+    monkeypatch.setenv("JOURNAL_STREAM", STREAM_OF_A_JOURNAL)
+    monkeypatch.setattr(sys, "stderr", stderr)
+    monkeypatch.setattr(sys, "stdout", stdout)
+
+    handler = journal.log_handler(False)
+    handler.handle(logging.LogRecord("x", logging.ERROR, __file__, 1, "boom", (), None))
+    journal.write_summary(PAYLOAD, indent=None)
+
+    assert (stderr.getvalue(), stdout.getvalue()) == ("<3>ERROR boom\n", SUMMARY_COMPACT)
+    assert journal.log_handler(False) is not handler
+
+
+# -- what the product writes, byte for byte ---------------------------------------
+
+
+@pytest.mark.parametrize(("argv", "environment", "tag", "summary", "prefix"), [
+    pytest.param(["--json", "--executor-run", RUN_TAG], None, RUN_TAG, SUMMARY_INDENTED, "", id="indented"),
+    pytest.param(["--executor-run", RUN_TAG], None, RUN_TAG, SUMMARY_COMPACT, "", id="compact"),
+    pytest.param(["--json", "--executor-run", RUN_TAG], STREAM_OF_A_JOURNAL, RUN_TAG, SUMMARY_INDENTED, "<6>",
+                 id="journal"),
+    pytest.param(["--json", "--executor-run", RUN_TAG, "--level-prefix"], None, RUN_TAG, SUMMARY_INDENTED, "<6>",
+                 id="level-prefix"),
+    pytest.param(["--json", "--executor-run", RUN_TAG], "", RUN_TAG, SUMMARY_INDENTED, "",
+                 id="empty-journal-stream"),
+    pytest.param(["--json"], None, DEFAULT_RUN_TAG, SUMMARY_INDENTED, "", id="default-tag"),
+])
+def test_the_journal_of_an_automerge_run_is_byte_for_byte_what_the_product_always_wrote(
+        monkeypatch, tmp_path, capsys, argv, environment, tag, summary, prefix):
+    _automerge_world(monkeypatch, tmp_path)
+    if environment is None:
+        monkeypatch.delenv("JOURNAL_STREAM", raising=False)
+    else:
+        monkeypatch.setenv("JOURNAL_STREAM", environment)
+
+    code, _, _ = _run_main(["--automerge", *argv])
+
+    assert code == 0
+    assert capsys.readouterr() == (summary.replace(RUN_TAG, tag),
+                                   f"{prefix}INFO {JOURNAL_RECORD.replace(RUN_TAG, tag)}\n")
+
+
+@pytest.mark.parametrize(("argv", "line"), [
+    pytest.param([], "ERROR automerge: no catalog\n", id="plain"),
+    pytest.param(["--level-prefix"], "<3>ERROR automerge: no catalog\n", id="level-prefix"),
+])
+def test_the_journal_of_a_run_without_a_catalog_is_byte_for_byte_what_the_product_always_wrote(
+        monkeypatch, capsys, argv, line):
+    monkeypatch.delenv("JOURNAL_STREAM", raising=False)
+    monkeypatch.setattr(merge_open_prs, "load_repositories", _no_catalog)
+
+    code, _, _ = _run_main(["--automerge", *argv])
+
+    assert code == 2
+    assert capsys.readouterr() == ("", "FATAL: no catalog\n" + line)
+
+
+def test_the_journal_of_a_batch_merge_under_json_is_byte_for_byte_what_the_product_always_wrote(
+        monkeypatch, tmp_path, capsys):
+    _batch_world(monkeypatch, tmp_path)
+
+    assert merge_open_prs.main(["--json", "core-repo"]) == 0
+
+    assert capsys.readouterr() == (BATCH_SUMMARY, "")
+
+
+# -- the sites of an `--automerge` run --------------------------------------------
+
+
+@pytest.mark.parametrize(("argv", "wanted"), [
+    pytest.param([], False, id="no-flag"),
+    pytest.param(["--level-prefix"], True, id="level-prefix"),
+])
+def test_an_automerge_run_installs_the_handler_that_the_journal_port_gives(
+        monkeypatch, tmp_path, capsys, host_journal, argv, wanted):
+    _automerge_world(monkeypatch, tmp_path)
+
+    code, handlers, level = _run_main(["--automerge", "--json", "--executor-run", RUN_TAG, *argv])
+
+    assert code == 0
+    assert [event for event in host_journal.events if event[0] == "log_handler"] == [("log_handler", wanted)]
+    assert handlers == [host_journal.handler]
+    assert level == logging.INFO
+    assert ("log", "INFO", JOURNAL_RECORD) in host_journal.events
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize(("argv", "indent", "tag"), [
+    pytest.param(["--json", "--executor-run", RUN_TAG], 2, RUN_TAG, id="json"),
+    pytest.param(["--executor-run", RUN_TAG], None, RUN_TAG, id="compact"),
+    pytest.param(["--json"], 2, DEFAULT_RUN_TAG, id="default-tag"),
+])
+def test_an_automerge_run_hands_its_summary_to_the_journal_port_after_it_logs_the_same_one(
+        monkeypatch, tmp_path, capsys, host_journal, argv, indent, tag):
+    _automerge_world(monkeypatch, tmp_path)
+
+    code, _, _ = _run_main(["--automerge", *argv])
+
+    assert code == 0
+    assert host_journal.events == [
+        ("log_handler", False),
+        ("log", "INFO", JOURNAL_RECORD.replace(RUN_TAG, tag)),
+        ("write_summary", {**PAYLOAD, "executor_run": tag}, indent)]
+    assert capsys.readouterr() == ("", "")
+
+
+def test_an_automerge_run_asks_the_journal_port_for_its_handler_before_it_reads_the_catalog(
+        monkeypatch, capsys, host_journal):
+    def read_catalog():
+        host_journal.events.append(("catalog",))
+        raise RuntimeError("no catalog")
+
+    monkeypatch.setattr(merge_open_prs, "load_repositories", read_catalog)
+
+    code, _, _ = _run_main(["--automerge"])
+
+    assert code == 2
+    assert host_journal.events == [("log_handler", False), ("catalog",), ("log", "ERROR", "automerge: no catalog")]
+    assert capsys.readouterr() == ("", "FATAL: no catalog\n")
+
+
+def test_each_automerge_run_asks_the_journal_that_the_host_holds_when_it_runs(monkeypatch, tmp_path, host_journal):
+    _automerge_world(monkeypatch, tmp_path)
+    later = _HostJournal()
+
+    _run_main(["--automerge"])
+    monkeypatch.setattr(merge_open_prs, "journal_port", later)
+    _run_main(["--automerge"])
+
+    assert [event[0] for event in host_journal.events] == ["log_handler", "log", "write_summary"]
+    assert [event[0] for event in later.events] == ["log_handler", "log", "write_summary"]
+
+
+# -- the sites of the batch merge, and the commands that are no summary -----------
+
+
+def test_a_batch_merge_under_json_hands_its_summary_to_the_journal_port(
+        monkeypatch, tmp_path, capsys, host_journal):
+    _batch_world(monkeypatch, tmp_path)
+
+    assert merge_open_prs.main(["--json", "core-repo"]) == 0
+
+    assert host_journal.events == [
+        ("write_summary", {"repositories": [{"repository": "core-repo", "notes": [], "results": []}]}, 2)]
+    assert capsys.readouterr() == ("", "")
+
+
+def test_a_batch_merge_without_json_asks_the_journal_port_for_nothing(
+        monkeypatch, tmp_path, capsys, host_journal):
+    _batch_world(monkeypatch, tmp_path)
+
+    assert merge_open_prs.main(["core-repo"]) == 0
+
+    assert host_journal.events == []
+    assert capsys.readouterr() == ("== core-repo ==\n", "")
+
+
+@pytest.mark.parametrize(("argv", "printed"), [
+    pytest.param(["--queue-show", "docs"], {"repositories": {"docs-repo": None}}, id="queue-show"),
+    pytest.param(["--unpark", "5", "core-repo"], {"repositories": [{"repository": "core-repo", "unparked": {}}]},
+                 id="unpark"),
+])
+def test_the_result_of_a_queue_command_is_no_summary_and_the_journal_port_is_not_asked(
+        monkeypatch, tmp_path, capsys, host_journal, argv, printed):
+    records = {name: merge_open_prs.Repository(name, tmp_path / name, "forgejo", f"acme/{name}")
+               for name in merge_open_prs.DEFAULT_REPOSITORIES}
+    monkeypatch.setattr(merge_open_prs, "load_repositories", lambda: records)
+
+    assert merge_open_prs.main(argv) == 0
+
+    assert json.loads(capsys.readouterr().out) == printed
+    assert host_journal.events == []
+
+
+# -- no write of the output outside the port --------------------------------------
+
+
+def _callee(call):
+    """The name that *call* calls: `f` for `f(...)`, and `g` for `x.g(...)`."""
+    function = call.func
+    if isinstance(function, ast.Name):
+        return function.id
+    return function.attr if isinstance(function, ast.Attribute) else None
+
+
+def _takes_its_handlers_from_the_port(call):
+    """Whether a call of `basicConfig` takes each of its handlers from a call of `journal_port.log_handler`."""
+    handlers = next((keyword.value for keyword in call.keywords if keyword.arg == "handlers"), None)
+    return isinstance(handlers, ast.List | ast.Tuple) and bool(handlers.elts) and all(
+        isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute) and item.func.attr == "log_handler"
+        and isinstance(item.func.value, ast.Name) and item.func.value.id == "journal_port"
+        for item in handlers.elts)
+
+
+def _is_a_handler_or_a_formatter(name):
+    """Whether *name* names a handler or a formatter class: a capital first, and `Handler` or `Formatter` last."""
+    return name is not None and name.lstrip("_")[:1].isupper() and name.endswith(("Handler", "Formatter"))
+
+
+def _is_a_json_write(call):
+    """Whether *call* is a call of `json.dumps` or of `json.dump`."""
+    function = call.func
+    return (isinstance(function, ast.Attribute) and function.attr in {"dump", "dumps"}
+            and isinstance(function.value, ast.Name) and function.value.id == "json")
+
+
+def _journal_bypasses(tree, *, owner=JOURNAL_OWNER):
+    """Each write of the executor's output that does not go through `journal_port`, as (line, form).
+
+    The class that *owner* names is the product's own journal, and it may write: it is what the port holds until
+    a host sets another object. Four forms count elsewhere. A handler or a formatter that is built here: a call
+    of a class whose name ends in `Handler` or `Formatter`, or an import of one. A call of `basicConfig` that
+    does not take each handler from the port. The name `JOURNAL_STREAM`, which a journal sets for a process
+    whose standard error stream it is. And, in `main`, a call of `json.dumps` or `json.dump` that does not give
+    text to a log record: a summary that `main` writes itself, or keeps to write. The results of `--queue-show`,
+    `--unpark`, `--unpark-all`, `--reopen-review` and `--reopen-review-all` are no summary, so the functions that
+    print them are no part of the scan.
+    """
+    nodes = list(ast.walk(tree))
+    allowed = {id(inner) for node in nodes if isinstance(node, ast.ClassDef) and node.name == owner
+               for inner in ast.walk(node)}
+    in_main = {id(inner) for node in nodes if isinstance(node, ast.FunctionDef) and node.name == "main"
+               for inner in ast.walk(node)}
+    records = {id(argument) for node in nodes
+               if isinstance(node, ast.Call) and _callee(node) in RECORD_CALLS for argument in node.args}
+    found = []
+    for node in nodes:
+        if id(node) in allowed:
+            continue
+        if isinstance(node, ast.ImportFrom):
+            found += [(node.lineno, alias.name) for alias in node.names
+                      if (node.module in {"logging", "logging.handlers"}
+                          and _is_a_handler_or_a_formatter(alias.name))
+                      or (node.module == "json" and alias.name in {"dump", "dumps"})]
+        elif isinstance(node, ast.Constant) and node.value == "JOURNAL_STREAM":
+            found.append((node.lineno, "JOURNAL_STREAM"))
+        elif isinstance(node, ast.Call):
+            name = _callee(node)
+            builds = _is_a_handler_or_a_formatter(name)
+            configures = name == "basicConfig" and not _takes_its_handlers_from_the_port(node)
+            if builds or configures:
+                found.append((node.lineno, name))
+            elif id(node) in in_main and id(node) not in records and _is_a_json_write(node):
+                found.append((node.lineno, f"json.{name}"))
+    return sorted(found)
+
+
+def _reads_of_the_journal_port_outside_a_call_in_main(tree):
+    """The line of each load of the name `journal_port` that is not the owner of a call of a member in `main`.
+
+    Any other load binds the port early, or away from the place where it is asked: a default argument takes its
+    value when the module loads, and an alias keeps the object that the name held when the alias was made.
+    """
+    owners = {id(node.func.value) for function in ast.walk(tree)
+              if isinstance(function, ast.FunctionDef) and function.name == "main"
+              for node in ast.walk(function) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)}
+    return sorted(node.lineno for node in ast.walk(tree)
+                  if isinstance(node, ast.Name) and node.id == "journal_port" and isinstance(node.ctx, ast.Load)
+                  and id(node) not in owners)
+
+
+@pytest.mark.parametrize("source", EXECUTOR_SOURCES, ids=lambda path: path.name)
+def test_no_executor_module_writes_its_output_outside_the_product_journal(source):
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+
+    assert _journal_bypasses(tree) == []
+
+
+def test_the_scan_for_a_write_outside_the_journal_finds_each_form_of_one():
+    tree = ast.parse("import json, logging\n"                                         # 1: not a write
+                     "from logging import StreamHandler\n"                            # 2: a handler brought in
+                     "from logging.handlers import SysLogHandler as Sink\n"           # 3: the same, by an alias
+                     "from logging import getLogger\n"                                # 4: not a handler
+                     "from json import dumps\n"                                       # 5: a writer brought in
+                     "logging.basicConfig(level=logging.INFO)\n"                      # 6: its own handler
+                     "logging.basicConfig(handlers=[make()])\n"                       # 7: a handler from elsewhere
+                     "logging.basicConfig(handlers=[journal_port.log_handler(a)])\n"  # 8: from the port
+                     "handler = logging.StreamHandler()\n"                            # 9: a handler
+                     "formatter = logging.Formatter('%(message)s')\n"                 # 10: a formatter
+                     "own = _JournalPriorityFormatter('%(message)s')\n"               # 11: the product's formatter
+                     "os.environ.get('JOURNAL_STREAM')\n"                             # 12: the variable
+                     "os.environ.get('HOME')\n"                                       # 13: another variable
+                     "handler.setFormatter(formatter)\n"                              # 14: a formatter that is set
+                     "LOGGER.addHandler(handler)\n"                                   # 15: a handler that is added
+                     "def other():\n"                                                 # 16
+                     "    print(json.dumps({}))\n"                                    # 17: not in `main`
+                     "def main():\n"                                                  # 18
+                     "    print(json.dumps({}, indent=2))\n"                          # 19: a summary by hand
+                     "    sys.stdout.write(json.dumps({}))\n"                         # 20: the same, by a stream
+                     "    json.dump({}, sys.stdout)\n"                                # 21: the same, by `dump`
+                     "    text = json.dumps({})\n"                                    # 22: kept to be written later
+                     "    LOGGER.info('r %s', json.dumps({}))\n"                      # 23: text of a log record
+                     "    print(f'== {x} ==')\n"                                      # 24: no JSON
+                     "    journal_port.write_summary({}, indent=None)\n"              # 25: through the port
+                     "class StreamJournal:\n"                                         # 26: the product's journal
+                     "    def log_handler(self, flag):\n"                             # 27
+                     "        return logging.StreamHandler()\n"                       # 28
+                     "    def write_summary(self, payload):\n"                        # 29
+                     "        print(json.dumps(payload))\n")                          # 30
+
+    assert _journal_bypasses(tree) == [
+        (2, "StreamHandler"), (3, "SysLogHandler"), (5, "dumps"), (6, "basicConfig"), (7, "basicConfig"),
+        (9, "StreamHandler"), (10, "Formatter"), (11, "_JournalPriorityFormatter"), (12, "JOURNAL_STREAM"),
+        (19, "json.dumps"), (20, "json.dumps"), (21, "json.dump"), (22, "json.dumps")]
+
+
+def test_the_product_journal_holds_exactly_the_four_forms_that_the_scan_leaves_to_it():
+    tree = ast.parse(JOURNAL_SOURCE.read_text(encoding="utf-8"))
+    product = next(node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == JOURNAL_OWNER)
+
+    assert sorted(form for _, form in _journal_bypasses(ast.Module([product], []), owner=None)) == [
+        "Formatter", "JOURNAL_STREAM", "StreamHandler", "_JournalPriorityFormatter"]
+
+
+def test_main_asks_the_journal_port_for_its_handler_once_and_for_each_summary():
+    tree = ast.parse(JOURNAL_SOURCE.read_text(encoding="utf-8"))
+    main = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "main")
+
+    asked = sorted(node.func.attr for node in ast.walk(main)
+                   if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                   and isinstance(node.func.value, ast.Name) and node.func.value.id == "journal_port")
+
+    assert asked == ["log_handler", "write_summary", "write_summary"]
+    assert _reads_of_the_journal_port_outside_a_call_in_main(tree) == []
+
+
+def test_the_scan_for_a_load_of_the_journal_port_that_binds_it_early_finds_each_one():
+    tree = ast.parse("journal_port = None\n"                                 # 1: the seam is a store
+                     "alias = journal_port\n"                                # 2: kept when the module loads
+                     "def a(write=journal_port.write_summary): ...\n"        # 3: a default argument
+                     "def b():\n"                                            # 4
+                     "    journal_port.log_handler(False)\n"                 # 5: a call out of `main`
+                     "def main():\n"                                         # 6
+                     "    journal_port.write_summary({}, indent=None)\n"     # 7: asked when it runs
+                     "    handler = journal_port.log_handler\n")             # 8: a member that is kept
+
+    assert _reads_of_the_journal_port_outside_a_call_in_main(tree) == [2, 3, 5, 8]
