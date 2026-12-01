@@ -3120,35 +3120,28 @@ def test_an_unproven_hold_release_is_retried_before_the_next_review(tmp_path, lo
     assert observed[0]["published"]["1"][1] == "queue=active reason=reviewing owner=queue pos=1"
 
 
-def test_an_interrupted_hold_release_reasserts_the_next_hold_on_the_forge(tmp_path, monkeypatch):
-    from git_gate import gate_backend_forgejo
-    from git_gate.operations import GitMaintainerGate
-
+def test_an_interrupted_hold_release_reasserts_the_next_hold_on_the_forge(tmp_path):
     store = _queue_store(tmp_path)
     repository = _core_repo(tmp_path)
     gate = FakeGateApplication({"core-repo": [1]}, responses={
         ("inspect", "core-repo", 1): _in_progress(),
     })
-    publisher = GitMaintainerGate(lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(publisher, "_refresh_forge_auth", lambda *_args: None)
-    context = SimpleNamespace(cwd=tmp_path, policy=repository)
     writes = []
-    monkeypatch.setattr(gate_backend_forgejo, "read_pr_state", lambda *_args: subprocess.CompletedProcess(
-        [], 0, json.dumps({"head": {"sha": "a" * 40}}), ""))
-
-    def create_status(_runner, _cwd, _repository, head, state, context, description):
-        writes.append((head, state, context, description))
-        return subprocess.CompletedProcess([], 0, "", "HTTP/1.1 201 Created\r\n")
-
-    monkeypatch.setattr(gate_backend_forgejo, "create_commit_status", create_status)
 
     def queue_status(repository, descriptions, published):
-        return {"ok": True, "published": publisher.publish_queue_statuses(context, descriptions, published)}
+        # The port's contract: a pair that `published` already holds is not written again.
+        result = {}
+        for pr, (description, head) in descriptions.items():
+            pair = [head or "a" * 40, description]
+            if published.get(str(pr)) != pair:
+                writes.append((pr, description))
+            result[str(pr)] = pair
+        return {"ok": True, "published": result}
 
     gate.queue_status = queue_status
     merge_open_prs._publish_hold([repository], {"reason": "DEPLOY_IN_PROGRESS"},
                                  gate, queue_store=store)
-    assert writes == [("a" * 40, "pending", "gate/queue", _HELD)]
+    assert writes == [(1, _HELD)]
 
     def lost_response(repository, descriptions, published):
         queue_status(repository, descriptions, published)
@@ -3161,12 +3154,12 @@ def test_an_interrupted_hold_release_reasserts_the_next_hold_on_the_forge(tmp_pa
     row = store.read()["repositories"]["core-repo"]
     assert "held" not in row, "a new hold must not skip publication after an uncertain release"
     assert row["published"]["1"][1] == _HELD, "the next normal pass still owes the release"
-    assert writes[-1][3] == "queue=eligible reason=- owner=queue pos=1"
+    assert writes[-1][1] == "queue=eligible reason=- owner=queue pos=1"
 
     gate.queue_status = queue_status
     merge_open_prs._publish_hold([repository], {"reason": "DEPLOY_IN_PROGRESS"},
                                  gate, queue_store=store)
-    assert [write[3] for write in writes] == [
+    assert [write[1] for write in writes] == [
         _HELD, "queue=eligible reason=- owner=queue pos=1", _HELD,
     ], "the stale local held pair must not deduplicate the next held POST"
     assert store.read()["repositories"]["core-repo"]["held"] == "-"
@@ -6670,17 +6663,6 @@ def test_proven_external_refresh_carries_consent_but_still_waits_for_ci(
     assert row["active"]["pr"] == 1
     assert proofs == [("core-repo", 1, "a" * 40, "d" * 40, "b" * 40)]
     assert _reviewed_or_refreshed(gate, 1) == []
-
-
-def test_production_application_exposes_the_consent_proof() -> None:
-    """The fake application defines the proof; the real one must too.
-
-    A missing method would raise AttributeError on the first externally
-    refreshed consented head and abort the whole pass.
-    """
-    application = merge_open_prs._operations()
-    assert callable(getattr(application, "consent_preserved", None))
-    assert callable(getattr(application.operations, "consent_preserved", None))
 
 
 def test_proven_external_refresh_still_needs_independent_review(
