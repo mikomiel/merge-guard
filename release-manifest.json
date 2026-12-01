@@ -28,8 +28,8 @@
       "bytes": 29461
     },
     "merge_guard/executor/ci.py": {
-      "sha256": "ebcc657277261cc977d5eb3ca2514c691458c929552af99c5f8be194c021e943",
-      "bytes": 103279
+      "sha256": "65ff54b0c1c1b61e41530508b1427b73ba7ea15c606ed9205c99e6e2992ac0ef",
+      "bytes": 96486
     },
     "merge_guard/executor/clean_refresh.py": {
       "sha256": "41d8d85d7816cb64eccc7454e18cbff57ab180251d9744d5e3e9fc83af482c78",

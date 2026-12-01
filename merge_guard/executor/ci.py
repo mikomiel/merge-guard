@@ -3,8 +3,7 @@
 The provider is pure: it receives already-fetched API payloads and
 gate-derived identity, and returns the closed ``ci-evidence.v1`` and
 ``ci-failure.v1`` records. It performs no network calls itself — the fetch
-functions live in the Forgejo backend module
-and the ``ci-status`` operation orchestrates them. Keeping the
+functions live in the Forgejo backend module. Keeping the
 decision logic free of I/O is what makes the
 four-state mapping, the closed reason codes, the profile-strength table, and
 the redaction/capping rules table-testable against captured API shapes.
@@ -42,7 +41,6 @@ unless the run identity was accepted by ``ci-evidence.v1`` first.
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Mapping
 from datetime import datetime
@@ -52,7 +50,6 @@ from .contracts import SHA_RE
 
 CI_EVIDENCE_SCHEMA = "ci-evidence.v1"
 CI_FAILURE_SCHEMA = "ci-failure.v1"
-CI_PROGRESS_SCHEMA = "ci-progress.v1"
 
 # --- closed workflow identity ----------------------------------------------
 # The launcher path the provider proves. This binds the workflow shape
@@ -106,13 +103,6 @@ PRODUCT_TRUST_PROFILE = TrustProfile(
     event="pull_request",
     launcher_path=FORGEJO_LAUNCHER_PATH,
 )
-
-#: Keyed by the forge name in the repository catalog. A forge absent from this
-#: table has no trust proof, which is not the same as having a weak one: the
-#: caller must refuse rather than pick a neighbour's profile.
-TRUST_PROFILES: dict[str, TrustProfile] = {
-    "forgejo": FORGEJO_TRUST_PROFILE,
-}
 
 # Job names the checks workflow owns for the CI evidence provider.
 PROFILE_JOBS = ("c1", "c2", "c3")
@@ -2161,76 +2151,6 @@ def build_failure_evidence(
     }
 
 
-def build_ci_progress(
-    *,
-    repository: str,
-    pull_request: int | None,
-    base_sha: str | None,
-    head_sha: str | None,
-    run: dict[str, object],
-    jobs: dict[str, object],
-    log_texts: dict[int, str | None],
-    observed_at: str,
-) -> dict[str, object]:
-    """Assemble advisory failed-job evidence for a pending CI verdict.
-
-    The record carries the same redacted, byte-capped, job-level excerpts as
-    ci-failure.v1 -- this function is a thin envelope over
-    build_failure_evidence, so the budget and redaction rules cannot drift
-    between the two records -- enriched with each job's own terminal
-    conclusion and marked non-terminal. The run may still be in progress or
-    have failed against an older base. overall_state stays pending whatever
-    the excerpts say: only the ci-status.v2 verdict is authority.
-
-    No log content enters unless the caller already passed the progress
-    release gate (progress_trust_ok plus the launcher-at-the-base file
-    probe). This builder performs no trust check of its own.
-    """
-    failure = build_failure_evidence(
-        repository=repository,
-        pull_request=pull_request,
-        base_sha=base_sha,
-        head_sha=head_sha,
-        run=run,
-        jobs=jobs,
-        log_texts=log_texts,
-        observed_at=observed_at,
-    )
-    states: dict[int, str] = {}
-    for job in failed_jobs_of(jobs):
-        raw_job_id = job.get("id")
-        conclusion = job.get("conclusion")
-        if isinstance(raw_job_id, int) and isinstance(conclusion, str):
-            states[raw_job_id] = conclusion
-    failed_jobs: list[dict[str, object]] = []
-    for entry in failure["failed_jobs"]:
-        job_entry = dict(entry)
-        conclusion = states.get(entry["job_id"])
-        # failed_jobs_of admits exactly the FAILED_JOB_CONCLUSIONS, so the
-        # closed vocabulary below is exhaustive; an entry missing from the
-        # map cannot occur and reads as "failed" rather than as untyped.
-        job_entry["job_state"] = (
-            "failed" if conclusion != "timed_out" else "timed_out"
-        )
-        failed_jobs.append(job_entry)
-    return {
-        "schema": CI_PROGRESS_SCHEMA,
-        "repository": repository,
-        "pull_request": pull_request,
-        "base_sha": base_sha,
-        "head_sha": head_sha,
-        "workflow_run_id": run.get("id"),
-        "run_status": run.get("status"),
-        "overall_state": "pending",
-        "terminal": False,
-        "failed_jobs": failed_jobs,
-        "bytes_returned": failure["bytes_returned"],
-        "truncated": failure["truncated"],
-        "redaction_count": failure["redaction_count"],
-        "observed_at": observed_at,
-    }
-
-
 # --- consumer-facing status projection --------------------------------------
 #
 # One verdict, derived in one place. A consumer -- a footer, a status line,
@@ -2246,8 +2166,6 @@ def build_ci_progress(
 # This adds no policy and no authority. It restates evidence the gate already
 # computed in the shape a consumer can render; the merge decision does not
 # consult this diagnostic projection.
-
-CI_STATUS_SCHEMA = "ci-status.v2"
 
 #: The closed verdict vocabulary.
 #:
@@ -2359,92 +2277,3 @@ def derive_verdict(evidence: dict[str, object]) -> tuple[str, str]:
     # benign: a caller must never read a shape this function did not
     # understand as "nothing is wrong".
     return "unavailable", f"CI: unavailable (unrecognised evidence result {result!r})"
-
-
-#: The two decisions that promise a follow-up instead of carrying it. Named
-#: here rather than imported because this module is deliberately pure -- no
-#: I/O, no policy, no evaluator -- and the two values are a closed vocabulary
-#: another module owns and this module only reads.
-#: ``test_ci_status_projection`` pins that the two lists agree.
-DEFERRED_KNOWLEDGE_DECISIONS = ("kb_after_merge", "kb_after_runtime")
-
-
-def knowledge_followup(knowledge_impact: str | None) -> dict[str, object] | None:
-    """The owed follow-up a review claim records, or ``None``.
-
-    *knowledge_impact* is the claim's own impact value, read from the lane
-    head by the caller -- this function adds no second parser and performs
-    no I/O.
-
-    ``None`` for every non-deferred decision, for a claim that carries no
-    follow-up reference (the field is additive, so every commit written before
-    it is exactly that case), and for anything unreadable. A malformed claim is
-    not a CI failure and must never turn a green verdict into an error: the
-    worst outcome here is a reminder the reader does not get, the same as
-    having no follow-up field at all.
-    """
-    if not knowledge_impact:
-        return None
-    try:
-        decision = json.loads(knowledge_impact)
-    except (ValueError, TypeError):
-        return None
-    if not isinstance(decision, dict):
-        return None
-    name = decision.get("decision")
-    if name not in DEFERRED_KNOWLEDGE_DECISIONS:
-        return None
-    ticket = decision.get("followup_ticket")
-    if not isinstance(ticket, str) or not ticket:
-        return None
-    return {"decision": name, "followup_ticket": ticket}
-
-
-def build_ci_status(
-    *,
-    evidence: dict[str, object],
-    failure: dict[str, object] | None,
-    verdict: str,
-    headline: str,
-    knowledge_followup: dict[str, object] | None = None,
-) -> dict[str, object]:
-    """Assemble ci-status.v2 from records the gate has already built.
-
-    ``failure`` is the ci-failure.v1 record for a red run, or None for every
-    other verdict. The complete accepted evidence and failure records are
-    retained so a consumer loses nothing by using this one projection. Nothing
-    is re-derived here and no log text is read: this function only selects.
-
-    ``knowledge_followup`` is the deferred follow-up promise the
-    lane head's own claim carries, or None. The schema version is NOT bumped
-    for it: ``ci-status.v2`` succeeded v1 when the envelope was RESTRUCTURED --
-    flat CI fields replaced by embedded ``ci-evidence.v1``/``ci-failure.v1``
-    records -- and an added optional field breaks no reader. Bumping would be
-    worse than inert: a status consumer refuses a record whose schema it
-    does not recognise, so a bump would blind every deployed consumer to
-    a status that had merely gained a hint.
-    """
-
-    return {
-        "schema": CI_STATUS_SCHEMA,
-        "verdict": verdict,
-        "headline": headline,
-        # The one field a caller may branch on to decide whether to act.
-        # Deliberately not "is CI green": `no_run`, `no_pr` and `unavailable`
-        # are all "nothing to do here", and only a red run asks for a fix.
-        "actionable": verdict == "red",
-        "ci_evidence": (
-            dict(evidence) if evidence.get("schema") == CI_EVIDENCE_SCHEMA else None
-        ),
-        "failure_evidence": (
-            dict(failure)
-            if isinstance(failure, dict)
-            and failure.get("schema") == CI_FAILURE_SCHEMA
-            else None
-        ),
-        "knowledge_followup": (
-            dict(knowledge_followup)
-            if isinstance(knowledge_followup, dict)
-            else None
-        ),
-    }

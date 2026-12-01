@@ -13,14 +13,7 @@ GitHub-shaped cases are here too, because they must not change.
 
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools-config"))
-sys.path.insert(
-    0, str(Path(__file__).resolve().parents[3] / "tools-config" / "scripts")
-)
 
 from merge_guard.executor import ci
 
