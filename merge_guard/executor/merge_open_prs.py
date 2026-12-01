@@ -29,7 +29,9 @@ Naming no repository acts on the default repository list, in catalog order;
 every other repository is opt-in.  `--automerge` additionally visits every
 repository the configuration marks for automerge, in catalog order, and
 reviews, refreshes and merges its pull requests exactly as it does the
-default list.  It never deploys one.
+default list.  It never deploys one.  Only a Forgejo repository has that
+queue.  The pass leaves out a repository on any other forge and reports it as
+`QUEUE_OFF`: it takes no queue, park or train action there.
 
 Renovate's pull requests are held back by default.  They are not ordinary
 changes -- each rewrites a dependency pin, and a Renovate PR body may carry
@@ -895,9 +897,10 @@ def automerge_selection(records: dict[str, Repository]) -> list[str]:
     """Repository names `--automerge` visits, in the order it visits them.
 
     `DEFAULT_REPOSITORIES` first, then every record the catalog marks for
-    automerge, in catalog order, all merged through the
-    same queue.  Derived from the records rather than restated as a constant,
-    so a catalog that marks none simply yields the default list.
+    automerge, in catalog order, all visited by the same pass.  A repository
+    without a queue (`_queue_is_on`) is visited and left alone.  Derived from
+    the records rather than restated as a constant, so a catalog that marks
+    none simply yields the default list.
 
     The defaults are named unconditionally, exactly as the empty
     selection named them before: a catalog missing one of them is a
@@ -932,6 +935,38 @@ def resolve_selection(
         if records[name] not in selected:
             selected.append(records[name])
     return selected
+
+
+def _queue_is_on(repository: Repository) -> bool:
+    """True when the automerge queue runs for *repository*.
+
+    Only a Forgejo repository has one: the order, the parks and the merge train of the queue
+    are the Forgejo queue rules. Any other forge value reads as off, and no policy key turns
+    the queue on.
+    """
+    return repository.forge == "forgejo"
+
+
+def _queue_names(records: dict[str, Repository]) -> list[str]:
+    """The names of the automerge queue: `automerge_selection` without the repositories that have none.
+
+    A name that the catalog lacks stays, so `resolve_selection` refuses it as it did.
+    """
+    return [name for name in automerge_selection(records)
+            if name not in records or _queue_is_on(records[name])]
+
+
+def _with_queue_off(records: list[Repository], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*rows* with a `QUEUE_OFF` row for each repository of *records* that has no queue.
+
+    *rows* hold one summary for each other repository, in order. A `QUEUE_OFF` row stands
+    where its repository stands in *records*. It makes no decision and writes no state.
+    """
+    merged = list(rows)
+    for index, record in enumerate(records):
+        if not _queue_is_on(record):
+            merged.insert(index, {"repository": record.name, "skipped": True, "reason": "QUEUE_OFF"})
+    return merged
 
 
 # ---------------------------------------------------------------------- pulls
@@ -4503,10 +4538,14 @@ def run_automerge_pass(
     pass_deadline_seconds: int | None = None,
     review_workers: int = 1,
 ) -> list[dict[str, Any]]:
-    queue_store = queue_store or QueueStore(repositories=[repo.name for repo in repositories])
+    # A repository without a queue takes no part: no store, no operation, no state row.
+    queued = [repository for repository in repositories if _queue_is_on(repository)]
+    if not queued:
+        return _with_queue_off(repositories, [])
+    queue_store = queue_store or QueueStore(repositories=[repo.name for repo in queued])
     try:
-        return _run_automerge_pass(
-            repositories, application, max_reviews=max_reviews,
+        rows = _run_automerge_pass(
+            queued, application, max_reviews=max_reviews,
             max_reviews_per_repo=max_reviews_per_repo, executor_run_prefix=executor_run_prefix,
             queue_store=queue_store, now=now, pass_deadline_seconds=pass_deadline_seconds,
             review_workers=review_workers,
@@ -4515,14 +4554,15 @@ def run_automerge_pass(
         # QueueStore.locked has unwound. A recursive hold publication would
         # contend with this pass's own executor lock and never update statuses.
         if hold.reason == "DEPLOY_WAITING":
-            _publish_hold(repositories, {"reason": hold.reason}, application, queue_store=queue_store)
+            _publish_hold(queued, {"reason": hold.reason}, application, queue_store=queue_store)
         for summary in hold.summaries:
             summary.update(ok=hold.reason == "DEPLOY_WAITING", skipped=True,
                            executor_run=executor_run_prefix,
                            hold={"reason": hold.reason, "detail": hold.detail})
             if hold.reason != "DEPLOY_WAITING":
                 summary["error"] = hold.reason
-        return hold.summaries
+        rows = hold.summaries
+    return _with_queue_off(repositories, rows)
 
 
 def _run_automerge_pass(
@@ -5511,13 +5551,13 @@ def _run_automerge_pass(
 def _queue_command(args: argparse.Namespace) -> int:
     """Show the automerge queue, or unpark PRs under the executor's lock.
 
-    The store is opened with the whole automerge selection, the same one the
-    executor validates rows against; naming fewer repositories only filters
-    what is printed or changed.
+    The store is opened with every repository of the automerge selection that
+    has a queue, the same ones the executor validates rows against; naming fewer
+    repositories only filters what is printed or changed.
     """
     try:
         records = load_repositories()
-        managed = automerge_selection(records)
+        managed = _queue_names(records)
         names = [repository.name for repository in
                  resolve_selection(args.repository or managed, records)]
     except _catalog_errors() as exc:
@@ -5614,7 +5654,7 @@ def _reopen_command(args: argparse.Namespace) -> int:
     """
     try:
         records = load_repositories()
-        managed = automerge_selection(records)
+        managed = _queue_names(records)
         (name,) = [repository.name for repository in resolve_selection(args.repository, records)]
     except _catalog_errors() as exc:
         print(f"FATAL: {exc}", file=sys.stderr)
@@ -5862,35 +5902,39 @@ def main(argv: list[str] | None = None) -> int:
             pass_kwargs["pass_deadline_seconds"] = deadline
         if args.executor_run is not None:
             pass_kwargs["executor_run_prefix"] = args.executor_run
+        # A repository without a queue is left out of the deploy check, the hold and the
+        # pass, and gets its `QUEUE_OFF` row once they are done.
+        queued = [repository for repository in selected if _queue_is_on(repository)]
         token = _FACTS.set(facts)
         try:
             # no merge lands while a deploy is in progress here.
-            deploy = _deploy_in_progress()
+            deploy = _deploy_in_progress() if queued else None
             if deploy is not None:
                 summaries = [{"repository": repository.name, "skipped": True, **deploy}
-                             for repository in selected]
-                _publish_hold(selected, deploy)
+                             for repository in queued]
+                _publish_hold(queued, deploy)
             else:
-                summaries = run_automerge_pass(selected, **pass_kwargs)
+                summaries = run_automerge_pass(queued, **pass_kwargs)
         except QueueStateError as exc:
             if str(exc) == "AUTOMERGE_PASS_BUSY":
                 summaries = [{"repository": repository.name, "skipped": True,
                               "reason": str(exc)}
-                             for repository in selected]
+                             for repository in queued]
             else:
                 LOGGER.error("automerge: %s", exc)
                 summaries = [{"repository": repository.name, "error": str(exc)}
-                             for repository in selected]
+                             for repository in queued]
                 worst = 2
                 pass_error_logged = True
         except RuntimeError as exc:
             LOGGER.error("automerge: %s", exc)
             summaries = [{"repository": repository.name, "error": str(exc)}
-                         for repository in selected]
+                         for repository in queued]
             worst = 2
             pass_error_logged = True
         finally:
             _FACTS.reset(token)
+        summaries = _with_queue_off(selected, summaries)
         for summary in summaries:
             for record in summary.get("results", []):
                 reason = record.get("reason")

@@ -276,7 +276,7 @@ class DeployGuard(Protocol):
         """The fields of the skip record while a deploy is in flight on the executor host, else None.
 
         On an answer the `--automerge` command runs no pass and merges nothing. It skips
-        every repository that it selected, copies the fields into the summary of each, and
+        every repository that has a queue, copies the fields into the summary of each, and
         publishes a hold on the queued pull requests. The fields carry `reason`, which is
         `DEPLOY_IN_PROGRESS`, and may carry `deploy`, a mapping that describes the deploy.
         The executor reads one key of `deploy`: `plan_id`, a string of 1 to 128 letters,
