@@ -265,7 +265,7 @@ def test_the_batch_merge_takes_its_forge_from_the_factory(monkeypatch, tmp_path,
     assert merge_open_prs.main(["--json", "core-repo"]) == 0
 
     assert json.loads(capsys.readouterr().out) == {
-        "repositories": [{"repository": "core-repo", "notes": [], "results": []}]
+        "repositories": [{"repository": "core-repo", "notes": [], "results": []}], "facts": []
     }
     assert forge.calls == [("open_pulls",)]
 
@@ -2107,6 +2107,20 @@ SUMMARY_INDENTED = """\
   "ok": true
 }
 """
+# What the product writes for that summary under `--json`, which adds the facts of the decisions.
+SUMMARY_WITH_FACTS = """\
+{
+  "repositories": [
+    {
+      "repository": "core-repo",
+      "results": []
+    }
+  ],
+  "executor_run": "run:1",
+  "ok": true,
+  "facts": []
+}
+"""
 SUMMARY_COMPACT = (
     '{"repositories": [{"repository": "core-repo", "results": []}], "executor_run": "run:1", "ok": true}\n')
 JOURNAL_RECORD = ('automerge result {"repositories":[{"repository":"core-repo","results":[]}],'
@@ -2119,7 +2133,8 @@ BATCH_SUMMARY = """\
       "notes": [],
       "results": []
     }
-  ]
+  ],
+  "facts": []
 }
 """
 # A line at each level that has a syslog priority, as the product writes it with the prefix and without it.
@@ -2340,15 +2355,15 @@ def test_the_product_journal_reads_the_environment_and_the_streams_when_it_is_as
 
 
 @pytest.mark.parametrize(("argv", "environment", "tag", "summary", "prefix"), [
-    pytest.param(["--json", "--executor-run", RUN_TAG], None, RUN_TAG, SUMMARY_INDENTED, "", id="indented"),
+    pytest.param(["--json", "--executor-run", RUN_TAG], None, RUN_TAG, SUMMARY_WITH_FACTS, "", id="indented"),
     pytest.param(["--executor-run", RUN_TAG], None, RUN_TAG, SUMMARY_COMPACT, "", id="compact"),
-    pytest.param(["--json", "--executor-run", RUN_TAG], STREAM_OF_A_JOURNAL, RUN_TAG, SUMMARY_INDENTED, "<6>",
+    pytest.param(["--json", "--executor-run", RUN_TAG], STREAM_OF_A_JOURNAL, RUN_TAG, SUMMARY_WITH_FACTS, "<6>",
                  id="journal"),
-    pytest.param(["--json", "--executor-run", RUN_TAG, "--level-prefix"], None, RUN_TAG, SUMMARY_INDENTED, "<6>",
+    pytest.param(["--json", "--executor-run", RUN_TAG, "--level-prefix"], None, RUN_TAG, SUMMARY_WITH_FACTS, "<6>",
                  id="level-prefix"),
-    pytest.param(["--json", "--executor-run", RUN_TAG], "", RUN_TAG, SUMMARY_INDENTED, "",
+    pytest.param(["--json", "--executor-run", RUN_TAG], "", RUN_TAG, SUMMARY_WITH_FACTS, "",
                  id="empty-journal-stream"),
-    pytest.param(["--json"], None, DEFAULT_RUN_TAG, SUMMARY_INDENTED, "", id="default-tag"),
+    pytest.param(["--json"], None, DEFAULT_RUN_TAG, SUMMARY_WITH_FACTS, "", id="default-tag"),
 ])
 def test_the_journal_of_an_automerge_run_is_byte_for_byte_what_the_product_always_wrote(
         monkeypatch, tmp_path, capsys, argv, environment, tag, summary, prefix):
@@ -2410,13 +2425,13 @@ def test_an_automerge_run_installs_the_handler_that_the_journal_port_gives(
     assert capsys.readouterr() == ("", "")
 
 
-@pytest.mark.parametrize(("argv", "indent", "tag"), [
-    pytest.param(["--json", "--executor-run", RUN_TAG], 2, RUN_TAG, id="json"),
-    pytest.param(["--executor-run", RUN_TAG], None, RUN_TAG, id="compact"),
-    pytest.param(["--json"], 2, DEFAULT_RUN_TAG, id="default-tag"),
+@pytest.mark.parametrize(("argv", "indent", "tag", "facts"), [
+    pytest.param(["--json", "--executor-run", RUN_TAG], 2, RUN_TAG, {"facts": []}, id="json"),
+    pytest.param(["--executor-run", RUN_TAG], None, RUN_TAG, {}, id="compact"),
+    pytest.param(["--json"], 2, DEFAULT_RUN_TAG, {"facts": []}, id="default-tag"),
 ])
 def test_an_automerge_run_hands_its_summary_to_the_journal_port_after_it_logs_the_same_one(
-        monkeypatch, tmp_path, capsys, host_journal, argv, indent, tag):
+        monkeypatch, tmp_path, capsys, host_journal, argv, indent, tag, facts):
     _automerge_world(monkeypatch, tmp_path)
 
     code, _, _ = _run_main(["--automerge", *argv])
@@ -2425,7 +2440,7 @@ def test_an_automerge_run_hands_its_summary_to_the_journal_port_after_it_logs_th
     assert host_journal.events == [
         ("log_handler", False),
         ("log", "INFO", JOURNAL_RECORD.replace(RUN_TAG, tag)),
-        ("write_summary", {**PAYLOAD, "executor_run": tag}, indent)]
+        ("write_summary", {**PAYLOAD, "executor_run": tag, **facts}, indent)]
     assert capsys.readouterr() == ("", "")
 
 
@@ -2466,7 +2481,8 @@ def test_a_batch_merge_under_json_hands_its_summary_to_the_journal_port(
     assert merge_open_prs.main(["--json", "core-repo"]) == 0
 
     assert host_journal.events == [
-        ("write_summary", {"repositories": [{"repository": "core-repo", "notes": [], "results": []}]}, 2)]
+        ("write_summary", {"repositories": [{"repository": "core-repo", "notes": [], "results": []}],
+                           "facts": []}, 2)]
     assert capsys.readouterr() == ("", "")
 
 

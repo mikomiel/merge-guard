@@ -19,15 +19,18 @@ from merge_open_prs_fixtures import (
 
 REPOSITORIES = ("core-repo", "docs-repo")
 
+# An entry of `facts`. The decision that closes a train adds `members`.
+FACTS = {"repository", "pr", "outcome", "head", "base", "mergeable", "review", "review_head", "ci", "ci_reason",
+         "ci_head", "labels", "queue"}
 MERGE = {
-    "document": {"repositories", "executor_run", "ok"},
+    "document": {"repositories", "executor_run", "ok", "facts"},
     "repository": {"repository", "results", "authority_integrity_failed", "elected", "queue_depth",
                    "head_wait_s", "park_wait_s"},
     "results": {"pr", "outcome"},
     "elected": {"pr", "tier"},
 }
 PARK = {
-    "document": {"repositories", "executor_run", "ok"},
+    "document": {"repositories", "executor_run", "ok", "facts"},
     "repository": {"repository", "results", "authority_integrity_failed", "elected", "queue_depth",
                    "head_wait_s", "park_wait_s"},
     "results": {"pr", "outcome", "reason"},
@@ -36,7 +39,7 @@ PARK = {
 # A skipped pass has no `results` or `elected` list. Its `reason` and `deploy` are the fields of the
 # deploy guard, passed through; the pass itself adds `repository` and `skipped`.
 SKIP = {
-    "document": {"repositories", "executor_run", "ok"},
+    "document": {"repositories", "executor_run", "ok", "facts"},
     "repository": {"repository", "skipped", "reason", "deploy"},
 }
 
@@ -86,3 +89,9 @@ def test_a_pass_that_skips_prints_exactly_these_keys(monkeypatch, tmp_path, caps
     document = _print_json(monkeypatch, tmp_path, capsys, application, guard)
     assert not any(call[0] in {"inspect", "review", "merge", "refresh"} for call in application.calls)
     assert _shapes(document) == SKIP
+
+
+def test_an_entry_of_the_facts_holds_exactly_these_keys(monkeypatch, tmp_path, capsys):
+    application = FakeGateApplication({"core-repo": [42], "docs-repo": []})
+    document = _print_json(monkeypatch, tmp_path, capsys, application)
+    assert [set(entry) for entry in document["facts"]] == [FACTS]

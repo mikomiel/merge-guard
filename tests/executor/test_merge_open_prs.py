@@ -2836,7 +2836,23 @@ def test_automerge_json_prints_summary_and_keeps_diagnostics_in_logs(
                 "head_wait_s": 0,
                 "park_wait_s": 0,
             },
-        ]
+        ],
+        "facts": [
+            {
+                "repository": "core-repo", "pr": 42, "outcome": "merged",
+                "head": "a" * 40, "base": "b" * 40, "mergeable": None,
+                "review": "approved", "review_head": "a" * 40,
+                "ci": "green", "ci_reason": None, "ci_head": "a" * 40,
+                "labels": None, "queue": {"state": "active", "reason": None},
+            },
+            {
+                "repository": "docs-repo", "pr": 42, "outcome": "merged",
+                "head": "a" * 40, "base": "b" * 40, "mergeable": None,
+                "review": "approved", "review_head": "a" * 40,
+                "ci": "green", "ci_reason": None, "ci_head": "a" * 40,
+                "labels": None, "queue": {"state": "active", "reason": None},
+            },
+        ],
     }
     assert [call[:3] for call in application.calls if call[0] == "merge"] == [
         ("merge", "core-repo", 42), ("merge", "docs-repo", 42)]
@@ -2929,6 +2945,7 @@ def test_automerge_skips_while_a_fresh_deploy_marker_is_present(
         "repositories": [
             {"repository": name, "skipped": True, "reason": "DEPLOY_IN_PROGRESS", "deploy": deploy}
             for name in ("core-repo", "docs-repo")],
+        "facts": [],
     }
     # The journal line format is a contract; a paused pass still logs it.
     assert any(record.message.startswith("automerge result ") for record in caplog.records)
@@ -3746,7 +3763,8 @@ def test_ordinary_json_still_prints_summary(monkeypatch, tmp_path, capsys):
     assert json.loads(capsys.readouterr().out) == {
         "repositories": [
             {"repository": "core-repo", "notes": [], "results": []}
-        ]
+        ],
+        "facts": [],
     }
 
 

@@ -83,6 +83,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -453,6 +454,88 @@ SHA_RE = re.compile(r"[0-9a-f]{40}")
 GENERATION_RE = re.compile(r"[0-9a-f]{32}")
 MAX_REASON_CHARS = 300
 LOGGER = logging.getLogger(__name__)
+
+# The fields of an entry that a read of the pull request fills.
+_READ_FIELDS = ("head", "base", "mergeable", "review", "review_head", "ci", "ci_reason", "ci_head")
+
+
+class _Facts:
+    """The facts that each decision of one run used, in the order of the decisions.
+
+    `note` keeps what the run last read of a pull request, and `record` copies it
+    into an entry. A batch merge knows a pull request by its `Pull`, a pass by its
+    repository and number.
+    """
+
+    def __init__(self) -> None:
+        self.entries: list[dict[str, Any]] = []
+        self.known: dict[Any, dict[str, Any]] = {}
+        # Set by the pass: its queue rows, and the open PRs of each visited queue.
+        self.rows: dict[str, dict[str, Any]] = {}
+        self.queued: dict[str, list[int]] = {}
+
+    def note(self, key: Any, facts: dict[str, Any]) -> None:
+        self.known[key] = {**self.known.get(key, {}), **facts}
+
+    def note_labels(self, repository: str, listed: dict[str, Any], number: int) -> None:
+        """The listed labels: None when the listing did not report them, unlike no label at all."""
+        labels = listed.get("labels")
+        names = labels.get(str(number)) if isinstance(labels, dict) else None
+        self.note((repository, number), {"labels": (
+            [name for name in names if isinstance(name, str)] if isinstance(names, list) else None)})
+
+    def note_members(self, repository: str, train: dict[str, Any]) -> None:
+        """The reads of the members that this pass made, for a decision on their train."""
+        reads = [(member["pr"], self.known.get((repository, member["pr"]), {}))
+                 for member in train["members"]]
+        self.note((repository, train["pr"]), {"members": [
+            {"pr": pr, **{field: read[field] for field in _READ_FIELDS}}
+            for pr, read in reads if "head" in read]})
+
+    def queue_state(self, repository: str, pr: int) -> dict[str, Any] | None:
+        """Where the queue row holds *pr*, or None when it does not."""
+        row = self.rows.get(repository, {"active": None, "parked": {}})
+        active, parked = row["active"], row["parked"].get(str(pr))
+        if active is not None and pr in {active["pr"], *(
+                member["pr"] for member in active.get("train", {}).get("members", []))}:
+            return {"state": "active", "reason": None}
+        if parked is not None:
+            return {"state": "parked", "reason": parked["reason"]}
+        return {"state": "waiting", "reason": None} if pr in self.queued.get(repository, []) else None
+
+    def record(self, repository: str, pr: int, outcome: str, key: Any = None) -> None:
+        self.entries.append({
+            "repository": repository, "pr": pr, "outcome": outcome,
+            **dict.fromkeys((*_READ_FIELDS, "labels")),
+            "queue": self.queue_state(repository, pr),
+            **self.known.get(key or (repository, pr), {})})
+
+
+# The collector of the running command: `main` sets and resets it. None: no facts are kept.
+_FACTS: ContextVar[_Facts | None] = ContextVar("decision_facts", default=None)
+
+
+def _note(key: Any, **facts: Any) -> None:
+    collector = _FACTS.get()
+    if collector is not None:
+        collector.note(key, facts)
+
+
+def _read_facts(inspected: dict[str, Any]) -> dict[str, Any]:
+    """The facts of one host read. A value that the host did not report is None.
+
+    An approval covers the head that it was issued for: the carried one when the
+    host names it, else this head. Nothing proves the head of any other review.
+    """
+    head, review = inspected.get("head_sha"), inspected.get("review_state")
+    reviewed = inspected.get("reviewed_head_sha")
+    return {
+        "head": head, "base": inspected.get("base_sha"), "mergeable": inspected.get("mergeable"),
+        "review": review,
+        "review_head": head if reviewed is None and review == "approved" else reviewed,
+        "ci": inspected.get("ci_state"), "ci_reason": inspected.get("ci_reason"),
+        "ci_head": head if inspected.get("ci_state") is not None else None,
+    }
 
 
 def _listed_labels(listed: dict[str, Any], number: int) -> set[str]:
@@ -1213,6 +1296,7 @@ def merge_one(
     if state == "UNKNOWN":
         clock_port.sleep(UNKNOWN_RETRY_SECONDS)
         state = forge.mergeable(pull)
+    _note(pull, mergeable=state)
 
     if state in {"HEAD_CHANGED", "HEAD_INVALID"}:
         reason = (
@@ -1239,6 +1323,7 @@ def merge_one(
 
     if require_green:
         not_green_reason = forge.not_green_reason(pull)
+        _note(pull, ci_reason=not_green_reason or None)
         if not_green_reason:
             return {
                 "pr": pull.number,
@@ -1375,6 +1460,11 @@ def run_one(repository: Repository, args: argparse.Namespace) -> dict[str, Any]:
         )
     paths = {pull.number: changed_paths(pull, cwd) for pull in pulls}
     ordered = collision_order(pulls, paths)
+    collector = _FACTS.get()
+    if collector is not None:
+        for pull in pulls:
+            collector.note(pull, {"head": pull.head_sha or None, "base": pull.base_ref,
+                                  "labels": list(pull.labels)})
 
     if args.dry_run:
         # Simulated, not proxied: every line below is the outcome of an actual
@@ -1383,6 +1473,9 @@ def run_one(repository: Repository, args: argparse.Namespace) -> dict[str, Any]:
         # consumer is entitled to read as "what this run merged" -- and a
         # dry-run merged nothing.
         preflight = preflight_batch(ordered, cwd)
+        if collector is not None:
+            for (pull, _), record in zip(ordered, preflight):
+                collector.record(repository.name, pull.number, record["verdict"], pull)
         if not args.json:
             print(f"  plan for {len(ordered)} open PR(s), independent first:")
             for record in preflight:
@@ -1427,6 +1520,8 @@ def run_one(repository: Repository, args: argparse.Namespace) -> dict[str, Any]:
     for pull, _ in ordered:
         record = merge_one(pull, forge, args.require_green)
         results.append(record)
+        if collector is not None:
+            collector.record(repository.name, pull.number, record["outcome"], pull)
         if not args.json:
             print(f"  {_render(record)}", flush=True)
         if record.get("authority_integrity_failed"):
@@ -1667,6 +1762,16 @@ class _ReviewBudget:
 
     def __getattr__(self, name: str) -> Any:
         operation = getattr(self._application, name)
+        if name in {"inspect", "train_inspect"}:
+            def noted(repository: str, pr: int) -> Any:
+                # A read that raises reported nothing.
+                _note((repository, pr), **_read_facts({}))
+                inspected = operation(repository, pr)
+                if isinstance(inspected, dict):
+                    _note((repository, pr), **_read_facts(inspected))
+                return inspected
+
+            return noted
         if name not in {"refresh", "merge", "mark_candidate", "rerun_lost", "train_build",
                         "train_member_merge", "train_close"}:
             return operation
@@ -2133,6 +2238,9 @@ def _record_automerge_result(
         result["authority_integrity_failed"] = True
         summaries[repository.name]["authority_integrity_failed"] = True
     summaries[repository.name]["results"].append(result)
+    collector = _FACTS.get()
+    if collector is not None:
+        collector.record(repository.name, result["pr"], result["outcome"])
     return stop
 
 
@@ -3217,14 +3325,14 @@ def _park_held(
                         repository.name, pr, head, inspected["head_sha"])
             continue
         # A head whose equivalence was not proven: back to its hold park.
+        _record_automerge_result({"pr": pr, "outcome": "retained",
+                                  "reason": "RENOVATE_CONSENT_STALE", "code": reason.upper()},
+                                 repository, summaries)
         active = row["active"]
         if active is not None and active["pr"] == pr:
             row["active"] = None
         row["parked"][key] = {**_park_record(inspected, reason, now), "review": [None, None],
                                "code": "RENOVATE_CONSENT_STALE"}
-        _record_automerge_result({"pr": pr, "outcome": "retained",
-                                  "reason": "RENOVATE_CONSENT_STALE", "code": reason.upper()},
-                                 repository, summaries)
     for pr in [number for number in numbers if number in holds]:
         parked = row["parked"].get(str(pr))
         if parked is not None:
@@ -3233,6 +3341,7 @@ def _park_held(
                 parked["reason"] = holds[pr]
             continue
         active = row["active"]
+        frees_slot = False
         if active is not None and active["pr"] == pr:
             # An author's hold never tears down a train that is running: the
             # park only records it, and `_advance_train` merges the members
@@ -3245,9 +3354,7 @@ def _park_held(
                                          "RENOVATE_HOLD", summaries, "closed", None)):
                 return True
             record = {"head": active["head"], "base": active["base"], "run": active["run"]}
-            if not keep_train:
-                _clear_candidate(application, repository, pr)
-                row["active"] = None
+            frees_slot = not keep_train
         else:
             inspected = _inspect_candidate(application, repository, pr)
             if not inspected.get("ok"):
@@ -3257,10 +3364,13 @@ def _park_held(
             record = {"head": str(inspected.get("head_sha") or ""),
                       "base": str(inspected.get("base_sha") or ""),
                       "run": _run_identity(inspected)}
-        row["parked"][str(pr)] = {"reason": holds[pr], **record,
-                                  "review": [None, None], "since": now()}
         _record_automerge_result({"pr": pr, "outcome": "retained", "reason": holds[pr].upper()},
                                  repository, summaries)
+        if frees_slot:
+            _clear_candidate(application, repository, pr)
+            row["active"] = None
+        row["parked"][str(pr)] = {"reason": holds[pr], **record,
+                                  "review": [None, None], "since": now()}
     return False
 
 
@@ -3440,10 +3550,10 @@ def _record_review_ahead(
     (`_run_automerge_pass`), so both park an unsafe execution failure and
     stop the pass on an authority or integrity code alike.
     """
+    stop = _record_automerge_result(result, repository, summaries)
     if _park_reason(result, inspected) == "review_execution_failed":
         row["parked"][str(pr)] = _park_record(inspected, "review_execution_failed", now)
         save()
-    stop = _record_automerge_result(result, repository, summaries)
     eligible_reasons.setdefault(repository.name, {})[pr] = (
         "-" if result["outcome"] == "reviewed_ahead" else "waiting_review")
     return stop
@@ -3565,12 +3675,13 @@ def _review_ahead(
                     continue
                 # Parked before it can take a slot; a red run on a moved base
                 # keeps its one catch-up refresh on the active path.
+                stop = _record_automerge_result(
+                    {"pr": pr, "outcome": "retained", "review_ahead": True,
+                     "reason": str(inspected.get("blocking_reason") or "PR_CI_NOT_GREEN")},
+                    repository, summaries)
                 row["parked"][str(pr)] = _park_record(inspected, "renovate_ci_failed", now)
                 save()
-                if _record_automerge_result(
-                        {"pr": pr, "outcome": "retained", "review_ahead": True,
-                         "reason": str(inspected.get("blocking_reason") or "PR_CI_NOT_GREEN")},
-                        repository, summaries):
+                if stop:
                     return
                 continue
             base = _review_ahead_base(repository, inspected, pr)
@@ -4001,6 +4112,9 @@ def _close_train(
     if "close_failed" in journal:
         code = journal["close_failed"]
         if code in AUTOMERGE_INTEGRITY_CODES | AUTOMERGE_AUTHORITY_CODES:
+            collector = _FACTS.get()
+            if collector is not None:
+                collector.note_members(repository.name, train)
             _record_automerge_result({"pr": train["pr"], "outcome": "retained", "reason": code},
                                      repository, summaries)
         return False
@@ -4495,6 +4609,13 @@ def _run_automerge_pass(
         else:
             ordered = []
 
+        # Open PRs still in each visited queue (merged, closed and draft PRs
+        # leave it), and why each active PR is still active.
+        queued_by_repo: dict[str, list[int]] = {}
+        active_reasons: dict[str, str] = {}
+        collector = _FACTS.get()
+        if collector is not None:
+            collector.rows, collector.queued = state["repositories"], queued_by_repo
         listed_by_repo: dict[str, list[int]] = {}
         trains_by_repo: dict[str, set[int]] = {}
         # Renovate PRs queue behind every other PR (see `_renovate_numbers`),
@@ -4520,6 +4641,9 @@ def _run_automerge_pass(
                 continue
             if listed.get("ok"):
                 numbers = sorted(set(listed.get("pull_requests", [])))
+                if collector is not None:
+                    for number in numbers:
+                        collector.note_labels(repository.name, listed, number)
                 # A merge train's own PR is the gate's vehicle, never a candidate.
                 trains = _train_numbers(listed, numbers)
                 trains_by_repo[repository.name] = trains
@@ -4616,10 +4740,6 @@ def _run_automerge_pass(
                         break
                 if attempted:
                     break  # One close attempt across the whole rotated pass.
-        # Open PRs still in each visited queue (merged, closed and draft PRs
-        # leave it), and why each active PR is still active.
-        queued_by_repo: dict[str, list[int]] = {}
-        active_reasons: dict[str, str] = {}
         eligible_reasons: dict[str, dict[int, str]] = {}
 
         def before_review(name: str, pr: int, head: str) -> None:
@@ -5160,7 +5280,9 @@ def _run_automerge_pass(
                                 # that shows an approval; a failed read or one
                                 # without an approval keeps the refresh and leaves
                                 # the mark to a later pass.
-                                post_refresh = _inspect_candidate(application, repository, pr)
+                                # The refresh did not use this read, so it goes
+                                # past the budget, which notes the reads.
+                                post_refresh = _inspect_candidate(budget._application, repository, pr)
                                 if post_refresh.get("ok") and _approved(post_refresh):
                                     # The refreshed head's `synchronize` run may be
                                     # narrowed; the label's full run supersedes it
@@ -5724,6 +5846,7 @@ def main(argv: list[str] | None = None) -> int:
     summaries: list[dict[str, Any]] = []
     worst = 0
     pass_error_logged = False
+    facts = _Facts()
     if args.automerge:
         pass_kwargs: dict[str, Any] = {}
         if args.max_reviews is not None:
@@ -5739,6 +5862,7 @@ def main(argv: list[str] | None = None) -> int:
             pass_kwargs["pass_deadline_seconds"] = deadline
         if args.executor_run is not None:
             pass_kwargs["executor_run_prefix"] = args.executor_run
+        token = _FACTS.set(facts)
         try:
             # no merge lands while a deploy is in progress here.
             deploy = _deploy_in_progress()
@@ -5765,6 +5889,8 @@ def main(argv: list[str] | None = None) -> int:
                          for repository in selected]
             worst = 2
             pass_error_logged = True
+        finally:
+            _FACTS.reset(token)
         for summary in summaries:
             for record in summary.get("results", []):
                 reason = record.get("reason")
@@ -5808,11 +5934,14 @@ def main(argv: list[str] | None = None) -> int:
             ),
         }
         LOGGER.info("automerge result %s", json.dumps(payload, separators=(",", ":")))
+        if args.json:
+            payload["facts"] = facts.entries
         journal_port.write_summary(payload, indent=2 if args.json else None)
         return worst
     for repository in selected:
         if not args.json:
             print(f"== {repository.name} ==", flush=True)
+        token = _FACTS.set(facts)
         try:
             summary = run_one(repository, args)
         except RuntimeError as exc:
@@ -5826,6 +5955,8 @@ def main(argv: list[str] | None = None) -> int:
             summaries.append({"repository": repository.name, "error": str(exc)})
             worst = 2
             continue
+        finally:
+            _FACTS.reset(token)
         summaries.append(summary)
         if not args.automerge and any(
             record["outcome"] != "merged" for record in summary["results"]
@@ -5842,7 +5973,7 @@ def main(argv: list[str] | None = None) -> int:
             break
 
     if args.json:
-        payload = {"repositories": summaries}
+        payload = {"repositories": summaries, "facts": facts.entries}
         if args.automerge:
             LOGGER.info("automerge result %s", json.dumps(payload, separators=(",", ":")))
         journal_port.write_summary(payload, indent=2)
