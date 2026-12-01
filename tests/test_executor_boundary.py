@@ -487,9 +487,10 @@ REFUSING_SEAMS = [
 ]
 
 # (id, expression, its unset value). No deploy is in flight, there is no private
-# review, nobody is trusted, and the trace does nothing. The train reads its mode
-# and its review reuse from the record: without a batch policy it keeps the serial
-# queue, and without a reuse policy no approval survives a refresh.
+# review, nobody is trusted, no repository is a default, no name is an alias, and the
+# trace does nothing. The train reads its mode and its review reuse from the record:
+# without a batch policy it keeps the serial queue, and without a reuse policy no
+# approval survives a refresh.
 UNSET_ANSWERS = [
     ("probe_deploy_lock", "mop.probe_deploy_lock()", ["absent", ""]),
     ("deploy_guard", "mop.deploy_guard", None),
@@ -499,7 +500,9 @@ UNSET_ANSWERS = [
      ('{key: value for key, value in mop.private_reopen_review(["core-repo", "7", "a" * 40, '
       '"b" * 40]).items() if key != "detail"}'),
      {"ok": False, "code": "REVIEW_REOPEN_UNAVAILABLE"}),
-    ("logins", "[mop.FORGEJO_LOGIN, mop.FORGEJO_OPERATOR_LOGIN]", [None, None]),
+    ("logins", "[mop.FORGEJO_LOGIN, sorted(mop.LABEL_ACTORS)]", [None, []]),
+    ("DEFAULT_REPOSITORIES", "mop.DEFAULT_REPOSITORIES", []),
+    ("ALIASES", "mop.ALIASES", {}),
     ("CATALOG_ERRORS", "[error.__name__ for error in mop.CATALOG_ERRORS]",
      ["RuntimeError", "OSError"]),
     ("_lock_phase", 'train._lock_phase("train-base")', None),
@@ -664,13 +667,13 @@ def _high_label_by(actor):
 @pytest.mark.parametrize("actor", ["", "operator"])
 def test_a_high_label_is_untrusted_while_the_operator_login_is_unset(monkeypatch, operator, actor):
     mop = _load("merge_open_prs")
-    monkeypatch.setattr(mop, "FORGEJO_OPERATOR_LOGIN", operator)
+    monkeypatch.setattr(mop, "LABEL_ACTORS", frozenset({operator}))
     ranks, unverified, untrusted = mop.queue_priorities(_high_label_by(actor), [1])
     assert (ranks, unverified, untrusted) == ({1: mop.PRIORITY_NORMAL}, [], [1])
 
 
 def test_a_high_label_counts_when_the_set_operator_login_added_it(monkeypatch):
     mop = _load("merge_open_prs")
-    monkeypatch.setattr(mop, "FORGEJO_OPERATOR_LOGIN", "operator")
+    monkeypatch.setattr(mop, "LABEL_ACTORS", frozenset({"operator"}))
     assert mop.queue_priorities(_high_label_by("Operator"), [1]) == ({1: mop.PRIORITY_HIGH}, [], [])
     assert mop.queue_priorities(_high_label_by("someone"), [1]) == ({1: mop.PRIORITY_NORMAL}, [], [1])

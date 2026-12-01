@@ -27,7 +27,8 @@ from merge_guard.executor import merge_open_prs
 from merge_guard.executor import policy as executor_policy
 
 # The synthetic executor policy: the default document of every catalog read under
-# test. It names the repositories and the two logins that the tests expect.
+# test. It names the repositories, the login and the label actors that the tests
+# expect.
 EXECUTOR_POLICY = Path(__file__).resolve().parent / "fixtures" / "executor-policy.toml"
 
 
@@ -45,9 +46,9 @@ def _yaml_or_toml_document(path: Path) -> object:
 
 # Set at import, before pytest collects a test module: one test module reads the
 # executor's own login in a parametrize, so a fixture would run too late. The
-# catalog and both logins come from the synthetic policy. None of this is
-# restored, so a test outside this directory that runs in the same session sees
-# it: one that needs the seams unset reads them in a fresh interpreter, as
+# catalog, the login and the label actors come from the synthetic policy. None of
+# this is restored, so a test outside this directory that runs in the same session
+# sees it: one that needs the seams unset reads them in a fresh interpreter, as
 # tests/test_executor_boundary.py does.
 merge_open_prs.configure_policy(executor_policy.PolicyLoader(
     load_document=_yaml_or_toml_document,

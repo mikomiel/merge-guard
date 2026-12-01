@@ -114,7 +114,14 @@ from .contracts import (
     refusal_code,
     refusal_context,
 )
-from .policy import PolicyLoader, ci_policy, logins
+from .policy import (
+    PolicyLoader,
+    aliases,
+    ci_policy,
+    default_repositories,
+    executor_login,
+    label_actors,
+)
 from .ports import (
     ClockPort,
     DeployGuard,
@@ -138,12 +145,13 @@ from .ports import (
 # `journal_port`, below `StreamJournal`, holds the product's own journal likewise, and
 # `_SIM_IDENT`, beside the preflight, holds the product's own commit identity.
 
-# The forge account that the executor acts as, and the operator's own account.
-# Only a `queue/high` label that the operator's account added counts. Unset (None
-# or empty), a login matches no account, so nobody is trusted. `configure_policy`
-# sets both from the executor policy, which gives neither a default.
+# The forge account that the executor acts as. Unset (None or empty), it matches
+# no account, so no merge reads as the executor's own. `configure_policy` sets it
+# from the executor policy, which gives it no default.
 FORGEJO_LOGIN: str | None = None
-FORGEJO_OPERATOR_LOGIN: str | None = None
+# The forge accounts whose `queue/high` label counts: only a label that one of them
+# added does. Empty, nobody is trusted. `configure_policy` sets it likewise.
+LABEL_ACTORS: frozenset[str] = frozenset()
 # The executor policy that the catalog reads go through. Unset, a catalog read
 # refuses and names the seam `load_catalog_document`: the product has no default
 # location for the policy document. `configure_policy` sets it. It also sets
@@ -283,20 +291,21 @@ def _catalog_errors() -> tuple[type[BaseException], ...]:
 
 
 def configure_policy(loader: PolicyLoader) -> None:
-    """Take the executor policy that *loader* reads: its catalog, its two logins, its CI values.
+    """Take the executor policy that *loader* reads: its catalog, login, label actors, CI values.
 
     The document is read once here, and a document that does not load changes no
     seam. Every later catalog read goes through *loader*. A login that the policy
     leaves out is unset. Without the executor's login no merge reads as the
-    executor's own, and without the operator's login no account is trusted.
-    Without the `ci` table, each read of a CI value refuses.
+    executor's own, and without a label actor no account is trusted. The default
+    repositories are the `canonical_repos` in order, and an alias is the `alias` of
+    a record. Without the `ci` table, each read of a CI value refuses.
     """
-    global POLICY_LOADER, FORGEJO_LOGIN, FORGEJO_OPERATOR_LOGIN
+    global POLICY_LOADER, FORGEJO_LOGIN, LABEL_ACTORS, DEFAULT_REPOSITORIES, ALIASES
     document = loader.read()
-    executor_login, operator_login = logins(document)
-    ci.POLICY = ci_policy(document)
-    POLICY_LOADER = loader
-    FORGEJO_LOGIN, FORGEJO_OPERATOR_LOGIN = executor_login, operator_login
+    ci.POLICY, POLICY_LOADER, FORGEJO_LOGIN, LABEL_ACTORS, DEFAULT_REPOSITORIES, ALIASES = (
+        ci_policy(document), loader, executor_login(document), label_actors(document),
+        default_repositories(document), aliases(document),
+    )
 
 
 def _diff_paths(checkout: str, before: str, after: str, *,
@@ -331,8 +340,9 @@ def _is_login(actor: object, login: str | None, *, fold_case: bool = False) -> b
 # The merge command with no repository named: the default repository list, in
 # the order the other commands visit it.  Other repositories are deliberately
 # absent: sweeping them by default would merge unrelated work as a side effect
-# of shipping the main product.
-DEFAULT_REPOSITORIES = ("core-repo", "docs-repo")
+# of shipping the main product. `configure_policy` sets it to the `canonical_repos`
+# of the executor policy. Empty, a merge that names no repository refuses.
+DEFAULT_REPOSITORIES: tuple[str, ...] = ()
 AUTOMERGE_INTEGRITY_CODES = frozenset({
     "GATE_LOCK_DIR_UNSAFE",
     "INTERNAL_ERROR",
@@ -390,7 +400,9 @@ _REVIEW_REFUSALS_NOT_WAITED = (
     | {"REVIEW_ATTEMPT_BUSY", "REVIEW_STATE_CHANGED", "PR_CI_NOT_GREEN", "REVIEW_CANCELLED"})
 
 # Typing the full name always works; these are the shorthands the merge command takes.
-ALIASES = {"core": "core-repo", "docs": "docs-repo"}
+# `configure_policy` sets them from the `alias` of each repository record. Empty, no
+# name is a shorthand.
+ALIASES: dict[str, str] = {}
 
 MERGE_METHOD = "--merge"
 # `gh pr view` reports UNKNOWN while the forge recomputes mergeability after a
@@ -527,7 +539,7 @@ def queue_priorities(
     lowest priority among them, so a conflict never jumps the queue. A login
     with forge write access can add a label, so `queue/high` counts only when
     its newest timeline event (the gate's `queue_label_events`) is an add by
-    the operator's own forge account. Another actor, the shared gate account
+    one of the `LABEL_ACTORS`. Another actor, the shared gate account
     included, leaves the PR normal and untrusted. A timeline the gate could
     not read, or a newest event that is no add, leaves it normal and
     unverified: the privilege fails closed, and the pass goes on.
@@ -547,7 +559,8 @@ def queue_priorities(
                     or event.get("added") is not True):
                 unverified.append(number)
                 rank = PRIORITY_NORMAL
-            elif not _is_login(event["actor"], FORGEJO_OPERATOR_LOGIN, fold_case=True):
+            elif not any(_is_login(event["actor"], login, fold_case=True)
+                         for login in LABEL_ACTORS):
                 untrusted.append(number)
                 rank = PRIORITY_NORMAL
         ranks[number] = rank
@@ -803,7 +816,7 @@ def automerge_selection(records: dict[str, Repository]) -> list[str]:
     same queue.  Derived from the records rather than restated as a constant,
     so a catalog that marks none simply yields the default list.
 
-    The two defaults are named unconditionally, exactly as the empty
+    The defaults are named unconditionally, exactly as the empty
     selection named them before: a catalog missing one of them is a
     `RuntimeError` from `resolve_selection`, not a silently shorter pass.
     """
@@ -817,8 +830,14 @@ def automerge_selection(records: dict[str, Repository]) -> list[str]:
 def resolve_selection(
     requested: list[str], records: dict[str, Repository]
 ) -> list[Repository]:
-    """The repositories to act on, in the order they were asked for."""
+    """The repositories to act on, in the order they were asked for.
+
+    Naming none acts on `DEFAULT_REPOSITORIES`. With none named and no default,
+    the selection refuses: a bare merge never acts on nothing.
+    """
     names = [ALIASES.get(name, name) for name in (requested or DEFAULT_REPOSITORIES)]
+    if not names:
+        raise RuntimeError("no repository is named, and the policy names no default repository")
     selected: list[Repository] = []
     for name in names:
         if name not in records:

@@ -26,7 +26,8 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "executor-policy.toml"
 CLI_POLICIES = [ROOT / "examples" / "merge-guard.toml", ROOT / ".github" / "merge-guard.toml"]
 # The seams that configure_policy sets. A test that configures a policy restores them.
-POLICY_SEAMS = ("POLICY_LOADER", "FORGEJO_LOGIN", "FORGEJO_OPERATOR_LOGIN")
+POLICY_SEAMS = ("POLICY_LOADER", "FORGEJO_LOGIN", "LABEL_ACTORS", "DEFAULT_REPOSITORIES",
+                "ALIASES")
 
 CORE_RECORD = """
 [[canonical_repos]]
@@ -35,6 +36,14 @@ remote = "git@forge.example.org:acme/core-repo.git"
 writable_forge = "forgejo"
 deploy_path = "/work/core-repo"
 """
+
+
+def _record(name: str, alias: str | None = None, section: str = "canonical_repos") -> str:
+    """One complete repository record as TOML text, with an alias when one is given."""
+    alias_line = "" if alias is None else f'alias = "{alias}"\n'
+    return (f'\n[[{section}]]\nname = "{name}"\n{alias_line}'
+            f'remote = "git@forge.example.org:acme/{name}.git"\n'
+            f'writable_forge = "forgejo"\ndeploy_path = "/work/{name}"\n')
 
 
 def _policy_file(tmp_path: Path, text: str, name: str = "executor-policy.toml") -> Path:
@@ -75,8 +84,8 @@ def test_a_loader_given_only_a_path_reads_toml_and_declares_its_errors(tmp_path)
 
 def test_a_read_with_a_path_reads_that_document_instead(tmp_path):
     loader = policy.PolicyLoader(path=_policy_file(tmp_path, CORE_RECORD))
-    other = _policy_file(tmp_path, '[trust]\noperator_login = "acme"\n', name="other.toml")
-    assert loader.read(other) == {"trust": {"operator_login": "acme"}}
+    other = _policy_file(tmp_path, '[trust]\nlabel_actors = ["acme"]\n', name="other.toml")
+    assert loader.read(other) == {"trust": {"label_actors": ["acme"]}}
 
 
 @pytest.mark.parametrize(("text", "keys"), [
@@ -103,7 +112,7 @@ def test_an_unknown_key_is_refused(tmp_path, text, keys):
     ('[[standalone_repos]]\nname = "shop-repo"\ndeploy_path = 7\n',
      ["standalone_repos[0].deploy_path"]),
     ('forge = "gate-bot"\n', ["forge"]),
-    ('[trust]\noperator_login = ["acme"]\n', ["trust.operator_login"]),
+    ('[forge]\nlogin = ["gate-bot"]\n', ["forge.login"]),
 ], ids=["section-not-an-array", "record-not-a-table", "record-value", "table-not-a-table",
         "login-not-a-string"])
 def test_a_known_key_with_a_value_of_the_wrong_type_is_refused(tmp_path, text, keys):
@@ -255,12 +264,12 @@ def test_the_executor_loader_refuses_a_command_line_policy_file(path):
 @pytest.mark.parametrize("trust", [
     "",
     "[trust]\n",
-    '[trust]\noperator_login = ""\n',
+    "[trust]\nlabel_actors = []\n",
 ], ids=["no-trust-table", "no-operator-key", "empty-operator-login"])
 def test_a_policy_without_an_operator_login_trusts_nobody(restore_policy_seams, tmp_path, trust):
     path = _policy_file(tmp_path, '[forge]\nlogin = "gate-bot"\n' + trust + CORE_RECORD)
     merge_open_prs.configure_policy(policy.PolicyLoader(path=path))
-    assert merge_open_prs.FORGEJO_OPERATOR_LOGIN is None
+    assert merge_open_prs.LABEL_ACTORS == frozenset()
     for actor in ("acme", "gate-bot", ""):
         assert merge_open_prs.queue_priorities(_high_label_by(actor), [1]) == (
             {1: merge_open_prs.PRIORITY_NORMAL}, [], [1])
@@ -268,7 +277,7 @@ def test_a_policy_without_an_operator_login_trusts_nobody(restore_policy_seams, 
 
 def test_the_operator_login_of_the_policy_is_the_one_trusted_account(restore_policy_seams,
                                                                     tmp_path):
-    path = _policy_file(tmp_path, '[trust]\noperator_login = "acme"\n' + CORE_RECORD)
+    path = _policy_file(tmp_path, '[trust]\nlabel_actors = ["acme"]\n' + CORE_RECORD)
     merge_open_prs.configure_policy(policy.PolicyLoader(path=path))
     assert merge_open_prs.queue_priorities(_high_label_by("Acme"), [1]) == (
         {1: merge_open_prs.PRIORITY_HIGH}, [], [])
@@ -284,7 +293,7 @@ def test_the_executor_login_comes_from_the_policy(restore_policy_seams, tmp_path
 
 def test_a_policy_that_does_not_load_changes_no_seam(restore_policy_seams, tmp_path):
     before = [getattr(merge_open_prs, name) for name in POLICY_SEAMS]
-    path = _policy_file(tmp_path, '[trust]\noperator_login = "someone"\ncolour = "blue"\n')
+    path = _policy_file(tmp_path, '[trust]\nlabel_actors = ["someone"]\ncolour = "blue"\n')
     with pytest.raises(policy.ExecutorPolicyError):
         merge_open_prs.configure_policy(policy.PolicyLoader(path=path))
     assert [getattr(merge_open_prs, name) for name in POLICY_SEAMS] == before
@@ -292,10 +301,146 @@ def test_a_policy_that_does_not_load_changes_no_seam(restore_policy_seams, tmp_p
 
 def test_the_harness_takes_its_catalog_and_its_logins_from_the_fixture():
     fixture = policy.PolicyLoader(path=FIXTURE).read()
-    assert policy.logins(fixture) == ("gate-bot", "acme")
-    assert (merge_open_prs.FORGEJO_LOGIN, merge_open_prs.FORGEJO_OPERATOR_LOGIN) == (
-        policy.logins(fixture))
+    assert (policy.executor_login(fixture), policy.label_actors(fixture)) == (
+        "gate-bot", frozenset({"acme"}))
+    assert (merge_open_prs.FORGEJO_LOGIN, merge_open_prs.LABEL_ACTORS) == (
+        policy.executor_login(fixture), policy.label_actors(fixture))
     assert merge_open_prs.load_repositories() == merge_open_prs.load_repositories(FIXTURE)
+
+
+# -- the label actors, the default repositories and the aliases ----------------------
+
+
+@pytest.mark.parametrize(("actor", "trusted"), [
+    ("acme", True), ("deputy", True), ("Deputy", True),
+    ("gate-bot", False), ("deputy2", False), ("", False),
+], ids=["first-listed", "second-listed", "second-listed-in-other-case", "executor", "longer-name",
+        "empty-name"])
+def test_a_high_label_counts_when_a_listed_account_added_it(restore_policy_seams, tmp_path,
+                                                            actor, trusted):
+    path = _policy_file(tmp_path, '[trust]\nlabel_actors = ["acme", "deputy"]\n' + CORE_RECORD)
+    merge_open_prs.configure_policy(policy.PolicyLoader(path=path))
+    assert merge_open_prs.LABEL_ACTORS == frozenset({"acme", "deputy"})
+    assert merge_open_prs.queue_priorities(_high_label_by(actor), [1]) == (
+        ({1: merge_open_prs.PRIORITY_HIGH}, [], []) if trusted
+        else ({1: merge_open_prs.PRIORITY_NORMAL}, [], [1]))
+
+
+def test_a_high_label_is_ignored_while_no_label_actor_is_listed(monkeypatch):
+    """No `trust` table, no key and an empty array all leave the set empty, and it trusts nobody."""
+    for document in ({}, {"trust": {}}, {"trust": {"label_actors": []}}):
+        assert policy.label_actors(document) == frozenset()
+        monkeypatch.setattr(merge_open_prs, "LABEL_ACTORS", policy.label_actors(document))
+        for actor in ("acme", "gate-bot", "Acme", ""):
+            assert merge_open_prs.queue_priorities(_high_label_by(actor), [1]) == (
+                {1: merge_open_prs.PRIORITY_NORMAL}, [], [1])
+
+
+@pytest.mark.parametrize(("text", "code", "keys"), [
+    ('[trust]\nlabel_actors = "acme"\n', policy.EXECUTOR_POLICY_VALUE_INVALID,
+     ["trust.label_actors"]),
+    ('[trust]\nlabel_actors = { name = "acme" }\n', policy.EXECUTOR_POLICY_VALUE_INVALID,
+     ["trust.label_actors"]),
+    ('[trust]\nlabel_actors = [""]\n', policy.EXECUTOR_POLICY_VALUE_INVALID,
+     ["trust.label_actors"]),
+    ('[trust]\nlabel_actors = ["acme", ""]\n', policy.EXECUTOR_POLICY_VALUE_INVALID,
+     ["trust.label_actors"]),
+    ('[trust]\nlabel_actors = ["acme", 7]\n', policy.EXECUTOR_POLICY_VALUE_INVALID,
+     ["trust.label_actors"]),
+    ('[trust]\nlabel_actors = [["acme"]]\n', policy.EXECUTOR_POLICY_VALUE_INVALID,
+     ["trust.label_actors"]),
+    ('trust = ["acme"]\n', policy.EXECUTOR_POLICY_VALUE_INVALID, ["trust"]),
+    # The login of the operator is no key of the schema any more.
+    ('[trust]\noperator_login = "acme"\n', policy.EXECUTOR_POLICY_KEY_UNKNOWN,
+     ["trust.operator_login"]),
+    (CORE_RECORD + 'alias = ""\n', policy.EXECUTOR_POLICY_VALUE_INVALID,
+     ["canonical_repos[0].alias"]),
+    (CORE_RECORD + "alias = 7\n", policy.EXECUTOR_POLICY_VALUE_INVALID,
+     ["canonical_repos[0].alias"]),
+    (_record("core-repo", "core-repo"), policy.EXECUTOR_POLICY_VALUE_INVALID,
+     ["canonical_repos[0].alias"]),
+    # The name of a record of the other section, which the document lists later.
+    (_record("core-repo", "shop-repo") + _record("shop-repo", section="standalone_repos"),
+     policy.EXECUTOR_POLICY_VALUE_INVALID, ["canonical_repos[0].alias"]),
+    (_record("core-repo", "c") + _record("docs-repo", "c"), policy.EXECUTOR_POLICY_VALUE_INVALID,
+     ["canonical_repos[1].alias"]),
+    (_record("core-repo", "c") + _record("shop-repo", "c", "standalone_repos"),
+     policy.EXECUTOR_POLICY_VALUE_INVALID, ["standalone_repos[0].alias"]),
+], ids=["actors-not-an-array", "actors-a-table", "actors-one-empty", "actors-second-empty",
+        "actors-not-a-string", "actors-nested-array", "trust-not-a-table",
+        "operator-login-unknown", "alias-empty", "alias-not-a-string", "alias-is-its-own-name",
+        "alias-is-a-later-name", "alias-repeated", "alias-repeated-in-the-other-section"])
+def test_a_label_actors_or_an_alias_with_a_fault_is_refused(tmp_path, text, code, keys):
+    loader = policy.PolicyLoader(path=_policy_file(tmp_path, text))
+    with pytest.raises(policy.ExecutorPolicyError) as caught:
+        loader.read()
+    assert _refusal(caught.value) == (code, {"keys": keys})
+
+
+def test_the_default_repositories_and_the_aliases_come_from_the_policy(restore_policy_seams,
+                                                                       tmp_path):
+    text = (_record("zulu", "z") + _record("alpha") + _record("shop-repo", "shop", "standalone_repos")
+            + _record("hub-repo", section="standalone_repos"))
+    merge_open_prs.configure_policy(policy.PolicyLoader(path=_policy_file(tmp_path, text)))
+    # The canonical records alone, in the order of the document.
+    assert merge_open_prs.DEFAULT_REPOSITORIES == ("zulu", "alpha")
+    assert merge_open_prs.ALIASES == {"z": "zulu", "shop": "shop-repo"}
+    records = merge_open_prs.load_repositories()
+    assert [record.name for record in merge_open_prs.resolve_selection([], records)] == [
+        "zulu", "alpha"]
+    assert [record.name for record in merge_open_prs.resolve_selection(["shop", "z"], records)] == [
+        "shop-repo", "zulu"]
+
+
+def test_a_policy_with_no_canonical_record_and_no_alias_gives_no_default_and_no_alias(
+        restore_policy_seams, tmp_path, capsys):
+    path = _policy_file(tmp_path, _record("shop-repo", section="standalone_repos"))
+    merge_open_prs.configure_policy(policy.PolicyLoader(path=path))
+    assert (merge_open_prs.DEFAULT_REPOSITORIES, merge_open_prs.ALIASES) == ((), {})
+    records = merge_open_prs.load_repositories()
+    with pytest.raises(RuntimeError, match="no default repository"):
+        merge_open_prs.resolve_selection([], records)
+    # A bare merge reports the refusal and exits 2. A named repository still resolves.
+    assert merge_open_prs.main(["--dry-run"]) == 2
+    assert "FATAL: no repository is named" in capsys.readouterr().err
+    assert [record.name for record in merge_open_prs.resolve_selection(["shop-repo"], records)] == [
+        "shop-repo"]
+
+
+def test_the_harness_takes_its_default_repositories_and_aliases_from_the_fixture():
+    fixture = policy.PolicyLoader(path=FIXTURE).read()
+    assert (policy.default_repositories(fixture), policy.aliases(fixture)) == (
+        ("core-repo", "docs-repo"), {"core": "core-repo", "docs": "docs-repo"})
+    assert (merge_open_prs.DEFAULT_REPOSITORIES, merge_open_prs.ALIASES) == (
+        policy.default_repositories(fixture), policy.aliases(fixture))
+
+
+# A document that differs from the fixture in every value that `configure_policy` takes.
+ONLY_RECORD = {"name": "only-repo", "alias": "only", "writable_forge": "forgejo",
+               "remote": "git@forge.example.org:acme/only-repo.git", "deploy_path": "/work/only-repo"}
+OTHER_DOCUMENT = {
+    "forge": {"login": "other-bot"},
+    "trust": {"label_actors": ["other"]},
+    "canonical_repos": [ONLY_RECORD],
+    "ci": tomllib.loads(CI_TABLE)["ci"],
+}
+
+
+@pytest.mark.parametrize("fault", [
+    {"colour": "blue"},
+    {"trust": {"label_actors": [""]}},
+    {"standalone_repos": [{**ONLY_RECORD, "name": "second-repo"}]},
+], ids=["unknown-key", "label-actor", "alias"])
+def test_a_document_that_does_not_load_leaves_every_seam_as_it_was(restore_policy_seams, tmp_path,
+                                                                   fault):
+    assert policy.check_document(OTHER_DOCUMENT) == OTHER_DOCUMENT
+    before = [getattr(merge_open_prs, name) for name in POLICY_SEAMS] + [ci.POLICY]
+    document = {**OTHER_DOCUMENT, **fault}
+    loader = policy.PolicyLoader(load_document=lambda _path: document, document_errors=(),
+                                 path=tmp_path / "other.toml")
+    with pytest.raises(policy.ExecutorPolicyError):
+        merge_open_prs.configure_policy(loader)
+    assert [getattr(merge_open_prs, name) for name in POLICY_SEAMS] + [ci.POLICY] == before
 
 
 # -- the catalog read -------------------------------------------------------------
