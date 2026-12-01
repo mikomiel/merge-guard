@@ -1,8 +1,8 @@
 """Names that the merge executor modules share, and the types they ask of a host.
 
 This module holds data and pure functions only. It imports the standard
-library alone, does no I/O and imports no other executor module, so any
-executor module can import it without a cycle.
+library and `merge_guard.evidence` alone, does no I/O and imports no other
+executor module, so any executor module can import it without a cycle.
 
 A *host* is the object that the executor mixins are mixed into. It supplies the
 git runner, the forge reads and the checkout context. `PullRequest` and
@@ -18,15 +18,14 @@ import re
 from pathlib import Path
 from typing import NoReturn, Protocol, runtime_checkable
 
+from ..evidence import SHA_RE
+
 # -- git and commit ids ---------------------------------------------------------
 
 # The git program that every executor git call runs. The path is absolute so that
 # the program does not depend on the PATH of whoever started the executor: a PATH
 # lookup can run a different git for a different caller.
 GIT_PATH = "/usr/bin/git"
-# A commit id: 40 to 64 hex digits (SHA-1 or SHA-256), in either case. `\Z`, not
-# `$`, so that a trailing newline does not match.
-SHA_RE = re.compile(r"[0-9a-fA-F]{40,64}\Z")
 # The branch that the executor merges into.
 MAIN_BRANCH = "main"
 # The number of records that one forge list request asks for.

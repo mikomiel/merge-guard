@@ -97,10 +97,14 @@ def test_a_module_imports_only_the_standard_library_and_this_package(module):
     assert not stray, "\n".join(stray)
 
 
-def test_contracts_imports_the_standard_library_alone():
-    """Every executor module may import it, so it must import none of them."""
+def test_contracts_imports_the_standard_library_and_the_evidence_module_alone():
+    """Every executor module may import it, so it must import none of them.
+
+    The one other module it imports is ``merge_guard.evidence``, which holds the
+    commit-id pattern and imports the standard library alone.
+    """
     assert [name for _, name in _imports("contracts")
-            if name.partition(".")[0] not in sys.stdlib_module_names] == []
+            if name.partition(".")[0] not in sys.stdlib_module_names] == ["merge_guard.evidence"]
 
 
 @pytest.mark.parametrize(("name", "value"), [
