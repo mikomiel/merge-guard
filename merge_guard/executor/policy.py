@@ -15,6 +15,8 @@ A misspelt key would otherwise change silently what the executor acts on.
 No login has a default. A login that the document leaves out is unset, and an
 unset login matches no account. Without its own login no merge reads as the
 executor's own. Without the operator's login it trusts no `queue/high` label.
+No value of the `ci` table has a default either. Without the table, each read of
+a CI value refuses.
 """
 
 from __future__ import annotations
@@ -25,13 +27,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..evidence import CiPolicy, TrustProfile
 from .contracts import TRAIN_V1_POLICY, TRAIN_V2_POLICY
 
 # -- refusals -------------------------------------------------------------------
 
 # A key that the schema does not name, at any level of the document.
 EXECUTOR_POLICY_KEY_UNKNOWN = "EXECUTOR_POLICY_KEY_UNKNOWN"
-# A known key whose value has the wrong type, or a document that is not a table.
+# A known key whose value has the wrong type, a document that is not a table, or a
+# `ci` table whose value is missing, empty, repeated or not one of its profiles.
 EXECUTOR_POLICY_VALUE_INVALID = "EXECUTOR_POLICY_VALUE_INVALID"
 
 
@@ -66,16 +70,21 @@ STRING_TABLES: dict[str, frozenset[str]] = {
     "forge": frozenset({"login"}),
     "trust": frozenset({"operator_login"}),
 }
-TOP_LEVEL_KEYS = frozenset({*REPOSITORY_SECTIONS, *STRING_TABLES})
+# The keys of the `ci` table, and of each record of its array `profiles`. Every value
+# is a string that is not empty, and only `narrowed_profile` may be absent.
+CI_REQUIRED_KEYS = ("event", "launcher_path", "base_run_event")
+CI_KEYS = frozenset({*CI_REQUIRED_KEYS, "narrowed_profile", "profiles"})
+CI_PROFILE_KEYS = ("name", "job")
+TOP_LEVEL_KEYS = frozenset({*REPOSITORY_SECTIONS, *STRING_TABLES, "ci"})
 
 
 def check_document(document: object) -> dict[str, Any]:
     """*document* as a checked executor policy, or an `ExecutorPolicyError`.
 
     The document must be a table. A repository section, when present, is an
-    array of tables. Every other table holds strings. A key that the schema does
-    not name is refused at every level. Each refusal names every bad key of one
-    table.
+    array of tables. The `ci` table, when present, is complete. Every other table
+    holds strings. A key that the schema does not name is refused at every level.
+    Each refusal names every bad key of one table.
     """
     root = _table(document, "(document)")
     _refuse_unknown(root, TOP_LEVEL_KEYS, "")
@@ -88,6 +97,8 @@ def check_document(document: object) -> dict[str, Any]:
     for name, keys in STRING_TABLES.items():
         if name in root:
             _check_string_table(root[name], keys, name)
+    if "ci" in root:
+        _check_ci_table(root["ci"])
     return root
 
 
@@ -106,9 +117,39 @@ def _refuse_unknown(table: dict[str, Any], keys: frozenset[str], prefix: str) ->
 def _check_string_table(value: object, keys: frozenset[str], where: str) -> None:
     table = _table(value, where)
     _refuse_unknown(table, keys, f"{where}.")
-    invalid = [f"{where}.{key}" for key, item in table.items() if not isinstance(item, str)]
-    if invalid:
-        raise ExecutorPolicyError(EXECUTOR_POLICY_VALUE_INVALID, invalid)
+    _refuse_invalid([f"{where}.{key}" for key, item in table.items() if not isinstance(item, str)])
+
+
+def _check_ci_table(value: object) -> None:
+    table = _table(value, "ci")
+    _refuse_unknown(table, CI_KEYS, "ci.")
+    records = table.get("profiles")
+    invalid = [f"ci.{key}" for key in CI_REQUIRED_KEYS if not _is_text(table.get(key))]
+    if "narrowed_profile" in table and not _is_text(table["narrowed_profile"]):
+        invalid.append("ci.narrowed_profile")
+    if not isinstance(records, list) or not records:
+        invalid.append("ci.profiles")
+    _refuse_invalid(invalid)
+    seen: dict[str, set[str]] = {key: set() for key in CI_PROFILE_KEYS}
+    for index, item in enumerate(records):
+        where = f"ci.profiles[{index}]"
+        record = _table(item, where)
+        _refuse_unknown(record, frozenset(CI_PROFILE_KEYS), f"{where}.")
+        _refuse_invalid([f"{where}.{key}" for key in CI_PROFILE_KEYS
+                         if not _is_text(record.get(key)) or record[key] in seen[key]])
+        for key in CI_PROFILE_KEYS:
+            seen[key].add(record[key])
+    if "narrowed_profile" in table and table["narrowed_profile"] not in seen["name"]:
+        _refuse_invalid(["ci.narrowed_profile"])
+
+
+def _is_text(value: object) -> bool:
+    return isinstance(value, str) and value != ""
+
+
+def _refuse_invalid(keys: list[str]) -> None:
+    if keys:
+        raise ExecutorPolicyError(EXECUTOR_POLICY_VALUE_INVALID, keys)
 
 
 # -- the loader -----------------------------------------------------------------
@@ -170,6 +211,19 @@ def logins(document: Mapping[str, Any]) -> tuple[str | None, str | None]:
     forge = document.get("forge", {})
     trust = document.get("trust", {})
     return forge.get("login") or None, trust.get("operator_login") or None
+
+
+def ci_policy(document: Mapping[str, Any]) -> CiPolicy | None:
+    """The CI values of a checked *document*, or None when it has no `ci` table."""
+    table = document.get("ci")
+    if table is None:
+        return None
+    return CiPolicy(
+        trust_profile=TrustProfile(event=table["event"], launcher_path=table["launcher_path"]),
+        base_run_event=table["base_run_event"],
+        job_profiles={record["job"]: record["name"] for record in table["profiles"]},
+        narrowed_profile=table.get("narrowed_profile"),
+    )
 
 
 # The batched-merge contracts that a repository record can select. An absent or

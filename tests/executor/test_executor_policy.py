@@ -12,13 +12,15 @@ import json
 import subprocess
 import sys
 import tomllib
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from merge_guard import policy as cli_policy
-from merge_guard.executor import contracts, merge_open_prs, policy, train
+from merge_guard.evidence import CiPolicy, TrustProfile
+from merge_guard.executor import ci, contracts, merge_open_prs, policy, train
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "executor-policy.toml"
@@ -50,6 +52,7 @@ def restore_policy_seams(monkeypatch):
     """Put back the seams that the test harness configured, after the test."""
     for name in POLICY_SEAMS:
         monkeypatch.setattr(merge_open_prs, name, getattr(merge_open_prs, name))
+    monkeypatch.setattr(ci, "POLICY", ci.POLICY)
 
 
 def _high_label_by(actor: str) -> dict[str, object]:
@@ -134,6 +137,95 @@ def test_a_document_that_does_not_parse_raises_a_declared_error(tmp_path, conten
     with pytest.raises(error) as caught:
         loader.read()
     assert isinstance(caught.value, loader.error_types)
+
+
+# -- the ci table ------------------------------------------------------------------
+
+CI_TABLE = """
+[ci]
+event = "proposal"
+launcher_path = "ci/gate.yml"
+base_run_event = "landed"
+narrowed_profile = "suite/smoke"
+
+[[ci.profiles]]
+name = "suite/full"
+job = "everything"
+
+[[ci.profiles]]
+name = "suite/smoke"
+job = "puff"
+"""
+CI_POLICY = CiPolicy(
+    trust_profile=TrustProfile(event="proposal", launcher_path="ci/gate.yml"),
+    base_run_event="landed",
+    job_profiles={"everything": "suite/full", "puff": "suite/smoke"},
+    narrowed_profile="suite/smoke",
+)
+FULL = {"name": "suite/full", "job": "everything"}
+SMOKE = {"name": "suite/smoke", "job": "puff"}
+ABSENT = object()
+CI_UNKNOWN, CI_INVALID = "EXECUTOR_POLICY_KEY_UNKNOWN", "EXECUTOR_POLICY_VALUE_INVALID"
+# A value that each key refuses, by the name of its fault.
+CI_FAULTS = {"missing": ABSENT, "empty": "", "wrong-type": 7}
+
+
+def _changed(table, changes):
+    return {key: value for key, value in {**table, **changes}.items() if value is not ABSENT}
+
+
+@pytest.mark.parametrize(("changes", "code", "keys"), [
+    *(pytest.param({key: value}, CI_INVALID, [f"ci.{key}"], id=f"{key}-{fault}")
+      for key in ("event", "launcher_path", "base_run_event", "profiles")
+      for fault, value in CI_FAULTS.items()),
+    *(pytest.param({"profiles": [FULL, _changed(SMOKE, {key: value})]}, CI_INVALID,
+                   [f"ci.profiles[1].{key}"], id=f"profile-{key}-{fault}")
+      for key in ("name", "job")
+      for fault, value in {**CI_FAULTS, "repeated": FULL[key]}.items()),
+    pytest.param({"narrowed_profile": ""}, CI_INVALID, ["ci.narrowed_profile"], id="narrowed-empty"),
+    pytest.param({"narrowed_profile": 7}, CI_INVALID, ["ci.narrowed_profile"], id="narrowed-wrong-type"),
+    # The name of a job is no profile.
+    pytest.param({"narrowed_profile": "puff"}, CI_INVALID, ["ci.narrowed_profile"],
+                 id="narrowed-is-no-profile"),
+    pytest.param({"profiles": []}, CI_INVALID, ["ci.profiles"], id="no-profile"),
+    pytest.param({"profiles": ["suite/full"]}, CI_INVALID, ["ci.profiles[0]"], id="profile-not-a-table"),
+    pytest.param({"event": ABSENT, "base_run_event": ""}, CI_INVALID, ["ci.event", "ci.base_run_event"],
+                 id="every-bad-key"),
+    pytest.param({"colour": "blue"}, CI_UNKNOWN, ["ci.colour"], id="unknown-key"),
+    pytest.param({"profiles": [FULL, {**SMOKE, "alias": "p"}]}, CI_UNKNOWN, ["ci.profiles[1].alias"],
+                 id="unknown-profile-key"),
+    pytest.param(None, CI_INVALID, ["ci"], id="not-a-table"),
+])
+def test_a_ci_table_with_a_fault_is_refused(changes, code, keys):
+    table = tomllib.loads(CI_TABLE)["ci"]
+    assert policy.check_document({"ci": table}) == {"ci": table}
+    with pytest.raises(policy.ExecutorPolicyError) as caught:
+        policy.check_document({"ci": "gate.yml" if changes is None else _changed(table, changes)})
+    assert _refusal(caught.value) == (code, {"keys": keys})
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    (CI_TABLE, CI_POLICY),
+    (CI_TABLE.replace('narrowed_profile = "suite/smoke"\n', ""), replace(CI_POLICY, narrowed_profile=None)),
+    (CORE_RECORD, None),
+], ids=["whole-table", "no-narrowed-profile", "no-table"])
+def test_the_ci_values_come_from_the_policy(restore_policy_seams, tmp_path, text, expected):
+    loader = policy.PolicyLoader(path=_policy_file(tmp_path, text))
+    values = policy.ci_policy(loader.read())
+    assert values == expected
+    if expected is not None:
+        # The order is the strength, and two equal mappings may differ in it.
+        assert list(values.job_profiles) == list(expected.job_profiles)
+    merge_open_prs.configure_policy(loader)
+    assert ci.POLICY == expected
+
+
+def test_a_ci_table_that_does_not_load_changes_no_seam(restore_policy_seams, tmp_path):
+    before = ci.POLICY
+    path = _policy_file(tmp_path, CI_TABLE + 'colour = "blue"\n')
+    with pytest.raises(policy.ExecutorPolicyError):
+        merge_open_prs.configure_policy(policy.PolicyLoader(path=path))
+    assert ci.POLICY is before
 
 
 # -- two documents, two loaders ---------------------------------------------------

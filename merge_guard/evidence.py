@@ -4,7 +4,7 @@ The provider is pure: it receives already-fetched API payloads and
 gate-derived identity, and returns the closed ``ci-evidence.v1`` record. It
 performs no network calls itself — the fetch functions live in the Forgejo
 backend module. Keeping the decision logic free of I/O is what makes the
-four-state mapping, the closed reason codes, and the profile-strength table
+four-state mapping, the closed reason codes, and the profile-strength order
 table-testable against captured API shapes.
 
 Closed identity: the gate derives repository, pull request, base
@@ -12,8 +12,8 @@ SHA, head SHA, and the required profile; the provider never accepts any of
 them from a caller. The trusted-workflow proof is mechanically observable
 from the run's own record: the run must belong to the trusted launcher
 path, its event must be the profile's trusted event
-(``pull_request_target``, which is defined to load the workflow file from
-the BASE ref), and the launcher must really hold that file at the base
+(on Forgejo ``pull_request_target``, which is defined to load the workflow
+file from the BASE ref), and the launcher must really hold that file at the base
 commit — the file-existence probe, the Forgejo route's equivalent of
 GitHub's resolved-reusable-workflow proof. Exact pull-request/base/head
 binding comes from the run's own ``pull_requests`` record compared against
@@ -25,8 +25,8 @@ fifth state — queued and in-progress runs are UNAVAILABLE with
 codes are the closed set in ``CI_REASON_CODES``, which includes
 ``CI_RUN_SKIPPED`` for the "skipped unexpectedly" cause.
 
-Profiles: ``checks/c1 > checks/c2 > checks/c3``, fixed strength
-order, no aliases or substring matching. A stronger profile satisfies a
+Profiles: the order of the job profiles that the caller gives is the strength
+order, strongest first, no aliases or substring matching. A stronger profile satisfies a
 weaker requirement only after every base/head/trusted-workflow check above
 has already passed — those checks are unconditional, so "bound to the same
 current base and head and the same trusted workflow contract" holds by
@@ -36,7 +36,8 @@ construction.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from typing import NamedTuple
 
@@ -47,12 +48,6 @@ SHA_RE = re.compile(r"[0-9a-fA-F]{40,64}\Z")
 CI_EVIDENCE_SCHEMA = "ci-evidence.v1"
 
 # --- closed workflow identity ----------------------------------------------
-# The launcher path the provider proves. This binds the workflow shape
-# delivered by the Forgejo checks workflow; a change to the workflow file is
-# a change to this trust boundary and must update this constant and the
-# trust tests together (Forgejo route: the launcher is taken
-# from the base ref by `pull_request_target` and proved present there).
-FORGEJO_LAUNCHER_PATH = ".forgejo/workflows/checks.yml"
 
 
 class TrustProfile(NamedTuple):
@@ -90,68 +85,72 @@ class TrustProfile(NamedTuple):
     launcher_path: str
 
 
-FORGEJO_TRUST_PROFILE = TrustProfile(
-    event="pull_request_target",
-    launcher_path=FORGEJO_LAUNCHER_PATH,
-)
-PRODUCT_TRUST_PROFILE = TrustProfile(
-    event="pull_request",
-    launcher_path=FORGEJO_LAUNCHER_PATH,
-)
+@dataclass(frozen=True, kw_only=True)
+class CiPolicy:
+    """What a host states about the CI that judges its pull requests. Nothing has a default.
 
-# Job names the checks workflow owns for the CI evidence provider.
-PROFILE_JOBS = ("c1", "c2", "c3")
+    *trust_profile* names the event and the launcher of a trusted pull request run. The
+    launcher binds the workflow shape that the host delivers, so a change to that workflow
+    is a change to this trust boundary. *base_run_event* is the event of the launcher's run
+    of the base branch. *job_profiles* maps each identity job to its profile, strongest
+    first: that order is the whole definition of strength. *narrowed_profile* is the profile
+    that a `label-v1` non-candidate head runs, or None. A trusted success at that profile is
+    review evidence and, under `train-v2`, admission evidence for a batch. It never
+    satisfies a merge, which requires the strongest profile.
+    """
 
-# Fixed strength order. No aliases, no substring matching, no lexical
-# ordering: the table is the whole definition.
-PROFILE_STRENGTH = {"checks/c1": 3, "checks/c2": 2, "checks/c3": 1}
-# The full-manifest profile. The narrowing rule: in a
-# repository whose CI narrows every non-candidate PR head
-# (`catalog.merge_candidate_enabled`), a merge requires it whatever the
-# change class; a narrowed run reports `checks/c2` and can never satisfy it.
-STRONGEST_PROFILE = max(PROFILE_STRENGTH, key=PROFILE_STRENGTH.__getitem__)
-# The one narrowed profile a `label-v1` non-candidate head runs. A trusted
-# success at this profile is review evidence and, under `train-v2`,
-# admission evidence for a batch. It never satisfies a merge: merge still
-# requires `STRONGEST_PROFILE`.
-NARROWED_PROFILE = "checks/c2"
-# The identity job a deploy of `main` requires by name: the strongest profile,
-# the same job the gate's merge evidence requires (`checks/c1`). The deploy step
-# reads it from here instead of keeping a second copy of the name. On a push
-# to main that job passes either on a full run of its own or on a verified
-# exact-tree reuse of the pull request's full run (checks.yml `reuse`).
-STRONGEST_PROFILE_JOB = STRONGEST_PROFILE.partition("/")[2]
-PRODUCT_JOB_PROFILES = {"checks": "product/checks"}
-#: The aggregate identity jobs. They fail whenever a needed leaf fails, so a
-#: failure shared there does not prove that a batch reproduced the base's own
-#: failure; only a shared concrete leaf does. `train_v2`'s base-red comparison
-#: subtracts these names before it decides a match.
-IDENTITY_JOB_NAMES = frozenset({STRONGEST_PROFILE_JOB, NARROWED_PROFILE.partition("/")[2]})
+    trust_profile: TrustProfile
+    base_run_event: str
+    job_profiles: Mapping[str, str]
+    narrowed_profile: str | None
+
+    @property
+    def strongest_profile(self) -> str:
+        """The full-manifest profile: the one that a merge requires where CI narrows a head."""
+        return next(iter(self.job_profiles.values()))
+
+    @property
+    def strongest_profile_job(self) -> str:
+        """The identity job of the strongest profile."""
+        return next(iter(self.job_profiles))
+
+    @property
+    def identity_job_names(self) -> frozenset[str]:
+        """The aggregate identity jobs: those of the strongest and of the narrowed profile.
+
+        They fail whenever a needed leaf fails, so a failure shared there does not
+        prove that a batch reproduced the base's own failure; only a shared concrete
+        leaf does. The train's base-red comparison subtracts these names before it
+        decides a match.
+        """
+        return frozenset(job for job, profile in self.job_profiles.items()
+                         if profile in (self.strongest_profile, self.narrowed_profile))
 
 
-def admits_narrowed_run(evidence: dict[str, object] | None) -> bool:
+def admits_narrowed_run(evidence: dict[str, object] | None, *, policy: CiPolicy) -> bool:
     """Whether *evidence* is a trusted narrowed run a gate step may act on.
 
-    A `label-v1` repository runs `checks/c2` for every non-candidate head,
-    including one whose change class requires `checks/c1`, so the evaluator
-    reports ``CI_PROFILE_INSUFFICIENT``. This predicate says that run was
-    trusted and its identity job succeeded, which is enough for snapshot
-    review and for a `train-v2` admission. It grants no merge: the
-    merge keeps requiring ``STRONGEST_PROFILE``.
+    A `label-v1` repository runs the policy's narrowed profile for every
+    non-candidate head, including one whose change class requires the
+    strongest, so the evaluator reports ``CI_PROFILE_INSUFFICIENT``. This
+    predicate says that run was trusted and its identity job succeeded, which
+    is enough for snapshot review and for a `train-v2` admission. It grants no
+    merge: the merge keeps requiring the strongest profile. A policy without a
+    narrowed profile admits no run.
     """
-    if not isinstance(evidence, dict):
+    if not isinstance(evidence, dict) or policy.narrowed_profile is None:
         return False
     return (
         evidence.get("result") == "UNAVAILABLE"
         and evidence.get("reason_code") == "CI_PROFILE_INSUFFICIENT"
-        and evidence.get("required_profile") == STRONGEST_PROFILE
-        and evidence.get("observed_profiles") == [NARROWED_PROFILE]
-        and evidence.get("accepted_profile") == NARROWED_PROFILE
+        and evidence.get("required_profile") == policy.strongest_profile
+        and evidence.get("observed_profiles") == [policy.narrowed_profile]
+        and evidence.get("accepted_profile") == policy.narrowed_profile
         and evidence.get("workflow_run_conclusion") == "success"
     )
 
-def terminal_full_failure(evidence: dict[str, object] | None) -> bool:
-    """A strict terminal full-C1 failure, not an advisory failure kind.
+def terminal_full_failure(evidence: dict[str, object] | None, *, policy: CiPolicy) -> bool:
+    """A strict terminal failure at the strongest profile, not an advisory failure kind.
 
     FAIL is terminal in this owner's evaluator. Require its full profile,
     failure conclusion and selected native run; cancelled, skipped, pending
@@ -165,8 +164,8 @@ def terminal_full_failure(evidence: dict[str, object] | None) -> bool:
     return (
         evidence.get("result") == "FAIL"
         and evidence.get("reason_code") == "CI_RUN_FAILED"
-        and evidence.get("required_profile") == STRONGEST_PROFILE
-        and evidence.get("observed_profiles") == [STRONGEST_PROFILE]
+        and evidence.get("required_profile") == policy.strongest_profile
+        and evidence.get("observed_profiles") == [policy.strongest_profile]
         and evidence.get("workflow_run_conclusion") == "failure"
         and evidence.get("retry_after_seconds") is None
         and type(run) is int and run > 0
@@ -214,20 +213,22 @@ def complete_failed_job_names(
 
 def base_push_failed_jobs(
     *, base_sha: str, run: dict[str, object] | None, jobs: dict[str, object] | None,
-    launcher_file_exists: bool | None,
+    launcher_file_exists: bool | None, policy: CiPolicy,
 ) -> frozenset[str] | None:
-    """Failed jobs of a trusted full push at canonical B, or unknown.
+    """Failed jobs of a trusted full base run at canonical B, or unknown.
 
-    The gate derives B from main and queries the canonical repository. A
-    push loads its workflow at its own head B; task and run-endpoint commits
-    must independently agree. This grants no merge or classification
-    authority. A successful C1 has an empty failure signature.
+    The gate derives B from main and queries the canonical repository. The
+    policy's base run event must load its workflow at its own head B, as a push
+    does; task and run-endpoint commits must independently agree. This grants no
+    merge or classification authority. A successful job of the strongest profile
+    has an empty failure signature.
     """
     if not isinstance(run, dict):
         return None
     run_id = run.get("id")
     if (launcher_file_exists is not True
-            or run.get("event") != "push" or run.get("path") != FORGEJO_LAUNCHER_PATH
+            or run.get("event") != policy.base_run_event
+            or run.get("path") != policy.trust_profile.launcher_path
             or run.get("head_sha") != base_sha or run.get("push_head_sha") != base_sha
             or run.get("status") != "completed" or run.get("conclusion") not in ("success", "failure")
             or type(run_id) is not int or run_id <= 0):
@@ -238,10 +239,10 @@ def base_push_failed_jobs(
     settled = with_job_lifecycle(run, jobs)
     if settled.get("status") != "completed":
         return None
-    identity_jobs, observed, _accepted = _profile_jobs(jobs, settled)
-    if observed != [STRONGEST_PROFILE]:
+    identity_jobs, observed, _accepted = _profile_jobs(jobs, settled, policy.job_profiles)
+    if observed != [policy.strongest_profile]:
         return None
-    identity = _identity_job_for(identity_jobs, STRONGEST_PROFILE)
+    identity = _identity_job_for(identity_jobs, policy.strongest_profile, policy.job_profiles)
     if identity is None:
         return None
     if identity.get("conclusion") == "success":
@@ -396,6 +397,7 @@ def ci_evidence_answer(
     recorded_base: str | None,
     narrowed_policy: bool,
     range_known: bool,
+    policy: CiPolicy,
 ) -> CiEvidenceAnswer:
     """Whether *ci_status* lets a snapshot review or a train admission act.
 
@@ -406,7 +408,7 @@ def ci_evidence_answer(
     record does not bind them), the forge's recorded base (the head's fork
     point from main), whether CI narrows every non-candidate head
     (``catalog.merge_candidate_enabled``), and whether the range's change
-    class is known. Pure: no git, no forge. In order:
+    class is known. *policy* names the profiles. Pure: no git, no forge. In order:
 
     1. Green is accepted ``GREEN``. The merge re-reads the exact pair, so
        green needs no binding here.
@@ -425,8 +427,8 @@ def ci_evidence_answer(
        unknown ``MAIN_TIP_MISSING``; a refused proof is
        ``RUN_BASE_OUTSIDE_RANGE``.
     5. ``CI_PROFILE_INSUFFICIENT`` on a successful run of an unknown range is
-       unknown ``RANGE_UNCLASSIFIED``: the range classified as C1 only
-       because it is unknown.
+       unknown ``RANGE_UNCLASSIFIED``: the range needs the strongest profile
+       only because it is unknown.
     6. Anything else is rejected with the evaluator's reason code, or
        ``PR_CI_NOT_GREEN``.
     """
@@ -444,7 +446,7 @@ def ci_evidence_answer(
         return CiEvidenceAnswer("unknown", "CI_EVIDENCE_UNAVAILABLE")
     recorded = (recorded_base if isinstance(recorded_base, str) and SHA_RE.fullmatch(recorded_base)
                 else None)
-    if admits_narrowed_run(evidence) and verdict == "unavailable":
+    if admits_narrowed_run(evidence, policy=policy) and verdict == "unavailable":
         if not narrowed_policy:
             return (CiEvidenceAnswer("rejected", "NARROWED_POLICY_OFF") if range_known
                     else CiEvidenceAnswer("unknown", "RANGE_UNCLASSIFIED"))
@@ -474,14 +476,15 @@ def ci_evidence_answer(
 # --- profile strength ------------------------------------------------------
 
 
-def profile_meets_requirement(required: str, observed: str) -> bool:
+def profile_meets_requirement(required: str, observed: str, profiles: Iterable[str]) -> bool:
     """``observed`` satisfies ``required`` when equal or stronger.
 
-    Closed by the PROFILE_STRENGTH table; a value outside the table is a
+    Closed by *profiles*, strongest first; a value outside it is a
     programming error, not an unknown. Asserting rather than returning False
     keeps a misspelled profile from silently weakening the check.
     """
-    return PROFILE_STRENGTH[observed] >= PROFILE_STRENGTH[required]
+    rank = {profile: index for index, profile in enumerate(profiles)}
+    return rank[observed] <= rank[required]
 
 
 # --- run selection ----------------------------------------------------------
@@ -868,7 +871,7 @@ def progress_trust_ok(
 def evaluate_evidence(
     *,
     repository: str,
-    trust_profile: TrustProfile = FORGEJO_TRUST_PROFILE,
+    trust_profile: TrustProfile,
     pull_request: int | None,
     base_sha: str | None,
     head_sha: str | None,
@@ -881,10 +884,13 @@ def evaluate_evidence(
     observed_at: str,
     head_pushed: bool = True,
     awaiting_task_rows: object = False,
-    job_profiles: dict[str, str] | None = None,
+    job_profiles: Mapping[str, str],
     require_successful_run: bool = False,
 ) -> dict[str, object]:
     """Evaluate one exact lane against one Actions run; return ci-evidence.v1.
+
+    ``trust_profile`` is what a trusted run must show, and ``job_profiles`` maps
+    each identity job to its profile, strongest first.
 
     All identity inputs are gate-derived (closed repository, exact PR,
     exact current base and pushed head, policy's required profile). ``run``
@@ -920,7 +926,6 @@ def evaluate_evidence(
     caller re-reads it in a loop; a null hint on ``UNAVAILABLE`` means the
     cause is structural — read ``reason_code`` for which.
     """
-    job_profiles = job_profiles or {name: f"checks/{name}" for name in PROFILE_JOBS}
     if api_failure:
         return _record(
             repository=repository,
@@ -1353,12 +1358,14 @@ def evaluate_evidence(
             for entry in raw_jobs
             if isinstance(entry, dict)
             and entry.get("name") in job_profiles
-            and _profile_satisfies(required_profile, job_profiles[str(entry["name"])])
+            and _profile_satisfies(
+                required_profile, job_profiles[str(entry["name"])], job_profiles.values()
+            )
         ]
         # Forgejo can mark the aggregate run terminal before its dependent
         # identity job appears in /actions/runs/{id}/jobs. A run can do this
         # for a short time: a terminal CI_PROFILE_MISSING would make a watcher
-        # stop, although the same read later produces the real red c1 envelope.
+        # stop, although the same read later produces the real red envelope.
         # The window can be longer: minutes before the identity job
         # materializes, so a short delay is a floor, not the window's size. No profile row, or a
         # matching row that is still non-terminal, is therefore an
@@ -1369,9 +1376,9 @@ def evaluate_evidence(
         # That window is bounded. An unbounded "it may still be coming"
         # is indistinguishable from "it is never coming", and the second
         # case is real: when the workflow revision that judged this head
-        # named its only job something outside PROFILE_JOBS -- a checks
+        # named its only job something outside *job_profiles* -- a checks
         # workflow that names its only job ``validate`` and concludes
-        # failure -- no c1/c2/c3 row will ever appear, and every read would
+        # failure -- no identity row will ever appear, and every read would
         # answer CI_PROFILE_PENDING with a 30-second retry hint forever. Once the
         # aggregate run is terminal (proved above: this branch is only
         # reached with status ``completed``), every job the forge lists for
@@ -1440,7 +1447,7 @@ def evaluate_evidence(
             ),
         )
     observed_profile = observed[0]
-    if not _profile_satisfies(required_profile, observed_profile):
+    if not _profile_satisfies(required_profile, observed_profile, job_profiles.values()):
         return _unavailable(
             run,
             "CI_PROFILE_INSUFFICIENT",
@@ -1536,16 +1543,16 @@ def evaluate_evidence(
     )
 
 
-def _profile_satisfies(required: str, observed: str) -> bool:
-    if required.startswith("product/") or observed.startswith("product/"):
+def _profile_satisfies(required: str, observed: str, profiles: Collection[str]) -> bool:
+    if required not in profiles or observed not in profiles:
         return required == observed
-    return profile_meets_requirement(required, observed)
+    return profile_meets_requirement(required, observed, profiles)
 
 
 def _profile_jobs(
     jobs: dict[str, object],
     run: dict[str, object],
-    job_profiles: dict[str, str] | None = None,
+    job_profiles: Mapping[str, str],
 ) -> tuple[list[dict[str, object]], list[str] | None, str | None]:
     """(identity jobs, observed profiles or None when ambiguous, accepted).
 
@@ -1554,7 +1561,7 @@ def _profile_jobs(
 
     ``run_id`` must be this run's id. The job is evidence about THIS pull
     request only if it belongs to the run whose launcher, event and base
-    binding were just proved; a job named ``c1`` in some other run is a true
+    binding were just proved; a job of that name in some other run is a true
     statement about a different thing. The jobs envelope is fetched per run,
     so this normally holds by construction -- it is checked because "normally
     holds by construction" is the class of assumption that stops holding
@@ -1573,7 +1580,6 @@ def _profile_jobs(
     mutually-exclusive jobs should never produce two). ``accepted`` is the
     observed profile whose job succeeded, else None.
     """
-    job_profiles = job_profiles or {name: f"checks/{name}" for name in PROFILE_JOBS}
     raw_jobs = jobs.get("jobs")
     run_id = run.get("id")
     identity_jobs: list[dict[str, object]] = []
@@ -1608,10 +1614,8 @@ def _profile_jobs(
 
 
 def _identity_job_for(
-    identity_jobs: list[dict[str, object]], profile: str,
-    job_profiles: dict[str, str] | None = None,
+    identity_jobs: list[dict[str, object]], profile: str, job_profiles: Mapping[str, str],
 ) -> dict[str, object] | None:
-    job_profiles = job_profiles or {name: f"checks/{name}" for name in PROFILE_JOBS}
     job_name = next((name for name, value in job_profiles.items() if value == profile), None)
     for job in identity_jobs:
         if job.get("name") == job_name:
@@ -1714,19 +1718,19 @@ def _blocked_aggregate_terminal(
     jobs: dict[str, object],
     run: dict[str, object],
     observed_at: str,
-    job_profiles: dict[str, str],
+    job_profiles: Mapping[str, str],
 ) -> bool:
     """True when a blocked identity job is stranded.
 
     ``blocked`` means Forgejo is waiting on dependencies. When a leaf job is
-    killed, ``c1`` can stay
+    killed, the identity job can stay
     ``blocked`` after every dependency had concluded. Forgejo job rows carry
     no timestamps, so this ages the run's own ``updated_at``, the same clock
     ``_empty_jobs_window_closed`` uses.
 
     True only when: a blocked row is itself an identity row, its ``name`` in
     *job_profiles* (the same filter ``_profile_jobs`` applies -- a blocked
-    row outside c1/c2/c3 is not this signal); every OTHER row the forge
+    row outside them is not this signal); every OTHER row the forge
     lists for this run is ``completed``; and the run's own ``updated_at`` is
     older than ``PROFILE_MATERIALIZATION_WINDOW_SECONDS``. Every
     unmeasurable case answers False.
@@ -1776,7 +1780,7 @@ def _empty_jobs_window_closed(run: dict[str, object], now: datetime) -> bool:
     The jobs clock above needs a job to read, so this is the case it cannot
     answer: `/actions/runs/{id}/jobs` listing nothing while the run is
     terminal. A run can hold that shape for minutes and then produce its
-    c1 row, so the state is a real window; nothing shows it always ends,
+    identity row, so the state is a real window; nothing shows it always ends,
     which is why the bound is taken from the run instead of waiting for a row
     that may never arrive.
 
@@ -1944,12 +1948,15 @@ def _concluded_clause(evidence: dict[str, object]) -> str:
     return f" an earlier run for this head concluded {conclusion};"
 
 
-def derive_verdict(evidence: dict[str, object]) -> tuple[str, str]:
+def derive_verdict(
+    evidence: dict[str, object], *, job_profiles: Mapping[str, str],
+) -> tuple[str, str]:
     """Map a ci-evidence.v1 record onto ``(verdict, headline)``.
 
     The headline is one line, safe to print in a status bar or a hook
     message, and never carries log text, a path, or a credential -- only the
-    evidence's own closed reason code and the required profile's name.
+    evidence's own closed reason code, the required profile's name and the
+    names of the identity jobs, the keys of *job_profiles*.
 
     ``pull_request`` is read first and on purpose. A lane with no open pull
     request has nothing to report regardless of what any other field says:
@@ -2004,7 +2011,7 @@ def derive_verdict(evidence: dict[str, object]) -> tuple[str, str]:
             )
         if reason == "CI_PROFILE_MISSING":
             # the second unavailable cause with somewhere to go. A
-            # run judged this head and carried no c1/c2/c3 identity job, so
+            # run judged this head and carried no identity job, so
             # no further read of THIS head can produce one -- a new head can.
             # Naming the run's own conclusion is what stops the line reading
             # as "CI never ran"; it did run, it just proved nothing the gate
@@ -2013,7 +2020,7 @@ def derive_verdict(evidence: dict[str, object]) -> tuple[str, str]:
                 "unavailable",
                 (f"CI:{_concluded_clause(evidence)} no accepted profile"
                 f"{suffix}. Republish a new head; the workflow that judged "
-                "this head has no c1/c2/c3 identity job "
+                f"this head has no {'/'.join(job_profiles)} identity job "
                 "(CI_PROFILE_MISSING)"),
             )
         return "unavailable", f"CI: unavailable ({named})"

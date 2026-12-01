@@ -454,7 +454,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, sys.argv[1])
-from merge_guard.executor import contracts, merge_open_prs as mop, train
+from merge_guard.executor import ci, contracts, merge_open_prs as mop, train
 
 tmp = Path("unused-checkout")
 repository = mop.Repository("core-repo", tmp, "forgejo", "acme/core-repo")
@@ -480,6 +480,8 @@ REFUSING_SEAMS = [
     ("operations_factory", "merge_open_prs", "operations_factory", "mop._operations()"),
     # The seam of the optional review facet: a member of the operations object, no module name.
     ("_require_review", "merge_open_prs", "review", "mop._require_review(SimpleNamespace())"),
+    # The seam `ci_policy` is `ci.POLICY`, and a name that is a value of it reaches it.
+    ("ci_policy", "ci", "ci_policy", "ci.FORGEJO_LAUNCHER_PATH"),
     # The seam of the train is its host: the mixin alone is no `ports.TrainLane`.
     ("train_build", "train", "train_lane", "train.TrainOperationsMixin().train_build(SimpleNamespace(), {})"),
 ]
@@ -558,7 +560,7 @@ def _refusing_seams_in_source(module: str) -> set[str]:
             and node.args and isinstance(node.args[0], ast.Constant)}
 
 
-@pytest.mark.parametrize("module", ["merge_open_prs", "train"])
+@pytest.mark.parametrize("module", ["ci", "merge_open_prs", "train"])
 def test_every_refusing_seam_in_a_module_has_a_refusal_test(module):
     tested = {seam for _key, owner, seam, _source in REFUSING_SEAMS if owner == module}
     assert _refusing_seams_in_source(module) == tested

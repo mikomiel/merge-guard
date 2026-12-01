@@ -88,6 +88,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from . import ci
 from .automerge_queue import (
     HOLD_ID,
     PARK_OWNERS,
@@ -96,7 +97,7 @@ from .automerge_queue import (
     QueueStore,
     parked_details,
 )
-from .ci import STRONGEST_PROFILE, TERMINAL_FAILURE_CONCLUSIONS
+from .ci import TERMINAL_FAILURE_CONCLUSIONS
 from .contracts import (
     CLAIM_ERROR_CODES,
     GIT_PATH,
@@ -113,7 +114,7 @@ from .contracts import (
     refusal_code,
     refusal_context,
 )
-from .policy import PolicyLoader, logins
+from .policy import PolicyLoader, ci_policy, logins
 from .ports import (
     ClockPort,
     DeployGuard,
@@ -145,7 +146,8 @@ FORGEJO_LOGIN: str | None = None
 FORGEJO_OPERATOR_LOGIN: str | None = None
 # The executor policy that the catalog reads go through. Unset, a catalog read
 # refuses and names the seam `load_catalog_document`: the product has no default
-# location for the policy document. `configure_policy` sets it.
+# location for the policy document. `configure_policy` sets it. It also sets
+# `ci.POLICY`, which is no name of this module.
 POLICY_LOADER: PolicyLoader | None = None
 # The function that returns the operations object of the `--automerge` path (see
 # `ports.ExecutorOperations`). It takes no argument. The executor calls it when a
@@ -281,15 +283,18 @@ def _catalog_errors() -> tuple[type[BaseException], ...]:
 
 
 def configure_policy(loader: PolicyLoader) -> None:
-    """Take the executor policy that *loader* reads: its catalog and its two logins.
+    """Take the executor policy that *loader* reads: its catalog, its two logins, its CI values.
 
     The document is read once here, and a document that does not load changes no
     seam. Every later catalog read goes through *loader*. A login that the policy
     leaves out is unset. Without the executor's login no merge reads as the
     executor's own, and without the operator's login no account is trusted.
+    Without the `ci` table, each read of a CI value refuses.
     """
     global POLICY_LOADER, FORGEJO_LOGIN, FORGEJO_OPERATOR_LOGIN
-    executor_login, operator_login = logins(loader.read())
+    document = loader.read()
+    executor_login, operator_login = logins(document)
+    ci.POLICY = ci_policy(document)
     POLICY_LOADER = loader
     FORGEJO_LOGIN, FORGEJO_OPERATOR_LOGIN = executor_login, operator_login
 
@@ -2385,7 +2390,7 @@ def _mark_needed(repository: Repository, inspected: dict[str, Any]) -> bool:
 
     Not when the policy is off or the read already shows the mark, nor for an
     up-to-date head whose green run is already the full profile, nor
-    for a head on which the gate accepts the narrowed `checks/c2` run
+    for a head on which the gate accepts the narrowed run
     as the merge evidence, whether that run is green or still pending after a
     refresh. Only the gate's own `ci_merge_profile` says so; an absent or
     unknown value keeps the mark.
@@ -2393,10 +2398,11 @@ def _mark_needed(repository: Repository, inspected: dict[str, Any]) -> bool:
     return (repository.merge_candidate_policy == CANDIDATE_POLICY
             and inspected.get("merge_candidate") is not True
             and not (inspected.get("ci_state") == "green"
-                     and inspected.get("ci_accepted_profile") == STRONGEST_PROFILE
+                     and inspected.get("ci_accepted_profile") == ci.STRONGEST_PROFILE
                      and not _refresh_eligible(repository, inspected))
             and not (inspected.get("ci_state") in {"green", "pending"}
-                     and inspected.get("ci_merge_profile") == "checks/c2"))
+                     and ci.NARROWED_PROFILE is not None
+                     and inspected.get("ci_merge_profile") == ci.NARROWED_PROFILE))
 
 
 def _mark_due(repository: Repository, inspected: dict[str, Any], *,
@@ -3369,7 +3375,7 @@ def _review_ahead_base(repository: Repository, inspected: dict[str, Any],
             and repository.merge_candidate_policy == CANDIDATE_POLICY
             and inspected.get("ci_state") != "green"
             and inspected.get("merge_candidate") is not True
-            and inspected.get("ci_required_profile") == STRONGEST_PROFILE):
+            and inspected.get("ci_required_profile") == ci.STRONGEST_PROFILE):
         return skip(_ci_evidence_unknown(inspected) or "needs_full_run")
     # The gate owns CI acceptance; the executor only selects the range. A
     # narrowed head is reviewed over the forge's fork point, never a main

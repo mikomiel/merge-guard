@@ -23,6 +23,10 @@ from merge_guard.executor import ci
 
 FORGEJO_LAUNCHER = ci.FORGEJO_LAUNCHER_PATH
 
+# The trust profile and the job profiles of a repository whose one identity job is `checks`.
+PRODUCT_TRUST_PROFILE = ci.TrustProfile(event="pull_request", launcher_path=FORGEJO_LAUNCHER)
+PRODUCT_JOB_PROFILES = {"checks": "product/checks"}
+
 # Negative fixture: this GitHub launcher path string is only
 # the path that must NOT satisfy the Forgejo trust profile.
 TRUSTED_LAUNCHER = ".github/workflows/checks.yml"
@@ -196,8 +200,8 @@ def evaluate_product(
         base_sha=base_sha,
         jobs=jobs,
         api_failure=api_failure,
-        trust_profile=ci.PRODUCT_TRUST_PROFILE,
-        job_profiles=ci.PRODUCT_JOB_PROFILES,
+        trust_profile=PRODUCT_TRUST_PROFILE,
+        job_profiles=PRODUCT_JOB_PROFILES,
         require_successful_run=True,
     )
 
@@ -206,7 +210,7 @@ class ProductProfileEvidenceTests(unittest.TestCase):
     def _run(self, **overrides: object) -> dict[str, object]:
         return run_record(
             event="pull_request",
-            path=ci.PRODUCT_TRUST_PROFILE.launcher_path,
+            path=PRODUCT_TRUST_PROFILE.launcher_path,
             **overrides,
         )
 
@@ -223,7 +227,7 @@ class ProductProfileEvidenceTests(unittest.TestCase):
 
     def test_wrong_event_is_not_accepted_as_product_ci(self) -> None:
         evidence = evaluate_product(
-            run_record(path=ci.PRODUCT_TRUST_PROFILE.launcher_path),
+            run_record(path=PRODUCT_TRUST_PROFILE.launcher_path),
             jobs=jobs_payload(name="checks"),
         )
         self.assertEqual(evidence["reason_code"], "CI_WORKFLOW_UNTRUSTED")
@@ -284,7 +288,7 @@ class ProductProfileEvidenceTests(unittest.TestCase):
     def test_product_selection_filters_identity_before_run_precedence(self) -> None:
         selection = {
             "event": "pull_request",
-            "path": ci.PRODUCT_TRUST_PROFILE.launcher_path,
+            "path": PRODUCT_TRUST_PROFILE.launcher_path,
             "pull_request": 1,
         }
         for product_id, other_id in ((7001, 7002), (7002, 7001)):
@@ -292,7 +296,7 @@ class ProductProfileEvidenceTests(unittest.TestCase):
             other = run_record(
                 run_id=other_id,
                 event="push",
-                path=ci.PRODUCT_TRUST_PROFILE.launcher_path,
+                path=PRODUCT_TRUST_PROFILE.launcher_path,
                 pull_requests=[],
             )
             for candidates in ([expected, other], [other, expected]):
@@ -320,14 +324,14 @@ class ProductProfileEvidenceTests(unittest.TestCase):
         unrelated = run_record(
             run_id=7002,
             event="workflow_dispatch",
-            path=ci.PRODUCT_TRUST_PROFILE.launcher_path,
+            path=PRODUCT_TRUST_PROFILE.launcher_path,
             pull_requests=[],
         )
         selected = ci.select_newest_run(
             [normalized, unrelated],
             "a" * 40,
             event="pull_request",
-            path=ci.PRODUCT_TRUST_PROFILE.launcher_path,
+            path=PRODUCT_TRUST_PROFILE.launcher_path,
             pull_request=1,
         )
         self.assertIs(selected, normalized)
@@ -357,8 +361,8 @@ class ProfileStrengthTests(unittest.TestCase):
 
     def test_the_fixed_strength_order_is_closed(self) -> None:
         self.assertEqual(
-            ci.PROFILE_STRENGTH,
-            {"checks/c1": 3, "checks/c2": 2, "checks/c3": 1},
+            list(ci.POLICY.job_profiles.values()),
+            ["checks/c1", "checks/c2", "checks/c3"],
         )
 
     def test_equal_and_stronger_satisfy(self) -> None:

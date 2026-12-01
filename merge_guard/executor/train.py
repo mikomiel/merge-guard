@@ -342,7 +342,7 @@ class TrainOperationsMixin:
         The repository's policy selects one of two evidence contracts. v1
         publishes an immutable draft PR for every prefix up front and admits a
         member on trusted successful CI on its own head: green on any base, or
-        a narrowed ``checks/c2`` run on the current base that the snapshot
+        a narrowed run on the current base that the snapshot
         review accepts (``ci_review_accepted``); the train's own run is the
         merge evidence. v2 publishes only the full owner and admits members on
         trusted narrowed runs. Both re-inspect each member through
@@ -1098,7 +1098,7 @@ class TrainOperationsMixin:
                 return str(inspected["ci_evidence_reason"])
             return str(blocker or "PR_CI_NOT_GREEN")
         # The train run is the merge evidence; the member's own run need only
-        # have passed on its exact head: on any base, or narrowed to `checks/c2`
+        # have passed on its exact head: on any base, or narrowed
         # where the snapshot review accepts it.
         # ``ci_review_accepted`` is that review's own answer, read from the
         # record: an operations module imports no other.
@@ -1803,9 +1803,9 @@ class TrainOperationsMixin:
         if (not isinstance(rows, list) or not isinstance(runs, dict)
                 or runs.get("awaiting_task_rows", False) is not False):
             return None
-        selected = ci.select_newest_run(rows, base, event="push", path=ci.FORGEJO_LAUNCHER_PATH)
+        selected = ci.select_newest_run(rows, base, event=ci.BASE_RUN_EVENT, path=ci.FORGEJO_LAUNCHER_PATH)
         if selected is None or ci.newer_run_in_flight(
-                rows, selected, base, event="push", path=ci.FORGEJO_LAUNCHER_PATH) is not None:
+                rows, selected, base, event=ci.BASE_RUN_EVENT, path=ci.FORGEJO_LAUNCHER_PATH) is not None:
             return None
         base_run = selected.get("id")
         owner_run = owner_evidence.get("workflow_run_id")

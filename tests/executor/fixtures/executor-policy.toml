@@ -1,5 +1,5 @@
-# A synthetic executor policy: the repository catalog and the two forge logins
-# that the executor tests read as the configured policy. Every name, account and
+# A synthetic executor policy: the repository catalog, the two forge logins and the
+# CI values that the executor tests read as the configured policy. Every name, account and
 # path in it is invented.
 
 [forge]
@@ -10,6 +10,26 @@ login = "gate-bot"
 # The operator's own forge account: only a `queue/high` label that it added
 # raises a pull request's priority.
 operator_login = "acme"
+
+# The CI that judges a pull request, and the profile of each of its identity jobs.
+[ci]
+event = "pull_request_target"
+launcher_path = ".forgejo/workflows/checks.yml"
+base_run_event = "push"
+narrowed_profile = "checks/c2"
+
+# Strongest first.
+[[ci.profiles]]
+name = "checks/c1"
+job = "c1"
+
+[[ci.profiles]]
+name = "checks/c2"
+job = "c2"
+
+[[ci.profiles]]
+name = "checks/c3"
+job = "c3"
 
 # The two default repositories, which a bare merge visits in this order.
 [[canonical_repos]]
