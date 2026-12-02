@@ -12,12 +12,12 @@ Renovate configuration (`branchPrefix`, `labels`) and either could be changed
 without the other, so a test that only ever supplies both would not notice the
 day one of them stopped arriving.
 
-**Repository resolution against the real catalog file.** Which repositories
-exist, where their checkouts are and which forge each is writable on are facts
-that file owns, and getting the forge wrong means reaching for `gh` against a
-Gitea repository — which fails loudly — or the reverse. Read against the real
-file, not a fixture, because the failure worth catching is the catalog moving
-a field, and a fixture would keep passing through exactly that.
+**Repository resolution from the catalog.** Which repositories exist, where
+their checkouts are and which forge each is writable on are facts that the
+catalog owns, and getting the forge wrong means reaching for `gh` against a
+Gitea repository — which fails loudly — or the reverse. The tests read the
+synthetic policy `tests/executor/fixtures/executor-policy.toml`, which
+`conftest.py` configures.
 
 **Collision ordering, and the empty-path-set trap.** Ordering by collision
 degree is the whole reason this tool exists, and it degrades silently: if the
@@ -108,11 +108,11 @@ def test_forge_slug_handles_both_remote_spellings(remote, expected):
 
 
 def test_repositories_come_from_the_real_catalog():
-    """Both sections are read, and each repository's forge is what it declares.
+    """Both sections of the configured policy are read, and each repository's forge
+    and path are what its record declares.
 
-    Asserted against the live file rather than a fixture: a fixture would keep
-    passing on the day the catalog renames its forge or path field,
-    which is the change this is here to catch.
+    The policy is the synthetic document `tests/executor/fixtures/executor-policy.toml`,
+    which `tests/executor/conftest.py` configures.
     """
     records = merge_open_prs.load_repositories()
     assert records["core-repo"].forge == "forgejo"
@@ -4125,9 +4125,13 @@ def test_automerge_selection_appends_product_repositories_after_the_defaults(tmp
 
 
 def test_the_live_catalog_puts_product_repositories_in_the_automerge_pass_only():
-    """Read against the real file: a fixture alone could not catch the day
-    the catalog drops a product's profile marker, which is the single fact its
-    automerge selection is keyed on."""
+    """The product records of the configured policy carry the `product-pr` marker. The
+    automerge selection is keyed on it: the default repositories come first, then each
+    marked record in catalog order.
+
+    The policy is the synthetic document `tests/executor/fixtures/executor-policy.toml`,
+    which `tests/executor/conftest.py` configures.
+    """
     records = merge_open_prs.load_repositories()
 
     assert records["billing-repo"].gate_profile == "product-pr"

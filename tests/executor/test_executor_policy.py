@@ -291,6 +291,14 @@ def test_the_executor_login_comes_from_the_policy(restore_policy_seams, tmp_path
     assert merge_open_prs.FORGEJO_LOGIN == "executor-account"
 
 
+def test_a_policy_with_no_login_leaves_the_executor_login_unset(
+    restore_policy_seams, tmp_path
+):
+    path = _policy_file(tmp_path, CORE_RECORD)
+    merge_open_prs.configure_policy(policy.PolicyLoader(path=path))
+    assert merge_open_prs.FORGEJO_LOGIN is None
+
+
 def test_a_policy_that_does_not_load_changes_no_seam(restore_policy_seams, tmp_path):
     before = [getattr(merge_open_prs, name) for name in POLICY_SEAMS]
     path = _policy_file(tmp_path, '[trust]\nlabel_actors = ["someone"]\ncolour = "blue"\n')

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import unittest
 
+from merge_guard import failure_excerpt
 from merge_guard.executor import ci
 
 FORGEJO_LAUNCHER = ci.FORGEJO_LAUNCHER_PATH
@@ -147,7 +148,7 @@ def evaluate(
     required_profile: str | None = "checks/c1",
     base_sha: str = "b" * 40,
     head_sha: str = "a" * 40,
-    pull_request: int = 1,
+    pull_request: int | None = 1,
     jobs: dict[str, object] | None = None,
     launcher_file_exists: bool | None = True,
     api_failure: bool = False,
@@ -155,6 +156,7 @@ def evaluate(
     trust_profile: ci.TrustProfile | None = None,
     job_profiles: dict[str, str] | None = None,
     require_successful_run: bool = False,
+    **extra_facts: object,
 ) -> dict[str, object]:
     """One evaluate_evidence call with the default trusted lane facts.
 
@@ -163,6 +165,9 @@ def evaluate(
     forgets the profile still measures the right route" is one of the
     properties tested below, and a helper that always supplied one would make
     the parameter's own default untested by every call in this file.
+
+    ``extra_facts`` are passed on as given, and a fact the test leaves out is
+    left out of the call too, so that the evaluator's own default decides it.
     """
     profile_kwargs: dict[str, object] = (
         {} if trust_profile is None else {"trust_profile": trust_profile}
@@ -184,6 +189,7 @@ def evaluate(
         malformed_response=malformed_response,
         observed_at=OBSERVED_AT,
         **profile_kwargs,
+        **extra_facts,
     )
 
 
@@ -1451,6 +1457,64 @@ class EvidenceStateMappingTests(unittest.TestCase):
         self.assertEqual(verdict, "pending")
         self.assertIn("waiting for exact-head run", headline)
 
+    def test_an_unpushed_head_is_named_and_carries_no_retry_hint(self) -> None:
+        """A lane whose head is not pushed keeps its open pull request, and its
+        record names the condition. Waiting cannot clear it, so no retry is
+        offered and the verdict is not ``no_pr``."""
+        evidence = evaluate(None, head_pushed=False)
+        self.assertEqual(evidence["pull_request"], 1)
+        self.assertEqual(evidence["result"], "UNAVAILABLE")
+        self.assertEqual(evidence["reason_code"], "CI_LANE_HEAD_MISMATCH")
+        self.assertIsNone(evidence["retry_after_seconds"])
+        verdict, headline = ci.derive_verdict(evidence)
+        self.assertEqual(verdict, "unavailable")
+        self.assertIn("CI_LANE_HEAD_MISMATCH", headline)
+
+    def test_an_unpushed_head_without_a_pull_request_reads_as_no_pr(self) -> None:
+        """A lane that was never published has no pull request, so the verdict
+        stays ``no_pr`` while the record still names the unpushed head."""
+        evidence = evaluate(None, pull_request=None, head_pushed=False)
+        self.assertIsNone(evidence["pull_request"])
+        self.assertEqual(evidence["result"], "UNAVAILABLE")
+        self.assertEqual(evidence["reason_code"], "CI_LANE_HEAD_MISMATCH")
+        self.assertIsNone(evidence["retry_after_seconds"])
+        verdict, _headline = ci.derive_verdict(evidence)
+        self.assertEqual(verdict, "no_pr")
+
+    def test_no_reported_task_row_gap_leaves_the_run_missing(self) -> None:
+        """The marker ``False`` says that no exact-head run is waiting for its
+        task rows, so the missing run is plainly missing and is retried."""
+        evidence = evaluate(None, awaiting_task_rows=False)
+        self.assertEqual(evidence["result"], "UNAVAILABLE")
+        self.assertEqual(evidence["reason_code"], "CI_RUN_MISSING")
+        self.assertEqual(evidence["retry_after_seconds"], ci.RETRY_IN_PROGRESS_SECONDS)
+        self.assertIsNone(evidence["accepted_profile"])
+
+    def test_a_run_without_its_task_rows_is_ambiguous_and_retryable(self) -> None:
+        """The marker ``True`` says that an exact-head run exists but its task
+        rows are not listed yet. No run is selected, the answer is ambiguous
+        rather than missing, and a retry is offered."""
+        evidence = evaluate(None, awaiting_task_rows=True)
+        self.assertEqual(evidence["result"], "UNAVAILABLE")
+        self.assertEqual(evidence["reason_code"], "CI_RESULT_AMBIGUOUS")
+        self.assertEqual(evidence["retry_after_seconds"], ci.RETRY_IN_PROGRESS_SECONDS)
+        self.assertIsNone(evidence["accepted_profile"])
+        self.assertIsNone(evidence["workflow_run_id"])
+        self.assertEqual(evidence["head_sha"], "a" * 40)
+        self.assertEqual(ci.derive_verdict(evidence)[0], "pending")
+
+    def test_a_marker_that_is_not_a_boolean_gives_no_retry_hint(self) -> None:
+        """Only a boolean can prove a temporary gap. Any other value is
+        ambiguous and offers no retry."""
+        for marker in (None, 0, 1, "true", [], {}):
+            with self.subTest(marker=marker):
+                evidence = evaluate(None, awaiting_task_rows=marker)
+                self.assertEqual(evidence["result"], "UNAVAILABLE")
+                self.assertEqual(evidence["reason_code"], "CI_RESULT_AMBIGUOUS")
+                self.assertIsNone(evidence["retry_after_seconds"])
+                self.assertIsNone(evidence["accepted_profile"])
+                self.assertIsNone(evidence["workflow_run_id"])
+
     def test_api_failure_is_unavailable(self) -> None:
         evidence = evaluate(None, api_failure=True)
         self.assertEqual(evidence["result"], "UNAVAILABLE")
@@ -2367,6 +2431,13 @@ class FailureEvidenceTests(unittest.TestCase):
         self.assertEqual(record["failed_jobs"], [])
         self.assertIs(record["truncated"], False)
         self.assertEqual(_int(record["bytes_returned"]), 0)
+
+    def test_the_record_is_stamped_with_the_failure_schema(self) -> None:
+        """The record carries the schema constant of the failure module, and its
+        value is ``ci-failure.v1``."""
+        schema = self._evidence()["schema"]
+        self.assertEqual(schema, failure_excerpt.CI_FAILURE_SCHEMA)
+        self.assertEqual(schema, "ci-failure.v1")
 
 
 if __name__ == "__main__":

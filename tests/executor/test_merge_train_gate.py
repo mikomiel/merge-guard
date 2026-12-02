@@ -32,6 +32,7 @@ import json
 import os
 import subprocess
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -1229,6 +1230,30 @@ def test_close_refuses_a_pull_request_that_is_not_a_train(world):
 
     assert refused.value.code == "TRAIN_INVALID"
     assert world.forge.pulls[11]["state"] == "open"
+
+
+def test_no_train_policy_refuses_the_build_and_the_member_merge(tmp_path, monkeypatch):
+    """A record without a batch policy admits no train: the build and the merge of a
+    member refuse, and nothing reaches the forge. The same members build once the
+    record names a policy."""
+    world = TrainWorld(tmp_path, monkeypatch, policy="")
+    members = _three_members(world)
+
+    with pytest.raises(GateError) as refused:
+        world.build(members)
+    assert refused.value.code == "TRAIN_POLICY_DISABLED"
+    with pytest.raises(GateError) as refused:
+        world.merge({"train_pr": 1}, *members[0])
+    assert refused.value.code == "TRAIN_POLICY_DISABLED"
+
+    assert world.forge.merges == []
+    assert not any(
+        pull["title"].startswith("WIP: merge-train")
+        for pull in world.forge.pulls.values()
+    )
+    batched = replace(world.policy, merge_batch_policy="train-v1")
+    monkeypatch.setitem(REPOSITORIES, ALIAS, batched)
+    assert world.build(members)["code"] == "TRAIN_BUILT"
 
 
 def test_every_member_merge_carries_its_own_tested_prefix_trailers(world):

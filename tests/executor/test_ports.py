@@ -461,7 +461,13 @@ def test_a_listing_status_other_than_200_from_the_port_parks_the_build(tmp_path,
 
 GIT_METHODS = frozenset({"run", "diff_paths"})
 HOST_IDENTITY = ["-c", "user.name=Host Name", "-c", "user.email=host@example.invalid"]
-EXECUTOR_SOURCES = sorted(Path(contracts.__file__).parent.glob("*.py"))
+# The sources that the scans below read: the executor package, and the two modules beside it
+# that hold its CI evidence and its failure excerpt.
+EXECUTOR_SOURCES = [
+    *sorted(Path(contracts.__file__).parent.glob("*.py")),
+    Path(contracts.__file__).parents[1] / "evidence.py",
+    Path(contracts.__file__).parents[1] / "failure_excerpt.py",
+]
 
 
 class _Git(merge_open_prs.SubprocessGit):
