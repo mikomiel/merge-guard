@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Merge every open pull request in the managed repositories, worst-ordered last.
 
 This is the merge command's implementation.  It exists because merging a batch
