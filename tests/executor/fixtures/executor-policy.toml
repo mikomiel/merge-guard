@@ -1,0 +1,92 @@
+# A synthetic executor policy: the repository catalog, the forge login, the label
+# actors and the CI values that the executor tests read as the configured policy.
+# Every name, account and path in it is invented.
+
+[forge]
+# The forge account that the executor acts as.
+login = "gate-bot"
+
+[trust]
+# The forge accounts whose `queue/high` label raises a pull request's priority.
+label_actors = ["acme"]
+
+# The CI that judges a pull request, and the profile of each of its identity jobs.
+[ci]
+event = "pull_request_target"
+launcher_path = ".forgejo/workflows/checks.yml"
+base_run_event = "push"
+narrowed_profile = "checks/c2"
+
+# Strongest first.
+[[ci.profiles]]
+name = "checks/c1"
+job = "c1"
+
+[[ci.profiles]]
+name = "checks/c2"
+job = "c2"
+
+[[ci.profiles]]
+name = "checks/c3"
+job = "c3"
+
+# The default repositories, which a bare merge visits in this order. An alias is
+# another name that the merge command takes for a record.
+[[canonical_repos]]
+name = "core-repo"
+alias = "core"
+remote = "git@forge.example.org:acme/core-repo.git"
+writable_forge = "forgejo"
+deploy_path = "/work/core-repo"
+merge_candidate_policy = "label-v1"
+
+[[canonical_repos]]
+name = "docs-repo"
+alias = "docs"
+remote = "git@forge.example.org:acme/docs-repo.git"
+writable_forge = "forgejo"
+deploy_path = "/work/docs-repo"
+
+# A repository that is merged only when someone names it.
+[[standalone_repos]]
+name = "shop-repo"
+remote = "git@forge.example.org:acme/shop-repo.git"
+writable_forge = "forgejo"
+deploy_path = "/work/shop-repo"
+
+# The product repositories. The automerge pass visits them after the defaults,
+# in this order.
+[[standalone_repos]]
+name = "example.org"
+remote = "git@forge.example.org:acme/example.org.git"
+writable_forge = "forgejo"
+deploy_path = "/work/example.org"
+gate_profile = "product-pr"
+
+[[standalone_repos]]
+name = "billing-repo"
+remote = "git@forge.example.org:acme/billing-repo.git"
+writable_forge = "forgejo"
+deploy_path = "/work/billing-repo"
+gate_profile = "product-pr"
+
+[[standalone_repos]]
+name = "example.com"
+remote = "git@forge.example.org:acme/example.com.git"
+writable_forge = "forgejo"
+deploy_path = "/work/example.com"
+gate_profile = "product-pr"
+
+[[standalone_repos]]
+name = "example.net"
+remote = "git@forge.example.org:acme/example.net.git"
+writable_forge = "forgejo"
+deploy_path = "/work/example.net"
+gate_profile = "product-pr"
+
+[[standalone_repos]]
+name = "demo-repo"
+remote = "git@forge.example.org:acme/demo-repo.git"
+writable_forge = "forgejo"
+deploy_path = "/work/demo-repo"
+gate_profile = "product-pr"
