@@ -1,0 +1,32 @@
+# Instead of merge.yml. Use a new, dedicated file: merge-request.yml.
+# Set review.merge_workflow to that file and pin a release with request support.
+name: merge-guard request
+run-name: PR ${{ github.event.client_payload.pull_request }} ${{ github.event.client_payload.expected_head }}
+
+on:
+  repository_dispatch:
+    types: [merge-request-v1]
+
+permissions:
+  actions: read
+  contents: write
+  pull-requests: write
+  checks: read
+  statuses: read
+
+concurrency:
+  group: merge-guard-merge
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: mikomiel/merge-guard@0000000000000000000000000000000000000000  # pin the release SHA
+        with:
+          mode: merge

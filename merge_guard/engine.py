@@ -20,6 +20,7 @@ import os
 import time
 from typing import Any
 
+from . import dispatch
 from . import policy as mg
 from .forge import ApiError, Forge
 from .github import GitHub  # noqa: F401 -- importable from here, as before the port
@@ -184,7 +185,8 @@ def carried_heads(api: Forge, pr: dict[str, Any], reviews: list[Any],
     return {old} if current == previous else set()
 
 
-def collect_reviews(api: Forge, known_heads: set[str], policy: mg.Policy) -> list[dict[str, Any]]:
+def collect_reviews(api: Forge, known_heads: set[str], policy: mg.Policy,
+                    request: dispatch.Request | None = None) -> list[dict[str, Any]]:
     """List first (recording every head), then deep-read each open pull.
 
     The four refusal codes below name the forge: ``github_...`` is unchanged on
@@ -199,11 +201,18 @@ def collect_reviews(api: Forge, known_heads: set[str], policy: mg.Policy) -> lis
         if not mg.valid_sha(head):
             raise ApiError(f"{forge}_pull_listing_head_unusable")
         known_heads.add(head)
+    if request:
+        # Preserve the shared-head refusal without deep-reading unrelated pulls.
+        listing = [entry for entry in listing if entry["head"]["sha"] == request.head]
+        if len(listing) != 1 or listing[0].get("number") != request.number:
+            raise ApiError("request_target_not_unique")
     snapshot: list[dict[str, Any]] = []
     for entry in listing:
         pr = api.pull(entry.get("number"))
         if not isinstance(pr, dict):
             raise ApiError(f"{forge}_pull_unreadable")
+        if request and not request.matches(pr, policy):
+            raise ApiError("request_target_changed")
         if pr.get("state") == "closed":
             continue
         if not mg.pull_scope(pr, policy):
@@ -318,7 +327,12 @@ def close_referenced_issues(api: Forge, pull_number: int) -> tuple[list[int], li
 
 
 def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]]:
-    snapshot = collect_reviews(api, set(), policy)
+    request = None
+    if policy.request_sender_id is not None:
+        if not trusted_context(policy, "merge"):
+            raise ApiError("request_context_required")
+        request = dispatch.receive(api, policy)
+    snapshot = collect_reviews(api, set(), policy, request)
     plan = mg.review_plan(snapshot, policy)
     counts: dict[str, int] = {}
     for pr in snapshot:
@@ -336,7 +350,8 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
             continue
         # The list view carries no mergeable/changed_files: re-read the PR.
         current = api.pull(number)
-        if not mg.same_refs(pr, current, policy) or api.branch_head(policy.base_branch) != base:
+        if (not mg.same_refs(pr, current, policy) or (request and not request.matches(current, policy))
+                or api.branch_head(policy.base_branch) != base):
             decision["reason"] = "refs_changed"
             continue
         reviews = api.reviews(number)
@@ -349,8 +364,12 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
             maintainers, policy, carried)
         decision.update(eligible=eligible, reason=reason)
         if eligible and apply:
+            if request:
+                request.confirm(api, policy)
             api.merge(number, head)
             decision["merged"] = True
+            if request:
+                break  # Only the requested squash. No separate issue writes.
             closed, refused, unread = close_referenced_issues(api, number)
             # Present only when there is something to report, so an ordinary merge
             # keeps the envelope the fixture cases and consumers already know.
@@ -371,6 +390,8 @@ def trusted_context(policy: mg.Policy, mode: str) -> bool:
     workflow = policy.review_workflow if mode == "review" else policy.merge_workflow
     events = ({"workflow_run", "schedule", "pull_request_target"} if mode == "review"
               else {"workflow_run", "schedule"})
+    if mode == "merge" and policy.request_sender_id is not None:
+        events = {"repository_dispatch"}
     return (
         os.environ.get("GITHUB_ACTIONS") == "true"
         and os.environ.get("GITHUB_REPOSITORY") == policy.repository
