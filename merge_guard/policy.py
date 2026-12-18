@@ -92,6 +92,7 @@ class Policy:
     # approval counts only when its unedited body ends with a line that names
     # the head (docs/design/reviewed-head.md). It never carries.
     require_reviewed_head: bool = False
+    request_sender_id: int | None = None
 
 
 #: Every field the schema accepts. An unknown field is a refusal, not a warning:
@@ -102,7 +103,7 @@ KNOWN_FIELDS: dict[str, frozenset[str]] = {
     "review": frozenset({
         "reviewer_id", "reviewer_login", "reviewer_type", "required_checks",
         "gate_context", "review_workflow", "merge_workflow", "carry_unchanged_diff",
-        "require_reviewed_head",
+        "require_reviewed_head", "request_sender_id",
     }),
     "paths": frozenset({"ordinary", "dependency_update_exemption"}),
 }
@@ -160,9 +161,18 @@ def load_policy(data: Any) -> Policy:
         raise Unusable("policy_reviewed_head_requires_carry_off")
     if forge is not None and forge not in FORGES:
         raise Unusable("policy_forge_invalid")
+    sender = review.get("request_sender_id")
+    if "request_sender_id" in review:
+        if type(sender) is not int or sender < 1 or sender in (reviewer_id, 41898282):
+            # Never the reviewer or the shared github-actions[bot] account.
+            raise Unusable("policy_request_sender_invalid")
+        if (forge != "github" or base_branch != "main" or reviewer_type != "Bot"
+                or not reviewed_head or exemption
+                or not re.fullmatch(r"[A-Za-z0-9_-]+\.ya?ml", merge_workflow)):
+            raise Unusable("policy_request_requires_strict_github")
     return Policy(repository, base_branch, reviewer_id, reviewer_login, reviewer_type,
                   tuple(checks), gate, tuple(ordinary), exemption,
-                  review_workflow, merge_workflow, carry, forge, reviewed_head)
+                  review_workflow, merge_workflow, carry, forge, reviewed_head, sender)
 
 
 def require_forge(policy: Policy, named: str | None = None) -> Policy:
