@@ -39,7 +39,7 @@ FROZEN_SCHEMA = {
     "review": {
         "reviewer_id", "reviewer_login", "reviewer_type", "required_checks",
         "gate_context", "review_workflow", "merge_workflow", "carry_unchanged_diff",
-        "require_reviewed_head", "request_sender_id",
+        "require_reviewed_head", "request_sender_id", "require_app_approval",
     },
     "paths": {"ordinary", "dependency_update_exemption"},
 }

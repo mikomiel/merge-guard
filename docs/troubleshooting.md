@@ -49,9 +49,9 @@ worth checking:
   an earlier head never carries — not after a base update, and not after a commit
   that leaves the patch identical. Every head needs its own approval.
 - **The approving identity does not qualify.** Only the configured reviewer, or a
-  user the API reports as write, maintain or admin, counts. A review from anyone
-  else leaves the status pending however visible the approval looks, and asking
-  that same person again will not change it.
+  user the API reports as write, maintain or admin, counts by default. With
+  `require_app_approval` enabled, only the configured App can approve. A
+  maintainer can still block the change.
 
 Request a fresh review of the current head, from a qualifying reviewer, rather
 than re-running the review workflow: re-reading the old approval cannot change
@@ -85,9 +85,9 @@ counts. Do not try to repair a submitted review. In the forge test that this rul
 rests on, the edit time stayed set after the old text was restored and after a
 revision was deleted.
 
-A verified maintainer's approval needs the line too. `merge` also needs the
-configured reviewer's own approval with the line: when only a maintainer's
-approval attests, the gate is green and the merge run refuses with
+When a verified maintainer's approval counts, it needs the line too.
+The merger also needs the configured reviewer's own approval with the line.
+If only a maintainer's approval qualifies, the gate is green and the merge run refuses with
 `configured_reviewer_required_for_automerge`.
 
 ## A run fails with `review_edit_state_unusable`
