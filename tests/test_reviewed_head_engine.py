@@ -82,6 +82,19 @@ def publish(fake, rule=None):
 # Review mode -----------------------------------------------------------------------
 
 
+def test_app_approval_reads_edit_state_only_for_the_configured_reviewer():
+    rule = replace(strict(), forge="github", require_app_approval=True)
+    human = rest(2, maintainer=True)
+    alone = Silent(reviews={"default": [human]})
+    assert publish(alone, rule) == [(HEAD, "pending", "current_head_approval_required")]
+    assert mg.approvals_at_head([human, rest(1)], HEAD, "author", {MAINTAINER_ID}, rule) == [rest(1)]
+    for edited, state, reason in [(None, "success", "approved_at_head"),
+                                  (EDITED_AT, "pending", "reviewed_head_edited")]:
+        fake = Edits([{1: record(edited=edited)}], reviews={"default": [human, rest(1)]})
+        assert publish(fake, rule) == [(HEAD, state, reason)]
+        assert fake.asked == [1]
+
+
 def test_review_publishes_success_for_an_attested_approval():
     fake = Edits([{1: record()}])
     assert publish(fake) == [(HEAD, "success", "approved_at_head")]

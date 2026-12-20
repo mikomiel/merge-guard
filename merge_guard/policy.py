@@ -33,6 +33,7 @@ FORGES = ("github", "forgejo")
 #: it is the identity that a workflow using the repository token writes as. A
 #: Forgejo adapter reports a status written by its own account this way.
 GATE_PUBLISHER = ("github-actions[bot]", "Bot")
+GITHUB_ACTIONS_USER_ID = 41898282
 # A review and the commit it names are timestamped by different clocks: the
 # review's server timestamp by the forge, the commit's own committer date by
 # whoever authored it. Clock skew between them must not reject a genuine
@@ -93,6 +94,7 @@ class Policy:
     # the head (docs/design/reviewed-head.md). It never carries.
     require_reviewed_head: bool = False
     request_sender_id: int | None = None
+    require_app_approval: bool = False
 
 
 #: Every field the schema accepts. An unknown field is a refusal, not a warning:
@@ -103,7 +105,7 @@ KNOWN_FIELDS: dict[str, frozenset[str]] = {
     "review": frozenset({
         "reviewer_id", "reviewer_login", "reviewer_type", "required_checks",
         "gate_context", "review_workflow", "merge_workflow", "carry_unchanged_diff",
-        "require_reviewed_head", "request_sender_id",
+        "require_reviewed_head", "request_sender_id", "require_app_approval",
     }),
     "paths": frozenset({"ordinary", "dependency_update_exemption"}),
 }
@@ -161,9 +163,15 @@ def load_policy(data: Any) -> Policy:
         raise Unusable("policy_reviewed_head_requires_carry_off")
     if forge is not None and forge not in FORGES:
         raise Unusable("policy_forge_invalid")
+    app_only = review.get("require_app_approval", False)
+    if type(app_only) is not bool:
+        raise Unusable("policy_require_app_approval_invalid")
+    if app_only and (forge != "github" or reviewer_type != "Bot"
+                     or reviewer_id == GITHUB_ACTIONS_USER_ID or reviewer_login == GATE_PUBLISHER[0]):
+        raise Unusable("policy_app_approval_requires_github_bot")
     sender = review.get("request_sender_id")
     if "request_sender_id" in review:
-        if type(sender) is not int or sender < 1 or sender in (reviewer_id, 41898282):
+        if type(sender) is not int or sender < 1 or sender in (reviewer_id, GITHUB_ACTIONS_USER_ID):
             # Never the reviewer or the shared github-actions[bot] account.
             raise Unusable("policy_request_sender_invalid")
         if (forge != "github" or base_branch != "main" or reviewer_type != "Bot"
@@ -172,7 +180,7 @@ def load_policy(data: Any) -> Policy:
             raise Unusable("policy_request_requires_strict_github")
     return Policy(repository, base_branch, reviewer_id, reviewer_login, reviewer_type,
                   tuple(checks), gate, tuple(ordinary), exemption,
-                  review_workflow, merge_workflow, carry, forge, reviewed_head, sender)
+                  review_workflow, merge_workflow, carry, forge, reviewed_head, sender, app_only)
 
 
 def require_forge(policy: Policy, named: str | None = None) -> Policy:
@@ -322,12 +330,19 @@ def _latest_decisive(reviews: list[Any], author: str, maintainers: Any,
     return latest
 
 
+def _counts_as_approval(item: dict[str, Any], policy: Policy) -> bool:
+    # Decide after selecting the latest review. A human approval can withdraw
+    # that person's earlier veto even when only the App may grant approval.
+    return item["state"] == "APPROVED" and (
+        not policy.require_app_approval or is_configured_reviewer(item["user"], policy))
+
+
 def approvals_at_head(reviews: Any, head: str, author: str, maintainers: Any,
                       policy: Policy) -> list[dict[str, Any]]:
     """The approvals of ``head`` that :func:`review_verdict` weighs.
 
     These are the latest decisive reviews of the trusted identities that are
-    ``APPROVED`` with ``commit_id`` equal to ``head``, before the timestamp
+    eligible to approve with ``commit_id`` equal to ``head``, before the timestamp
     check and the line. The engine reads the edit state of exactly these, so
     the definition of a counted approval has one owner.
     """
@@ -336,7 +351,7 @@ def approvals_at_head(reviews: Any, head: str, author: str, maintainers: Any,
     if not isinstance(maintainers, (set, frozenset)):
         raise Unusable("invalid_maintainer_set")
     return [item for item in _latest_decisive(reviews, author, maintainers, policy).values()
-            if item["state"] == "APPROVED" and item["commit_id"] == head]
+            if _counts_as_approval(item, policy) and item["commit_id"] == head]
 
 
 def review_verdict(reviews: Any, head: str, author: str, maintainers: Any, policy: Policy,
@@ -382,7 +397,7 @@ def review_verdict(reviews: Any, head: str, author: str, maintainers: Any, polic
     attested = False
     set_aside: list[tuple[int, str]] = []
     for item in latest.values():
-        if item["state"] != "APPROVED":
+        if not _counts_as_approval(item, policy):
             continue
         if item["commit_id"] == head:
             submitted = _timestamp(item.get("submitted_at"), "invalid_review_submitted_at")
@@ -659,8 +674,8 @@ def merge_decision(pr: Any, reviews: Any, runs: Any, statuses: Any, comparison: 
                                        maintainers, policy, head_committed_at, carried)
         if state != "success":
             return False, reason
-        # A verified maintainer can approve, but unattended ordinary-area merges
-        # still require the configured reviewer at this head.
+        # Even when a maintainer can approve, unattended merges require
+        # the configured reviewer.
         if review_verdict(reviews, pr["head"]["sha"], pr["user"]["login"], set(), policy,
                           head_committed_at, carried)[0] != "success":
             return False, "configured_reviewer_required_for_automerge"
