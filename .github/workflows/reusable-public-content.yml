@@ -35,13 +35,15 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify the proposed commit is in the scanned history
+      - name: Verify the test merge parents
         if: github.event_name == 'pull_request'
         shell: bash
         env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PROPOSED_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$(git rev-parse --verify HEAD^1)" == "$BASE_SHA" ]]
           [[ "$PROPOSED_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$(git rev-parse --verify HEAD^2)" == "$PROPOSED_SHA" ]]
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -55,24 +57,29 @@ jobs:
           ALLOW_GO_SUM_BLOB_GRAMMAR: ${{ inputs.allow-go-sum-blob-grammar }}
         run: |
           set -euo pipefail
-          validate_repo_file() {
-            local label="$1" path="$2" resolved
-            [[ -n "$path" ]] || return 0
-            [[ "$path" =~ ^[A-Za-z0-9._/+-]+$ ]] || exit 2
-            case "$path" in /*|-*|..|../*|*/../*|*/..|.git/*) exit 2 ;; esac
-            [[ -f "$path" ]] || { printf 'Missing %s\n' "$label" >&2; exit 2; }
-            resolved="$(realpath -e -- "$path")" || exit 2
-            [[ "$resolved" == "$(pwd -P)/$path" ]] || exit 2
-          }
-          validate_repo_file identifier-script "$IDENTIFIER_SCRIPT"
-          validate_repo_file blob-config "$BLOB_CONFIG"
+          [[ "$(git rev-parse --is-shallow-repository)" == false ]] || exit 2
           [[ "$ALLOW_GO_SUM_BLOB_GRAMMAR" =~ ^(true|false)$ ]] || exit 2
-          if [[ -n "$BLOB_CONFIG" && "$ALLOW_GO_SUM_BLOB_GRAMMAR" == true ]]; then
-            printf 'Choose either blob-config or the Go checksum filter.\n' >&2
+          [[ -z "$BLOB_CONFIG" || "$ALLOW_GO_SUM_BLOB_GRAMMAR" == false ]] || exit 2
+          # Gitleaks also reads this path independently of --gitleaks-ignore-path.
+          if [[ -e .gitleaksignore || -L .gitleaksignore ]]; then
+            echo "Checkout .gitleaksignore is unsupported" >&2
             exit 2
           fi
-          [[ "$(git rev-parse --is-shallow-repository)" == false ]] || exit 2
           tools="$(mktemp -d "$RUNNER_TEMP/public-content.XXXXXXXX")"
+          policy_ref=HEAD
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then policy_ref=HEAD^1; fi
+          copy_control() {
+            local path="$1" name="$2"
+            [[ -n "$path" ]] || return 0
+            [[ "$path" =~ ^[A-Za-z0-9._/+-]+$ ]] || exit 2
+            case "/$path/" in *//*|*/.git/*|*/../*|*/./*|/-*) exit 2 ;; esac
+            [[ "$(git ls-tree "$policy_ref" -- "$path")" =~ ^100(644|755)[[:space:]]blob[[:space:]] ]] || exit 2
+            git cat-file blob "$policy_ref:$path" > "$tools/$name"
+          }
+          copy_control "$IDENTIFIER_SCRIPT" check.py
+          copy_control "$BLOB_CONFIG" blobs.toml
+          mkdir "$tools/empty"
+          printf '[extend]\nuseDefault = true\n' > "$tools/default.toml"
           curl --fail --location --silent --show-error --max-time 60 --max-filesize 33554432 \
             https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
             --output "$tools/gitleaks.tar.gz"
@@ -126,15 +133,17 @@ jobs:
           PY
           }
 
-          blob_args=()
-          if [[ -n "$BLOB_CONFIG" ]]; then blob_args=(--config "$BLOB_CONFIG"); fi
-          "$tools/gitleaks" dir --redact --no-banner .
-          "$tools/gitleaks" git --redact --no-banner --log-opts='--all --diff-merges=first-parent HEAD' .
-          emit_blobs "$ALLOW_GO_SUM_BLOB_GRAMMAR" | "$tools/gitleaks" stdin --redact --no-banner "${blob_args[@]}"
-          git log --all HEAD --format='%an %ae %cn %ce%n%B' | "$tools/gitleaks" stdin --redact --no-banner
+          flags=(--redact --no-banner --ignore-gitleaks-allow --gitleaks-ignore-path "$tools/empty")
+          config="$tools/default.toml"
+          blob_config="$config"
+          if [[ -n "$BLOB_CONFIG" ]]; then blob_config="$tools/blobs.toml"; fi
+          "$tools/gitleaks" dir "${flags[@]}" --config "$config" .
+          "$tools/gitleaks" git "${flags[@]}" --config "$config" --log-opts='--all --diff-merges=first-parent HEAD' .
+          emit_blobs "$ALLOW_GO_SUM_BLOB_GRAMMAR" | "$tools/gitleaks" stdin "${flags[@]}" --config "$blob_config"
+          git log --all HEAD --format='%an %ae %cn %ce%n%B' | "$tools/gitleaks" stdin "${flags[@]}" --config "$config"
           if [[ -n "$IDENTIFIER_SCRIPT" ]]; then
-            python3 -I -- "$IDENTIFIER_SCRIPT"
-            emit_blobs false | python3 -I -- "$IDENTIFIER_SCRIPT" --stdin
+            python3 -I -- "$tools/check.py"
+            emit_blobs false | python3 -I -- "$tools/check.py" --stdin
             git log --all HEAD --format='%an %ae %cn %ce%n%B' --name-only --no-renames --diff-merges=first-parent |
-              python3 -I -- "$IDENTIFIER_SCRIPT" --stdin
+              python3 -I -- "$tools/check.py" --stdin
           fi
