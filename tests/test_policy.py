@@ -182,6 +182,51 @@ def test_maintainer_review_satisfies_the_verdict_but_not_automerge():
         False, "configured_reviewer_required_for_automerge")
 
 
+@pytest.mark.parametrize("value", [None, "false", 0, 1, []])
+def test_app_approval_requires_a_boolean(value):
+    with pytest.raises(mg.Unusable, match="policy_require_app_approval_invalid"):
+        make_policy(review={"require_app_approval": value})
+
+
+@pytest.mark.parametrize(("repository", "identity"), [
+    ({}, {}), ({"forge": "forgejo"}, {}), ({"forge": "github"}, {"reviewer_type": "User"}),
+    ({"forge": "github"}, {"reviewer_id": 41898282}),
+    ({"forge": "github"}, {"reviewer_login": "github-actions[bot]"}),
+])
+def test_app_approval_requires_a_github_bot(repository, identity):
+    with pytest.raises(mg.Unusable, match="policy_app_approval_requires_github_bot"):
+        make_policy(repository=repository, review={"require_app_approval": True, **identity})
+
+
+def test_app_only_preserves_the_latest_human_veto_and_validates_reviews():
+    policy = make_policy(repository={"forge": "github"}, review={"require_app_approval": True})
+    human = review("APPROVED", login="owner", kind="User", user_id=99, rid=4)
+    veto = dict(human, state="CHANGES_REQUESTED", id=3)
+    app = review("APPROVED")
+    dismissed = review("DISMISSED", rid=2)
+
+    def check(rows, carried=frozenset()):
+        return mg.review_verdict(rows, HEAD, "author", {99}, policy, HEAD_COMMITTED_AT, carried)
+
+    pending = ("pending", "current_head_approval_required")
+    assert check([human]) == pending
+    assert check([human, veto]) == pending
+    assert check([app, veto]) == ("failure", "changes_requested")
+    assert decide(policy=policy, reviews=[app, veto], maintainers=[99]) == (False, "changes_requested")
+    assert decide(policy=policy, reviews=[human, veto, app], maintainers=[99]) == (True, "eligible")
+    assert check([dismissed, app, human]) == pending
+    assert check([review("APPROVED", commit=OLD), human]) == pending
+    assert check([dict(human, commit_id=OLD)], {OLD}) == pending
+    assert check([review("APPROVED", commit=OLD)], {OLD})[0] == "success"
+    assert mg.review_verdict([app], HEAD, "reviewer[bot]", set(), policy, HEAD_COMMITTED_AT) == pending
+    for mismatch in ({"login": "other[bot]"}, {"user_id": 58}, {"kind": "User"}):
+        assert check([review("APPROVED", **mismatch)]) == pending
+    with pytest.raises(mg.Unusable, match="invalid_review_commit"):
+        check([app, dict(human, commit_id="invalid")])
+    for default in (make_policy(), make_policy(review={"require_app_approval": False})):
+        assert mg.review_verdict([human], HEAD, "author", {99}, default, HEAD_COMMITTED_AT)[0] == "success"
+
+
 def test_an_approval_submitted_after_the_head_commits_is_still_approved_at_head():
     # The forge's own example: the review at 07:30:30Z names a head committed a
     # minute earlier, which is the only order in which it proves anything.

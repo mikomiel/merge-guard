@@ -119,13 +119,14 @@ warning: a typo would otherwise silently change which rule runs.
 | `[review]` | `reviewer_id` | Numeric reviewer identity (a login can be renamed; an id cannot) |
 | | `reviewer_login` | Reviewer login, checked together with the id |
 | | `reviewer_type` | Reviewer actor type, `Bot` by default |
+| | `require_app_approval` | Boolean, off by default. When enabled only the configured GitHub App bot may approve. Verified maintainers retain their veto. See [App approval](#app-approval). |
 | | `required_checks` | Check contexts that must be green on the exact head |
 | | `gate_context` | Status context this gate publishes, `review` by default |
 | | `review_workflow` | Workflow file allowed to publish, `merge-guard-review.yml` by default |
 | | `merge_workflow` | Workflow file allowed to merge, `merge-guard-merge.yml` by default |
 | | `request_sender_id` | Omit for queue mode. A positive integer selects [explicit requests](trusted-relay.md#explicit-requests) instead: the numeric user ID of a dedicated GitHub App bot, not the App or installation ID |
 | | `carry_unchanged_diff` | **Deprecated.** Accepted until the clean-refresh release; an approval of an identical patch on a new head inherits nothing when it is off. It is removed by that release, which is a documented breaking change |
-| | `require_reviewed_head` | Off by default. On, an approval counts only when its unedited body ends with `Reviewed-Head: <head>`, from the configured reviewer and from every verified maintainer. It needs `carry_unchanged_diff = false` and a GitHub policy: see [The reviewed head](#the-reviewed-head) |
+| | `require_reviewed_head` | Off by default. When enabled each counted approval needs an unedited body ending in `Reviewed-Head: <head>`. Requires `carry_unchanged_diff = false` on GitHub. See [The reviewed head](#the-reviewed-head). |
 | `[paths]` | `ordinary` | Allowlist of paths an authorised merge may touch; anything else is human-only |
 | | `dependency_update_exemption` | Whether a dependency update is ordinary, off by default |
 
@@ -139,6 +140,24 @@ could be a rename that names no old path.
 Changing the policy file is a human decision in a consumer repository: it is a
 sensitive path, and so are the workflows that read it.
 
+## App approval
+
+Set `require_app_approval = true` in `[review]` to require the configured
+reviewer's numeric user ID, login and `Bot` type for approval. Set
+`forge = "github"` in `[repository]`. Choose the reviewing App's bot account.
+The gate compares its identity on reviews. It cannot verify how the App
+performed the review. Forgejo derives actor type from configuration.
+
+A verified maintainer can still request changes. A later approval withdraws
+that person's veto without satisfying the gate. The author cannot approve.
+The existing carry, timestamp and reviewed-head rules still apply. For
+exact-head approval set `carry_unchanged_diff = false`. Older pins reject the
+new field even when false. Update the pin before adding it.
+
+A non-boolean value gives `policy_require_app_approval_invalid`. A missing or
+incompatible forge, a non-bot reviewer or the shared GitHub Actions account
+gives `policy_app_approval_requires_github_bot`. Both errors exit 2.
+
 ## The reviewed head
 
 `[review] require_reviewed_head` is a boolean and is `false` by default. While it
@@ -150,8 +169,8 @@ With the switch on, an approval counts for the head only when all of these hold:
 - It is the latest decisive review of its submitter, its state is `APPROVED`, and
   its `commit_id` is the head. The submitter is the configured reviewer, or a
   user that the API verifies as write, maintain or admin, and is not the pull
-  request author. Every counted approval needs the line, a verified maintainer's
-  too.
+  request author. With `require_app_approval` only the configured App can
+  approve. Every counted approval needs the line.
 - It passes the timestamp check: an approval that was submitted more than 300
   seconds before the head's committer date is ignored, as it is with the switch
   off, and it produces no `reviewed_head_*` code.
