@@ -39,7 +39,8 @@ python3 scripts/merge_guard.py <mode> [--policy PATH] [--forge FORGE] [--apply] 
 - `review` — with `--apply`, publishes the gate status for the current heads.
   Without `--apply` it is a dry run.
 - `merge` — with `--apply`, merges at most one eligible pull request. Without
-  `--apply` it lists what it would decide.
+  `--apply` it lists what it would decide. With `request_sender_id` both
+  forms require a trusted dispatch and consider only its target.
 - A head whose review verdict is a success is still reported `pending` with
   `required_check_missing: <name>` when a required check has no run for that
   head; the merge then refuses `required_check_run_missing`. A run that exists
@@ -72,7 +73,8 @@ stdout object at all — the refusal line goes to stderr.
 - `status` and `review` return `result.heads`: a map from head SHA to a
   `[state, reason]` pair.
 - `merge` returns a list of `{number, head, eligible, merged, reason?, issues_closed?, issues_unclosed?, issues_unread?}`.
-  After a proven merge the engine asks the forge which issues the pull request
+  Explicit requests never issue separate writes to close issues. In queue mode,
+  after a proven merge the engine asks the forge which issues the pull request
   closes (`closingIssuesReferences`, the forge's own parse of the body) and closes
   the ones still open. The engine never models Markdown. GitHub skips its own
   auto-close when the identity that merges lacks `issues: write`, which is why the
@@ -121,6 +123,7 @@ warning: a typo would otherwise silently change which rule runs.
 | | `gate_context` | Status context this gate publishes, `review` by default |
 | | `review_workflow` | Workflow file allowed to publish, `merge-guard-review.yml` by default |
 | | `merge_workflow` | Workflow file allowed to merge, `merge-guard-merge.yml` by default |
+| | `request_sender_id` | Omit for queue mode. A positive integer selects [explicit requests](trusted-relay.md#explicit-requests) instead: the numeric user ID of a dedicated GitHub App bot, not the App or installation ID |
 | | `carry_unchanged_diff` | **Deprecated.** Accepted until the clean-refresh release; an approval of an identical patch on a new head inherits nothing when it is off. It is removed by that release, which is a documented breaking change |
 | | `require_reviewed_head` | Off by default. On, an approval counts only when its unedited body ends with `Reviewed-Head: <head>`, from the configured reviewer and from every verified maintainer. It needs `carry_unchanged_diff = false` and a GitHub policy: see [The reviewed head](#the-reviewed-head) |
 | `[paths]` | `ordinary` | Allowlist of paths an authorised merge may touch; anything else is human-only |

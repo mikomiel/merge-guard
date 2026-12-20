@@ -37,7 +37,9 @@ its own pull requests; `.github/merge-guard.toml` is its policy.
 1. Copy `examples/merge-guard.toml` to `.github/merge-guard.toml` and replace
    every placeholder: `OWNER/REPO`, `REVIEWER[bot]`, its numeric `reviewer_id`,
    `CHECKS`, the workflow file names and the ordinary-path allowlist.
-2. Add the three workflows from `examples/`. The policy defaults name
+2. Add `review.yml`, `review-relay.yml` and **one** of `merge.yml` (queue) or
+   [`request.yml`](docs/trusted-relay.md#explicit-requests) (App requests only)
+   from `examples/`. The policy defaults name
    `merge-guard-review.yml` and `merge-guard-merge.yml`; `review-relay.yml` is
    the no-op relay and has no policy entry. Pin `mikomiel/merge-guard` by 40-hex SHA, and replace
    the placeholder values each file names at the top: the base branch, your CI

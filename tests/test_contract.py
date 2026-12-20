@@ -39,7 +39,7 @@ FROZEN_SCHEMA = {
     "review": {
         "reviewer_id", "reviewer_login", "reviewer_type", "required_checks",
         "gate_context", "review_workflow", "merge_workflow", "carry_unchanged_diff",
-        "require_reviewed_head",
+        "require_reviewed_head", "request_sender_id",
     },
     "paths": {"ordinary", "dependency_update_exemption"},
 }
@@ -53,6 +53,9 @@ def test_the_policy_schema_is_frozen():
 def test_the_example_uses_exactly_the_frozen_schema():
     example = tomllib.loads(
         (ROOT / "examples" / "merge-guard.toml").read_text(encoding="utf-8"))
+    # The optional sender changes the trigger, so the queue example omits it.
+    assert "request_sender_id" not in example["review"]
+    example["review"]["request_sender_id"] = 1
     assert {section: set(fields) for section, fields in example.items()} == FROZEN_SCHEMA
 
 

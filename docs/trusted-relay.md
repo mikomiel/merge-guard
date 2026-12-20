@@ -21,11 +21,12 @@ The two rules that follow from this:
 
 - **Nothing that runs on a pull request head may write.** The engine accepts
   `workflow_run`, `schedule` and `pull_request_target` for `review`, and
-  `workflow_run` and `schedule` for `merge`; `workflow_dispatch` is not accepted.
+  `workflow_run` and `schedule` for queue merges. Explicit merges accept only
+  `repository_dispatch`. Neither accepts `workflow_dispatch`.
   It also refuses `--apply` unless `GITHUB_REF` is `refs/heads/<policy
   base_branch>`, `GITHUB_REF_PROTECTED` is `true`, and `GITHUB_WORKFLOW_REF`
   names the policy's workflow file at that branch.
-- **`merge` runs when the gate publishes.** `merge-guard-merge.yml` is
+- **Queue mode runs when the gate publishes.** `merge-guard-merge.yml` is
   triggered by `workflow_run` on `merge-guard review`, and by nothing else
   except the hourly schedule, so one completed gate run yields one merge
   attempt. The review workflow is itself triggered by CI and by the review
@@ -34,6 +35,61 @@ The two rules that follow from this:
   first run always preceded the gate publication and could not see a later
   review (#23). A schedule alone leaves an approved pull request blocked for up
   to an hour, which is how advisory-radar#37 happened.
+
+## Explicit requests
+
+Use [request.yml](../examples/request.yml) **instead of** the queue workflow.
+A maintainer must retire the old merger, stop pending runs and install this
+one at a new path, `.github/workflows/merge-request.yml`. Keep the review and
+relay workflows. Pin all gate actions to a commit supporting the new field;
+older versions reject it. Check out only the protected default branch commit,
+never pull request code. Set these fields in the existing policy:
+
+```toml
+[repository]
+forge = "github"
+base_branch = "main"
+
+[review]
+merge_workflow = "merge-request.yml"
+request_sender_id = 71  # replace with the dedicated bot's numeric user ID
+carry_unchanged_diff = false
+require_reviewed_head = true
+
+[paths]
+dependency_update_exemption = false
+```
+
+Keep strict branch protection, including administrators, no bypass, force push
+or deletion. Match all required check names to the policy and bind them to
+Actions. Allow only ordinary paths. Exclude workflows, safeguards and their
+tests, scripts, permissions, credentials, deployment and release files. A
+maintainer owns this list. The final API write binds the head, not the base:
+the gate rechecks both and relies on strict protection for an advancing base.
+
+Use a dedicated App installation token to send a [repository dispatch](https://docs.github.com/en/rest/repos/repos#create-a-repository-dispatch-event)
+with event type `merge-request-v1`. Its `client_payload` contains exactly
+`repository` (owner/name), `pull_request` (positive integer), `expected_base`
+and `expected_head` (full lowercase commit IDs). The event sender, Actions
+actor ID and run actor must identify the configured bot, not a person, the
+reviewer or the shared Actions bot. This authenticates a credential, **not a
+program**. Isolate issuance and use to the requesting service. The dispatch
+permission includes contents write: never hand the credential to clients.
+
+Keep the run name, serialization and workflow history intact. The run name
+identifies the pull request and head; GitHub records the base as the run SHA.
+Only the first run for that tuple may act, even if it failed. The gate reads
+up to 100 runs, requiring consecutive run numbers back to run one or a prior
+main tip. Gaps, exhaustion, reruns and requests older than five minutes from
+run creation fail closed. Even a refused dispatch can consume the tuple.
+Do not rename or recreate the workflow to clear history. Verify real App and
+run metadata before relying on this mode. If evidence is unavailable, leave
+that merge to a person.
+
+A dispatch response is not a merge result. After a lost reply inspect the run
+and pull request; never replay the write. To roll back, disable intake and the
+workflow, cancel pending runs and reconcile outstanding results. Do not remove
+just the sender field: that would select queue mode again.
 
 ## The status, not the review decision
 
