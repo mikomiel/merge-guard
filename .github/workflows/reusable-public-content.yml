@@ -1,0 +1,125 @@
+name: reusable public content
+
+on:
+  workflow_call:
+    inputs:
+      identifier-script:
+        description: Optional repository-relative Python checker for the tree and stdin.
+        type: string
+        default: ""
+      blob-config:
+        description: Optional repository-relative Gitleaks configuration for raw blobs only.
+        type: string
+        default: ""
+      allow-go-sum-blob-grammar:
+        description: Skip canonical Go checksum lines only in raw blobs unique to go.sum.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  public-content:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Scan tree, history, raw blobs and commit messages
+        shell: bash
+        env:
+          IDENTIFIER_SCRIPT: ${{ inputs.identifier-script }}
+          BLOB_CONFIG: ${{ inputs.blob-config }}
+          ALLOW_GO_SUM_BLOB_GRAMMAR: ${{ inputs.allow-go-sum-blob-grammar }}
+        run: |
+          set -euo pipefail
+          validate_repo_file() {
+            local label="$1" path="$2" resolved
+            [[ -n "$path" ]] || return 0
+            [[ "$path" =~ ^[A-Za-z0-9._/+-]+$ ]] || exit 2
+            case "$path" in /*|-*|..|../*|*/../*|*/..|.git/*) exit 2 ;; esac
+            [[ -f "$path" ]] || { printf 'Missing %s\n' "$label" >&2; exit 2; }
+            resolved="$(realpath -e -- "$path")" || exit 2
+            [[ "$resolved" == "$(pwd -P)/$path" ]] || exit 2
+          }
+          validate_repo_file identifier-script "$IDENTIFIER_SCRIPT"
+          validate_repo_file blob-config "$BLOB_CONFIG"
+          [[ "$ALLOW_GO_SUM_BLOB_GRAMMAR" =~ ^(true|false)$ ]] || exit 2
+          if [[ -n "$BLOB_CONFIG" && "$ALLOW_GO_SUM_BLOB_GRAMMAR" == true ]]; then
+            printf 'Choose either blob-config or the Go checksum filter.\n' >&2
+            exit 2
+          fi
+          [[ "$(git rev-parse --is-shallow-repository)" == false ]] || exit 2
+          tools="$(mktemp -d "$RUNNER_TEMP/public-content.XXXXXXXX")"
+          curl --fail --location --silent --show-error --max-time 60 --max-filesize 33554432 \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            --output "$tools/gitleaks.tar.gz"
+          printf '%s  %s\n' \
+            '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb' \
+            "$tools/gitleaks.tar.gz" | sha256sum --check -
+          tar --extract --gzip --file "$tools/gitleaks.tar.gz" --directory "$tools" gitleaks
+
+          emit_blobs() {
+            EMIT_FILTER_GO_SUM="$1" python3 -I - <<'PY'
+          import os, re, subprocess, sys
+          module = rb"[A-Za-z0-9_-]+(?:[./][A-Za-z0-9_-]+)*"
+          version = rb"v(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?(?:\+incompatible)?"
+          checksum = re.compile(module + b" " + version + rb"(?:/go\.mod)? h1:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=\r?")
+
+          def git(*args, data=None):
+              return subprocess.check_output(["git", *args], input=data)
+
+          objects = git("rev-list", "--objects", "--no-object-names", "--all", "HEAD")
+          checked = git("cat-file", "--batch-check=%(objecttype) %(objectname)", data=objects)
+          blobs, trees = [], []
+          for row in checked.splitlines():
+              kind, oid = row.split()
+              if kind == b"blob":
+                  blobs.append(oid)
+              elif kind == b"tree":
+                  trees.append(oid)
+              elif kind not in (b"commit", b"tag"):
+                  sys.exit("Unreadable Git object")
+
+          # rev-list may give only one path for an object used at many paths.
+          # Check each unique tree so even a deleted alias disables filtering.
+          eligible = {}
+          if os.environ["EMIT_FILTER_GO_SUM"] == "true":
+              for tree in trees:
+                  for entry in git("ls-tree", "-z", tree).split(b"\0"):
+                      if entry:
+                          meta, name = entry.split(b"\t", 1)
+                          mode, kind, oid = meta.split()
+                          if kind == b"blob":
+                              eligible[oid] = (eligible.get(oid, True) and
+                                               mode == b"100644" and name == b"go.sum")
+
+          out = sys.stdout.buffer
+          for oid in blobs:
+              data = git("cat-file", "blob", oid)
+              if eligible.get(oid, False):
+                  data = b"\n".join(line for line in data.split(b"\n") if not checksum.fullmatch(line))
+              out.write(data)
+              out.write(b"\n")
+          PY
+          }
+
+          blob_args=()
+          if [[ -n "$BLOB_CONFIG" ]]; then blob_args=(--config "$BLOB_CONFIG"); fi
+          "$tools/gitleaks" dir --redact --no-banner .
+          "$tools/gitleaks" git --redact --no-banner --log-opts='--all --diff-merges=first-parent HEAD' .
+          emit_blobs "$ALLOW_GO_SUM_BLOB_GRAMMAR" | "$tools/gitleaks" stdin --redact --no-banner "${blob_args[@]}"
+          git log --all HEAD --format='%an %ae %cn %ce%n%B' | "$tools/gitleaks" stdin --redact --no-banner
+          if [[ -n "$IDENTIFIER_SCRIPT" ]]; then
+            python3 -I -- "$IDENTIFIER_SCRIPT"
+            emit_blobs false | python3 -I -- "$IDENTIFIER_SCRIPT" --stdin
+            git log --all HEAD --format='%an %ae %cn %ce%n%B' --name-only --no-renames --diff-merges=first-parent |
+              python3 -I -- "$IDENTIFIER_SCRIPT" --stdin
+          fi
