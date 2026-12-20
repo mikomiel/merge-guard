@@ -1,5 +1,3 @@
-# Replace before use: `main` with the policy base_branch, `CI` with your CI
-# workflow's display name, and the merge-guard ref with the release SHA.
 # .github/workflows/merge-guard-review.yml — publishes the `review` status.
 # The job id is not `review`: a job named after the status context confuses
 # readers and the two are unrelated.
@@ -9,8 +7,6 @@ on:
   workflow_run:
     workflows: ["checks", "review relay"]
     types: [completed]
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, closed]
   schedule:
     - cron: "*/5 * * * *"
 
@@ -26,9 +22,6 @@ concurrency:
 
 jobs:
   gate:
-    # GitHub allows only github/needs/vars/inputs in a job-level `if`.
-    # Replace 'main' with the policy base_branch.
-    if: github.event_name != 'pull_request_target' || github.event.pull_request.base.ref == 'main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -40,5 +33,3 @@ jobs:
         with:
           mode: review
           token: ${{ github.token }}
-        env:
-          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}

@@ -12,14 +12,30 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 
+RELAY_PULL_REQUEST_TYPES = [
+    "opened",
+    "reopened",
+    "synchronize",
+    "ready_for_review",
+    "converted_to_draft",
+    "closed",
+]
+RELAY_REVIEW_TYPES = ["submitted", "edited", "dismissed"]
 
-def _triggers(path: Path) -> dict:
+
+def _load(path: Path) -> dict:
     document = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert isinstance(document, dict)
+    return document
+
+
+def _triggers(path: Path) -> dict:
+    document = _load(path)
     # PyYAML resolves the YAML 1.1 boolean spelling of ``on`` to True.
     value = document.get("on", document.get(True))
     assert isinstance(value, dict), f"{path} must declare a mapping of triggers"
@@ -47,10 +63,69 @@ def test_the_example_teaches_the_same_single_trigger():
     }
 
 
-def test_the_review_workflow_still_fans_both_paths_into_the_gate():
-    # The single merge trigger is safe only because the review workflow itself
-    # runs after CI and after a relayed review.
-    real = _triggers(_workflow(".github/workflows/merge-guard-review.yml"))
-    assert real["workflow_run"]["workflows"] == ["checks", "review relay"]
-    example = _triggers(_workflow("examples/review.yml"))
-    assert example["workflow_run"]["workflows"] == ["CI", "review relay"]
+def test_no_workflow_uses_pull_request_target():
+    paths = sorted((ROOT / ".github" / "workflows").glob("*.y*ml")) + sorted(
+        (ROOT / "examples").glob("*.y*ml")
+    )
+    assert paths
+    for path in paths:
+        assert "pull_request_target" not in _triggers(path), path
+
+
+@pytest.mark.parametrize(
+    "path",
+    [".github/workflows/review-relay.yml", "examples/review-relay.yml"],
+)
+def test_review_relay_is_zero_permission_and_covers_all_transitions(path):
+    document = _load(_workflow(path))
+    assert document["name"] == "review relay"
+    assert document["permissions"] == {}
+    triggers = _triggers(_workflow(path))
+    assert triggers == {
+        "pull_request": {"branches": ["main"], "types": RELAY_PULL_REQUEST_TYPES},
+        "pull_request_review": {"types": RELAY_REVIEW_TYPES},
+    }
+    assert document["jobs"] == {"relay": {
+        "runs-on": "ubuntu-24.04",
+        "timeout-minutes": 5,
+        "steps": [{"run": 'echo "Pull request or review event received"'}],
+    }}
+    assert "env" not in document and "defaults" not in document
+
+
+@pytest.mark.parametrize(
+    "path, ci_workflow",
+    [
+        (".github/workflows/merge-guard-review.yml", "checks"),
+        ("examples/review.yml", "CI"),
+    ],
+)
+def test_review_workflow_uses_trusted_workflow_run_and_default_branch_checkout(
+    path, ci_workflow
+):
+    document = _load(_workflow(path))
+    triggers = _triggers(_workflow(path))
+    assert triggers["workflow_run"] == {
+        "workflows": [ci_workflow, "review relay"],
+        "types": ["completed"],
+    }
+    assert set(triggers) == {"workflow_run", "schedule"}
+    assert triggers["schedule"] == [{"cron": "*/5 * * * *"}]
+    assert document["permissions"] == {
+        "contents": "read",
+        "pull-requests": "read",
+        "checks": "read",
+        "statuses": "write",
+    }
+    job = document["jobs"]["gate"]
+    assert set(document["jobs"]) == {"gate"}
+    assert "if" not in job and "permissions" not in job
+    checkout, guard = job["steps"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"] == {
+        "ref": "${{ github.event.repository.default_branch }}",
+        "persist-credentials": False,
+    }
+    assert guard["uses"].startswith("mikomiel/merge-guard@")
+    assert guard["with"] == {"mode": "review", "token": "${{ github.token }}"}
+    assert "EVENT_HEAD" not in _workflow(path).read_text(encoding="utf-8")

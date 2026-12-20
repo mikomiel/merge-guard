@@ -1,6 +1,7 @@
 """Runner behaviour: the ci-burst guards the port must keep."""
 
 import subprocess
+from dataclasses import replace
 
 import pytest
 
@@ -385,3 +386,55 @@ def test_a_strict_policy_publishes_pending_for_a_carried_approval():
     fake = Carrying()
     runner.run_review(fake, strict_policy(), apply=True, event_head=None)
     assert fake.published == [(HEAD, "pending", "current_head_approval_required")]
+
+
+def test_review_rechecks_lifecycle_without_an_event_head():
+    fake = Fake(prs=[pull(draft=True)])
+    runner.run_review(fake, strict_policy(), apply=True, event_head=None)
+    assert fake.published == [(HEAD, "pending", "pull_request_is_draft")]
+
+    fake.prs = [pull()]
+    runner.run_review(fake, strict_policy(), apply=True, event_head=None)
+    assert fake.published[-1] == (HEAD, "success", "approved_at_head")
+
+    # Closing between listing and collection leaves a known head to revoke.
+    fake.prs = [pull(state="closed")]
+    runner.run_review(fake, strict_policy(), apply=True, event_head=None)
+    assert fake.published[-1] == (HEAD, "pending", "no_open_pull_carries_head")
+    # Once omitted from the open list, the head is no longer available.
+    fake.prs = []
+    runner.run_review(fake, strict_policy(), apply=True, event_head=None)
+    assert len(fake.published) == 3
+    assert runner.run_merge(fake, strict_policy(), apply=False) == []
+
+    # Reopen after withdrawal. The historical approval cannot authorize a merge.
+    fake.prs = [pull()]
+    fake.reviews_by = {1: [review("DISMISSED")]}
+    runner.run_review(fake, strict_policy(), apply=True, event_head=None)
+    assert fake.published[-1] == (HEAD, "pending", "current_head_approval_required")
+    assert runner.run_merge(fake, strict_policy(), apply=False)[0]["eligible"] is False
+
+
+def test_relay_revokes_an_edited_approval_when_attestation_is_required():
+    class Edited(Fake):
+        def review_edit_state(self, number):
+            return {1: {"body": f"Reviewed-Head: {HEAD}", "last_edited_at": COMMITTED_AT}}
+
+    fake = Edited()
+    rule = replace(strict_policy(), require_reviewed_head=True)
+    runner.run_review(fake, rule, apply=True, event_head=None)
+    assert fake.published == [(HEAD, "pending", "reviewed_head_edited")]
+    assert runner.run_merge(fake, rule, apply=False)[0]["eligible"] is False
+
+
+def test_failed_ci_blocks_merge_even_with_a_current_review():
+    class FailedCheck(Fake):
+        def check_runs(self, sha):
+            return [dict(check(), conclusion="failure")]
+
+    fake = FailedCheck()
+    runner.run_review(fake, strict_policy(), apply=True, event_head=None)
+    assert fake.published == [(HEAD, "success", "approved_at_head")]
+    decision = runner.run_merge(fake, strict_policy(), apply=False)[0]
+    assert decision["eligible"] is False
+    assert decision["reason"] == "required_check_not_success"
