@@ -1,28 +1,34 @@
 # The trusted relay
 
-A review event cannot run code that is allowed to write to a repository. GitHub
-runs `pull_request_review` workflows with the permissions of the pull request's
-head, so granting them `statuses: write` or `contents: write` would let a fork
-publish a green gate or merge itself.
+The shipped workflows separate pull request events from status writes.
+GitHub blocked `pull_request_target` in this public repository before any job
+started ([issue #87](https://github.com/mikomiel/merge-guard/issues/87)).
+You can keep that restriction in place.
 
-merge-guard therefore uses two hops:
+1. `review-relay.yml` runs on `pull_request` events for the base branch
+   (`opened`, `reopened`, `synchronize`, `ready_for_review`, `converted_to_draft`,
+   `closed`) and on `pull_request_review` events (`submitted`, `edited`, `dismissed`).
+   It uses `permissions: {}`, checks out no code and prints one fixed message.
+2. Completion of the relay or CI wakes `merge-guard-review.yml` via
+   `workflow_run`. The publisher checks out only the protected default branch.
+   It reads live reviews, refs and checks from the forge. It does not use a
+   payload, artifact or checkout from the triggering run. A schedule repeats
+   the check if the relay is delayed, for example on a first-time fork.
 
-1. **`review-relay.yml`** — a no-op workflow triggered by
-   `pull_request_review` (`submitted`, `dismissed`). It runs with
-   `permissions: {}` and does nothing except complete.
-2. **`merge-guard-review.yml`** and **`merge-guard-merge.yml`** — triggered by
-   `workflow_run` on the relay (and on the review workflow respectively). A
-   `workflow_run` workflow executes the copy of the file that lives on the
-   repository's default branch, with the repository token, even when the
-   triggering event came from a pull request. That is the reason its writes are
-   trustworthy in practice.
+A new head needs its own approval when carry is off. Drafts remain pending.
+After a reopen or a return to ready state, the gate reads the current reviews.
+Dismissal withdraws approval. With `require_reviewed_head` enabled, editing an
+approval makes it unusable. A missing required check leaves the review pending.
+A failed check has its own status and blocks merge even if `review` is green.
 
-The two rules that follow from this:
+A pull request that closes during collection can receive a pending status.
+Once it disappears from the open list, its old commit can retain a historical
+status. The merger checks live open state, refs, approval and checks again.
 
-- **Nothing that runs on a pull request head may write.** The engine accepts
-  `workflow_run`, `schedule` and `pull_request_target` for `review`, and
-  `workflow_run` and `schedule` for queue merges. Explicit merges accept only
-  `repository_dispatch`. Neither accepts `workflow_dispatch`.
+- **Only the protected workflows write.** The shipped reviewer and queue
+  use `workflow_run` and `schedule`. They pass no `EVENT_HEAD`. The engine still
+  accepts `pull_request_target` for older review callers. Explicit merges accept
+  only `repository_dispatch`. Neither mode accepts `workflow_dispatch`.
   It also refuses `--apply` unless `GITHUB_REF` is `refs/heads/<policy
   base_branch>`, `GITHUB_REF_PROTECTED` is `true`, and `GITHUB_WORKFLOW_REF`
   names the policy's workflow file at that branch.

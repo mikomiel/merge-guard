@@ -1,16 +1,19 @@
-# .github/workflows/review-relay.yml — a no-op that makes review events
-# trusted. `pull_request_review` cannot run code with write permissions, so
-# it only wakes the workflows that can, through `workflow_run`.
+# This relay only wakes the publisher. It reads no pull request data.
+# Replace main with the policy base branch.
 name: review relay
 
 on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, closed]
   pull_request_review:
-    types: [submitted, dismissed]
+    types: [submitted, edited, dismissed]
 
 permissions: {}
 
 jobs:
   relay:
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - run: echo "review event relayed to the trusted merge-guard workflows"
+      - run: echo "Pull request or review event received"
