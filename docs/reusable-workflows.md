@@ -1,10 +1,12 @@
 # Reusable checks for public repositories
 
 Pin both workflows to a reviewed 40-character commit SHA. Give each caller
-only `contents: read`. Never pass secrets. The jobs run in the calling
-repository and check out the pull request head when available. Run them
-from unprivileged CI. Keep the caller, scanner settings and checker scripts
-under human review. See [GitHub's reusable workflow guide](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows).
+only `contents: read`. Never pass secrets. The scanner accepts `pull_request`
+and `push` events only. On a pull request it checks out GitHub's test merge
+and verifies the second parent equals the proposed head before scanning
+both revisions in history. The dependency job reads both refs from the PR
+event and requires no checkout. Keep the caller, scanner settings and
+checker scripts under human review. See [GitHub's reusable workflow guide](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows).
 
 ```yaml
 jobs:
@@ -38,8 +40,10 @@ Gitleaks configuration that extends the default rules with the narrow
 exception. It applies only to the raw blob scan. Retain the caller's
 positive and negative scanner controls.
 
-Alternatively, `allow-go-sum-blob-grammar: true` omits complete Go module
-checksum lines from the Gitleaks raw blob stream. The filter only applies
+Alternatively, `allow-go-sum-blob-grammar: true` omits Go module
+checksum lines with common module paths from the Gitleaks raw blob stream.
+It keeps unusual paths such as those containing `~` or consecutive dots in
+the scan. The filter only applies
 when every recorded path for the blob is a regular, non-executable
 `go.sum` file. A historical alias disables the filter. It checks syntax
 only. A substituted, well-formed checksum will also match. Leave the filter

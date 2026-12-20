@@ -38,10 +38,6 @@ def test_read_only_call_with_the_same_action_pins_as_checks(doc):
             assert step["uses"] in pins
             assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", step["uses"])
         assert "${{" not in step.get("run", "")
-    checkout = job["steps"][0]
-    assert checkout["uses"].startswith("actions/checkout@")
-    assert checkout["with"]["ref"] == "${{ github.event.pull_request.head.sha || github.sha }}"
-    assert checkout["with"]["persist-credentials"] is False
 
 
 def test_dependency_review_runs_on_prs_without_commenting():
@@ -49,7 +45,7 @@ def test_dependency_review_runs_on_prs_without_commenting():
     assert inputs["fail-on-severity"]["default"] == "low"
     job = DEPENDENCY["jobs"]["dependency-review"]
     assert job["if"] == "github.event_name == 'pull_request'"
-    step = job["steps"][-1]
+    step, = job["steps"]
     assert step["uses"].startswith("actions/dependency-review-action@")
     assert step["with"] == {
         "fail-on-severity": "${{ inputs.fail-on-severity }}", "comment-summary-in-pr": "never",
@@ -61,7 +57,12 @@ def test_full_clone_pinned_download_and_blob_only_options():
     assert set(inputs) == {"identifier-script", "blob-config", "allow-go-sum-blob-grammar"}
     assert inputs["allow-go-sum-blob-grammar"]["default"] is False
     assert SCAN["env"] == {key.upper().replace("-", "_"): "${{ inputs." + key + " }}" for key in inputs}
-    assert PUBLIC["jobs"]["public-content"]["steps"][0]["with"]["fetch-depth"] == 0
+    steps = PUBLIC["jobs"]["public-content"]["steps"]
+    checkout = steps[1]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"] == {"fetch-depth": 0, "persist-credentials": False}
+    assert steps[2]["if"] == "github.event_name == 'pull_request'"
+    assert steps[2]["env"] == {"PROPOSED_SHA": "${{ github.event.pull_request.head.sha }}"}
     assert "--is-shallow-repository" in RUN
     original = (WORKFLOWS / "checks.yml").read_text(encoding="utf-8")
     for pattern in (r"https://github.com/gitleaks/[^ ]+\.tar\.gz", r"[a-f0-9]{64}"):
@@ -71,6 +72,15 @@ def test_full_clone_pinned_download_and_blob_only_options():
     assert 'emit_blobs "$ALLOW_GO_SUM_BLOB_GRAMMAR" | "$tools/gitleaks" stdin' in RUN
     assert 'emit_blobs false | python3 -I -- "$IDENTIFIER_SCRIPT" --stdin' in RUN
     subprocess.run(["bash", "-n"], input=RUN, text=True, check=True)
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push", "pull_request_target", "workflow_run",
+                                   "issue_comment", "workflow_dispatch", ""])
+def test_caller_boundary_precedes_checkout(event):
+    guard = PUBLIC["jobs"]["public-content"]["steps"][0]["run"]
+    code = subprocess.run(["bash", "-c", guard], check=False, capture_output=True,
+                          env={"GITHUB_EVENT_NAME": event}).returncode
+    assert code == (0 if event in ("pull_request", "push") else 2)
 
 
 def test_input_validation_before_download(tmp_path):
@@ -94,7 +104,7 @@ def test_input_validation_before_download(tmp_path):
         assert check(bad) == 2, bad
 
 
-def test_only_canonical_lines_unique_to_regular_go_sum_blobs_can_be_filtered(tmp_path):
+def test_only_supported_lines_unique_to_regular_go_sum_blobs_can_be_filtered(tmp_path):
     program = RUN.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
     digest = base64.b64encode(hashlib.sha256(b"synthetic").digest())
     valid = b"example.com/mod/v2 v2.1.3 h1:" + digest
@@ -134,3 +144,15 @@ def test_only_canonical_lines_unique_to_regular_go_sum_blobs_can_be_filtered(tmp
     (tmp_path / "z-alias").unlink()
     git("commit", "-am", "retired alias")
     assert mod in emitted("true")
+
+    # A test merge must contain exactly the head the event named.
+    git("checkout", "-b", "proposal")
+    git("commit", "--allow-empty", "-m", "proposal")
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+    git("checkout", "main")
+    git("merge", "--no-ff", "-m", "test merge", "proposal")
+    verify = PUBLIC["jobs"]["public-content"]["steps"][2]["run"]
+    for sha in [head, "0" * 40, "", "HEAD^2"]:
+        result = subprocess.run(["bash", "-c", verify], cwd=tmp_path, check=False,
+                                env=dict(os.environ, PROPOSED_SHA=sha))
+        assert (result.returncode == 0) == (sha == head)
