@@ -42,10 +42,11 @@ Review changes to the caller itself, including which controls it selects.
 ## Go checksums in raw blobs
 
 Raw blobs have no filename. To allow one known public checksum, pass
-`blob-config: scripts/blob-scan.toml` under `with`. Supply a reviewed
-self-contained Gitleaks configuration that extends the built-in rules
-with the narrow exception. It applies only to the raw blob scan. Retain the
-caller's positive and negative scanner controls.
+`blob-config: scripts/blob-scan.toml` under `with`. Supply a reviewed,
+self-contained Gitleaks configuration. The `[extend]` table must contain
+only `useDefault = true`. The job rejects external configurations and disabled
+rules. Use a narrow exception for the raw blob scan. Retain the caller's
+positive and negative scanner controls.
 
 Alternatively, `allow-go-sum-blob-grammar: true` omits Go module
 checksum lines with common module paths from the Gitleaks raw blob stream.

@@ -107,14 +107,22 @@ def test_input_validation_before_download(repo):
     root, git, env = repo
     (root / "scripts").mkdir()
     checker = root / "scripts/check.py"
+    original = "[extend]\nuseDefault = true\n"
     checker.write_text("original")
+    controls_file = root / "scripts/blob.toml"
+    controls_file.write_text(original)
+    invalid = ['extend.path = ".gitleaks.toml"', "extend.useDefault = false",
+               "extend.useDefault = 1", original + 'disabledRules = ["generic-api-key"]',
+               'Extend.path = "other"\n' + original, '"extend.path" = "other"\n' + original]
+    for i, contents in enumerate(invalid):
+        (root / f"bad{i}.toml").write_text(contents)
     (root / "escape.py").symlink_to("scripts/check.py")
     git("add", ".")
     git("commit", "-m", "checks")
     validation = RUN.split("curl --fail", 1)[0]
 
     def check(path, grammar="false"):
-        controls = dict(env, IDENTIFIER_SCRIPT=path, BLOB_CONFIG=path, ALLOW_GO_SUM_BLOB_GRAMMAR=grammar)
+        controls = dict(env, IDENTIFIER_SCRIPT=path, BLOB_CONFIG="scripts/blob.toml" if path else "", ALLOW_GO_SUM_BLOB_GRAMMAR=grammar)
         return subprocess.run(["bash", "-c", validation], cwd=root, env=controls, check=False,
                               capture_output=True).returncode
 
@@ -124,9 +132,15 @@ def test_input_validation_before_download(repo):
                 "escape.py", "-c", "$(echo hi)", "scripts/x;y", "./scripts/check.py"):
         assert check(bad) == 2, bad
 
+    for i in range(len(invalid)):
+        bad_env = dict(env, BLOB_CONFIG=f"bad{i}.toml")
+        result = subprocess.run(["bash", "-c", validation], cwd=root, env=bad_env, check=False, capture_output=True)
+        assert result.returncode == 1 and b"must extend only" in result.stderr
+
     base = git("rev-parse", "HEAD")
     git("checkout", "-b", "proposal")
     checker.write_text("changed")
+    controls_file.write_text("changed")
     git("commit", "-am", "change controls")
     head = git("rev-parse", "HEAD")
     git("checkout", "main")
@@ -137,9 +151,9 @@ def test_input_validation_before_download(repo):
                                 env=dict(env, BASE_SHA=first, PROPOSED_SHA=second))
         assert (result.returncode == 0) == (first == base and second == head)
     env.update(GITHUB_EVENT_NAME="pull_request", IDENTIFIER_SCRIPT="scripts/check.py",
-               BLOB_CONFIG="scripts/check.py")
+               BLOB_CONFIG="scripts/blob.toml")
     inspect = validation + 'cat "$tools/check.py" "$tools/blobs.toml"'
-    assert subprocess.check_output(["bash", "-c", inspect], cwd=root, env=env) == b"originaloriginal"
+    assert subprocess.check_output(["bash", "-c", inspect], cwd=root, env=env) == b"original" + original.encode()
 
 
 def test_checkout_cannot_suppress_scans(repo):

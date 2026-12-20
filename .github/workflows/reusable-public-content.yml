@@ -78,6 +78,19 @@ jobs:
           }
           copy_control "$IDENTIFIER_SCRIPT" check.py
           copy_control "$BLOB_CONFIG" blobs.toml
+          if [[ -n "$BLOB_CONFIG" ]]; then
+            # A relative extension would resolve in the untrusted checkout.
+            python3 -I - "$tools/blobs.toml" <<'CONFIG'
+          import sys, tomllib
+          with open(sys.argv[1], "rb") as source:
+              config = tomllib.load(source)
+          extend = config.pop("extend", {})
+          if (not isinstance(extend, dict) or set(extend) != {"useDefault"} or
+                  extend["useDefault"] is not True or
+                  any(key.split(".")[0].casefold() == "extend" for key in config)):
+              sys.exit("blob-config must extend only the built-in rules")
+          CONFIG
+          fi
           mkdir "$tools/empty"
           printf '[extend]\nuseDefault = true\n' > "$tools/default.toml"
           curl --fail --location --silent --show-error --max-time 60 --max-filesize 33554432 \
