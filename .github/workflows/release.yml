@@ -1,0 +1,34 @@
+# Publishes the release of one tag. release-please creates the tag and a draft
+# release when a person merges the release pull request: that merge is the consent.
+# A manual run on the tag continues a release that failed halfway.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # `$/` is this repository at the tagged commit. A consumer pins a commit SHA.
+      - uses: $/actions/release-verify
+
+  finalize:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: $/actions/release-finalize

@@ -1,0 +1,10 @@
+name: release-finalize
+description: Publish the draft GitHub Release of the tag of this run, as the last step of a release.
+runs:
+  using: composite
+  steps:
+    - name: Publish the draft and check the published release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 -I "$GITHUB_ACTION_PATH/release_finalize.py"
