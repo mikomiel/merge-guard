@@ -97,8 +97,8 @@ If only a maintainer's approval qualifies, the gate is green and the merge run r
 publishes `review_snapshot_unavailable` for the head of the pull request that it
 could not read, so that head keeps no old green. The other heads get their verdict.
 In a `merge` run the code is the `reason` of that pull request in the JSON output.
-The run exits 1 only when it merged nothing, or, without `--apply`, when no pull
-request is eligible.
+[A pull request that cannot be read](cli.md#a-pull-request-that-cannot-be-read) says when
+that run exits 1.
 
 **Cause.** With `require_reviewed_head` on, the gate reads the body and the edit
 time of each review from GitHub's GraphQL API. The run fails when that read does

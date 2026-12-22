@@ -92,7 +92,7 @@ one that it would merge.
 - Change:
   - Take the first entry with `eligible: true`. That is the one that `merge --apply` takes.
   - Expect exit 1 when the base branch cannot be read, also when an older pull request is
-    eligible. The decisions are still in `result`.
+    eligible. The decisions are still in `result`. Only an explicit request gives none.
   - The run makes more requests: see [the dry run of a merge](cli.md#the-dry-run-of-a-merge).
 
 ### From 0.4.0 or 0.5.0 to 0.6.0
