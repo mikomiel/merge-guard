@@ -71,6 +71,11 @@ def test_a_dry_run_never_claims_a_merge(tmp_path):
     assert _run(tmp_path, envelope) == (0, "merged=false\n")
 
 
+def test_a_refusal_never_reports_a_merge(tmp_path):
+    refusal = {"mode": "merge", "apply": True, "result": None, "error": "github_api_failed"}
+    assert _run(tmp_path, refusal) == (0, "merged=false\n")
+
+
 def test_an_unreadable_envelope_fails_closed_without_writing_an_output(tmp_path):
     output = tmp_path / "output"
     output.write_text("", encoding="utf-8")

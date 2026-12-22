@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import subprocess
 import urllib.error
 
@@ -177,7 +178,23 @@ def test_a_refusal_keeps_its_line_and_the_detail_follows(monkeypatch, tmp_path, 
     monkeypatch.setattr(cli, "read_policy", lambda path: policy())
     monkeypatch.setattr(cli, "run_review", failed)
     assert cli.main(["status", "--forge", "github"]) == cli.EXIT_OPERATIONAL
-    assert capsys.readouterr() == ("", f"merge_guard_refused: {error}\n{second}")
+    out, err = capsys.readouterr()
+    assert err == f"merge_guard_refused: {error}\n{second}"
+    assert json.loads(out) == {"mode": "status", "apply": False, "result": None, "error": str(error),
+                               **getattr(error, "detail", {})}
+
+
+@pytest.mark.parametrize("mode", [["status"], ["review"], ["merge"], ["batch"], ["explain", "--pr", "1"]])
+def test_a_refusal_never_holds_the_answer_of_the_forge_or_a_token(monkeypatch, capsys, mode):
+    monkeypatch.setenv("GH_TOKEN", "secret-value")
+    monkeypatch.setattr(cli, "read_policy", lambda path: policy())
+    monkeypatch.setattr(subprocess, "run", lambda command, **_: subprocess.CompletedProcess(
+        command, 1, '{"message": "secret-value"}', "gh: secret-value (HTTP 403)\n"))
+    assert cli.main([*mode, "--forge", "github"]) == cli.EXIT_OPERATIONAL
+    out, err = capsys.readouterr()
+    assert json.loads(out) == {"mode": mode[0], "apply": False, "result": None,
+                               "error": "github_api_failed", "error_class": "http_error", "http_status": 403}
+    assert "secret-value" not in out + err
 
 
 # A forge that does not answer --------------------------------------------------------

@@ -59,8 +59,7 @@ python3 scripts/merge_guard.py doctor [--text] [--policy PATH] [--forge github]
   head; the merge then refuses `required_check_run_missing`. A run that exists
   but is red or still running stays the `checks` context's signal.
 - `--json` is accepted explicitly for scripted callers. It changes nothing:
-  JSON is the only stdout format on a completed run, except for `--text` with
-  `explain` or `doctor`.
+  JSON is the only stdout format, except for `--text` with `explain` or `doctor`.
 - `--forge github` or `--forge forgejo` names the forge when the policy file
   does not. A run that names no forge is refused with `policy_forge_missing`,
   exit 2. See [The forge](#the-forge).
@@ -75,20 +74,30 @@ python3 scripts/merge_guard.py doctor [--text] [--policy PATH] [--forge github]
 
 ## Output
 
-stdout is one JSON object on a completed run:
+stdout is one JSON object, for a completed run and for a refusal:
 
 ```json
 {"mode": "<mode>", "apply": false, "result": {"heads": {"<sha>": ["pending", "<reason>"]}}}
 ```
 
-The exceptions: `--version`, `--help`, `explain --text` and `doctor --text` print
-text, and a refusal prints no stdout object — the refusal line goes to stderr. An
-`explain` run that fails on a read of its pull request, and a `merge` run that fails
-after it made its decisions, exit 1 and print both: the refusal, and the object with every
-blocker or decision and one more key, `error`, which holds the code of the refusal, with its
-[detail](#detail-of-a-failed-request). An explicit request prints that object only when
-the merge call failed: after a failed read it prints the refusal alone. A read that
-fails in `doctor` is part of its result, so that run exits 0.
+**The exit code says whether the run completed. An object on stdout does not.** A refusal
+exits 1 or 2, prints its line on stderr, and prints the object with one more key, `error`:
+
+```json
+{"mode": "<mode>", "apply": false, "result": null, "error": "github_api_failed", "error_class": "http_error", "http_status": 403}
+```
+
+- `error` holds the text of the refusal line without `merge_guard_refused: `, and a failed
+  request adds its [detail](#detail-of-a-failed-request).
+- `result` is `null` when the run made no result. An `explain` run that fails on a read of
+  its pull request, and a `merge` run that fails after it made its decisions, keep every
+  blocker or decision in `result`. An explicit request keeps its decision only when the
+  merge call failed.
+- A read that fails in `doctor` is part of its result, so that run exits 0.
+
+The exceptions: `--version`, `--help`, `explain --text` and `doctor --text` print text. A
+refusal with `--text` prints nothing on stdout, unless `explain` already found blockers.
+Wrong command-line arguments print the usage on stderr and no object, exit 2.
 
 - `status` and `review` return `result.heads`: a map from head SHA to a
   `[state, reason]` pair.

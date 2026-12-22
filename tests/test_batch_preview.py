@@ -198,7 +198,8 @@ def test_the_command_prints_one_object_and_never_builds_a_writer(monkeypatch, tm
 
 def test_apply_is_refused_before_anything_is_read(monkeypatch, tmp_path, capsys):
     assert command(monkeypatch, tmp_path, capsys, None, "--apply") == (
-        cli.EXIT_UNUSABLE, None, "merge_guard_refused: batch_is_read_only\n", [])
+        cli.EXIT_UNUSABLE, {"mode": "batch", "apply": True, "result": None, "error": "batch_is_read_only"},
+        "merge_guard_refused: batch_is_read_only\n", [])
 
 
 @pytest.mark.parametrize("broken", [("pull", 1, DOWN), ("pull", 2, DOWN), ("reviews", 2, DOWN)])

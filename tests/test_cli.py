@@ -81,7 +81,10 @@ def test_apply_outside_a_trusted_context_is_refused(monkeypatch, policy_file, ca
     monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
     code = cli.main(["review", "--apply", "--policy", str(policy_file)])
     assert code == cli.EXIT_UNUSABLE
-    assert "write_refused_outside_trusted_workflow" in capsys.readouterr().err
+    out, err = capsys.readouterr()
+    assert err == "write_refused_outside_trusted_workflow\n"
+    assert json.loads(out) == {"mode": "review", "apply": True, "result": None,
+                               "error": "write_refused_outside_trusted_workflow"}
 
 
 def test_an_operational_failure_exits_1(monkeypatch, policy_file, capsys):
@@ -101,6 +104,35 @@ def test_an_unknown_policy_field_is_refused(tmp_path, capsys):
     code = cli.main(["status", "--policy", str(path)])
     assert code == cli.EXIT_UNUSABLE
     assert "policy_unknown_field" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("content", "flags", "error"), [
+    (None, [], "[Errno 2] No such file or directory: '{path}'"),
+    (b"\xff", [], "policy_not_utf8"),
+    (b"version = 1", [], "policy_unknown_field: version"),
+    (POLICY.replace('forge = "github"', "").encode(), [], "policy_forge_missing"),
+    (POLICY.replace('"github"', '"forgejo"').encode(), ["--apply"], "forgejo_write_unsupported"),
+    (POLICY.replace('"github"', '"forgejo"').encode(), [], "forgejo_url_missing")])
+def test_each_unusable_input_is_an_object_and_a_line(monkeypatch, tmp_path, capsys, content, flags, error):
+    for name in ("FORGEJO_URL", "FORGEJO_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    path = tmp_path / "policy.toml"
+    if content is not None:
+        path.write_bytes(content)
+    error = error.format(path=path)
+    assert cli.main(["merge", "--policy", str(path), *flags]) == cli.EXIT_UNUSABLE
+    out, err = capsys.readouterr()
+    assert err == f"merge_guard_refused: {error}\n"
+    assert json.loads(out) == {"mode": "merge", "apply": bool(flags), "result": None, "error": error}
+
+
+@pytest.mark.parametrize("argv", [[], ["nosuch"], ["status", "--text"], ["explain"]])
+def test_wrong_arguments_print_the_usage_and_no_object(capsys, argv):
+    with pytest.raises(SystemExit) as raised:
+        cli.main(argv)
+    out, err = capsys.readouterr()
+    assert (raised.value.code, out) == (cli.EXIT_UNUSABLE, "")
+    assert err.startswith("usage: merge-guard ")
 
 
 def test_json_flag_changes_nothing(monkeypatch, policy_file, capsys):

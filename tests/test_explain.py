@@ -188,8 +188,11 @@ def test_a_failed_read_exits_one_and_still_prints_the_blockers(command):
 
 
 def test_apply_is_refused_before_anything_is_read(command):
-    assert command(None, "--pr", "1", "--apply") == (
-        cli.EXIT_UNUSABLE, "", "merge_guard_refused: explain_is_read_only\n")
+    refusal = "merge_guard_refused: explain_is_read_only\n"
+    code, out, err = command(None, "--pr", "1", "--apply")
+    assert (code, json.loads(out), err) == (cli.EXIT_UNUSABLE, {
+        "mode": "explain", "apply": True, "result": None, "error": "explain_is_read_only"}, refusal)
+    assert command(None, "--pr", "1", "--apply", "--text") == (cli.EXIT_UNUSABLE, "", refusal)
 
 
 @pytest.mark.parametrize(("mode", "flags"), [
