@@ -9,7 +9,9 @@ so the rules themselves carry no private names.
 Estate-specific names (client names, internal domains that look public, host
 aliases) must not be committed here either. Put them, one regular expression
 per line, in `.estate-identifiers` at the repository root, or name that file
-with `ESTATE_IDENTIFIERS`. The file is git-ignored on purpose.
+with `ESTATE_IDENTIFIERS`. The file is git-ignored on purpose. The default file
+is optional; a file that the variable names must exist. Each run prints how many
+of these rules it loaded.
 
 Matching text is never printed: the report names the file, the line and the
 rule, so a CI log cannot become the leak it is trying to prevent.
@@ -34,7 +36,7 @@ SKIP_SUFFIXES = {
 
 RULES: list[tuple[str, re.Pattern[str]]] = [
     ("private-ipv4", re.compile(r"\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b")),
-    ("estate-absolute-path", re.compile(r"/(?:opt|srv|home)/[A-Za-z0-9._-]+/")),
+    ("estate-absolute-path", re.compile(r"/(?:opt|srv|home|Users)/[._-]*[A-Za-z0-9]")),
     ("container-number", re.compile(r"\bCT\d{2,4}\b")),
     ("internal-hostname", re.compile(r"\b[a-z0-9][a-z0-9-]*\.(?:internal|intranet|lan)\b")),
     ("private-key-block", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
@@ -49,6 +51,9 @@ def extra_rules() -> list[tuple[str, re.Pattern[str]]]:
     name = os.environ.get("ESTATE_IDENTIFIERS", ".estate-identifiers")
     path = Path(name)
     if not path.is_file():
+        if "ESTATE_IDENTIFIERS" in os.environ:
+            print("ESTATE_IDENTIFIERS does not name a readable file", file=sys.stderr)
+            raise SystemExit(2)
         return []
     rules: list[tuple[str, re.Pattern[str]]] = []
     for index, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
@@ -87,6 +92,11 @@ def tracked_files() -> list[Path]:
     ]
 
 
+def decode(data: bytes) -> str:
+    """Drop NUL bytes, so that the rules also match UTF-16 text."""
+    return data.replace(b"\0", b"").decode("utf-8", errors="replace")
+
+
 def scan_lines(
     lines: Iterable[str], source: str | Path, rules: list[tuple[str, re.Pattern[str]]]
 ) -> int:
@@ -105,10 +115,10 @@ def scan_tracked_files(rules: list[tuple[str, re.Pattern[str]]]) -> int:
         if path.suffix.lower() in SKIP_SUFFIXES or set(path.parts) & SKIP_DIRS:
             continue
         try:
-            text = path.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
+            data = path.read_bytes()
+        except OSError:
             continue
-        findings += scan_lines(text.splitlines(), path, rules)
+        findings += scan_lines(decode(data).splitlines(), path, rules)
     return findings
 
 
@@ -117,9 +127,11 @@ def main() -> int:
     if args not in ([], ["--stdin"]):
         print("usage: check_estate_identifiers.py [--stdin]", file=sys.stderr)
         return 2
-    rules = RULES + extra_rules()
+    private = extra_rules()
+    print(f"{len(private)} private rule(s) loaded")
+    rules = RULES + private
     if args:
-        lines = (line.decode("utf-8", errors="replace") for line in sys.stdin.buffer)
+        lines = map(decode, sys.stdin.buffer)
         findings = scan_lines(lines, "stdin", rules)
     else:
         findings = scan_tracked_files(rules)
