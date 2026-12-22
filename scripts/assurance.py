@@ -536,7 +536,8 @@ def main(stdin: Iterable[str], argv: Sequence[str] = ()) -> int:
         rules = load_rules(argv[1])
     except RulesUnusable as exc:
         return _refuse(exc)
-    paths = [line.strip() for line in stdin if line.strip()]
+    # Only the line ending is cut: white space at either end is part of the name.
+    paths = [line.removesuffix("\n").removesuffix("\r") for line in stdin if line.strip()]
     try:
         rows = c1_path_rules_by_path(paths, rules=rules)
     except PathQuoted as exc:

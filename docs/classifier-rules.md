@@ -85,7 +85,9 @@ each rule that each path matches: the rule id, a tab and the path. `--rules FILE
 is required, and it is the only argument the script accepts. Without it the
 script prints the refusal below, prints no rows and exits 2. Any other argument
 prints the usage line `usage: assurance.py --rules FILE < changed-paths` and
-exits 2.
+exits 2. Only the line ending (`\n` or `\r\n`) is cut from a line, because white
+space at either end is part of the name; a line of nothing but white space is
+skipped.
 
 A file that cannot be used prints `merge_guard_refused: <reason>` on stderr,
 prints no rows and exits 2, like the other refusals of this project

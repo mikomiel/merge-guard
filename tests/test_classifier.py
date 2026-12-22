@@ -592,9 +592,18 @@ class EntryPointTests(unittest.TestCase):
         ])
 
     def test_blank_lines_and_whitespace_are_not_paths(self):
-        status, rows = self._run(["\n", "  \n", "README.md\n"])
+        status, rows = self._run(["\n", "\r\n", "  \n", "README.md\n"])
         self.assertEqual(status, 0)
         self.assertEqual(rows, [])
+
+    def test_only_the_line_ending_is_cut_from_a_path(self):
+        """A trailing space is part of the name: ``notes.md `` does not end in ``.md``,
+        so the rule's suffix exemption does not apply to it."""
+        for line in ("infra/notes.md \n", "infra/notes.md \r\n", "infra/notes.md "):
+            with self.subTest(line=line):
+                status, rows = self._run([line])
+                self.assertEqual(status, 0)
+                self.assertEqual(rows, ["C1-AUTOMATION-RUNTIME\tinfra/notes.md "])
 
     def test_every_matching_rule_is_printed_for_one_path(self):
         status, rows = self._run(["shared/scripts/gate/ci.py\n"])
