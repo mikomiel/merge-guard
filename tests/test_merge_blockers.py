@@ -54,11 +54,12 @@ BREAK = {
     "untrusted_review_status": lambda d: d["statuses"][0].update(creator=None),
     "additional_status_not_green": lambda d: d["statuses"][1].update(state="failure"),
     "sensitive_paths": lambda d: d["comparison"]["files"][0].update(filename="setup.py"),
+    "pull_text_unusable": lambda d: d["pr"].update(title=""),
 }
 CHECKS = [code for code in BREAK if "check" in code or "status" in code]
 #: A blocked head names its checks before its mergeability.
 BLOCKED_ORDER = ["pull_not_ready", *CHECKS, "mergeability_not_clean", "changes_requested",
-                 "sensitive_paths"]
+                 "sensitive_paths", "pull_text_unusable"]
 COMBINATIONS = list(chain.from_iterable(combinations(BREAK, n) for n in range(len(BREAK) + 1)))
 
 

@@ -12,7 +12,8 @@ the engine's own validation refuses it with the shared code.
 Records:
 
 - pull listing entry: ``number``, ``head.sha``.
-- pull: ``number``, ``state`` (``open`` or ``closed``), ``draft``,
+- pull: ``number``, ``state`` (``open`` or ``closed``), ``draft``, ``title``,
+  ``body`` (the raw Markdown of the description, or None when it is empty),
   ``mergeable``, ``mergeable_state`` (``clean`` is the only state that can
   merge), ``changed_files``, ``merged``, ``merge_commit_sha``, ``base.ref``,
   ``base.sha``, ``base.repo.full_name``, ``head.sha``, ``user.login``.
@@ -144,8 +145,11 @@ class Forge(Protocol):
         """Write the gate status unless the newest one already says this."""
         ...
 
-    def merge(self, number: int, sha: str) -> None:
-        """Merge exactly ``sha`` or raise; ``MergeLanded`` when only the re-read failed."""
+    def merge(self, number: int, sha: str, title: str, message: str) -> None:
+        """Squash exactly ``sha`` or raise; ``MergeLanded`` when only the re-read failed.
+
+        ``title`` and ``message`` are the text of the commit. Only GitHub gets them.
+        """
         ...
 
     def comment(self, number: int, body: str) -> None:

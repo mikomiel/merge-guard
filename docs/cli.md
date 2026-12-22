@@ -103,6 +103,7 @@ Wrong command-line arguments print the usage on stderr and no object, exit 2.
 - `status` and `review` return `result.heads`: a map from head SHA to a
   `[state, reason]` pair.
 - `merge` returns a list of `{number, head, eligible, merged, reason?, merge_error?, merge_unproven?, error_class?, http_status?, mergeability?, issues_closed?, issues_unclosed?, issues_unread?}`.
+  [The squash commit](#the-squash-commit) says what the merge writes.
   Explicit requests never issue separate writes to close issues. In queue mode,
   after a proven merge the engine asks the forge which issues the pull request
   closes (`closingIssuesReferences`, the forge's own parse of the body) and closes
@@ -115,7 +116,8 @@ Wrong command-line arguments print the usage on stderr and no object, exit 2.
 - `batch` returns one object: see [The batch preview](#the-batch-preview).
 - `explain` returns one object: see [Why a pull request does not merge](#why-a-pull-request-does-not-merge).
 - `doctor` returns one object: see [The setup check](#the-setup-check).
-- `apply` is the flag the run used. `status`, `batch`, `explain` and `doctor` always report `false`.
+- `apply` is the flag of the command line. A completed `status`, `batch`, `explain` or
+  `doctor` run always reports `false`. Their refusal of `--apply` reports `true`.
 
 Refusals go to stderr, one line each: `merge_guard_refused: <code>` for an
 unusable input or a failed operation (a failed request adds [a second
@@ -167,6 +169,28 @@ than one that waits for a review. These cases add to that: one read for each per
 decisive review, two for an approval of an older head, one when a check name is in several
 suites, one when GitHub still computes the mergeability, and more pages for a list over
 100 entries.
+
+## The squash commit
+
+On GitHub, `merge` writes the text of the commit itself. Your repository settings for
+the default squash message have no effect on it.
+
+- The title is the title of the pull request on one line, and its number: `fix: a typo (#12)`.
+- The message is the description of the pull request, with LF line ends, without blank
+  lines at the start and without any white space at the end.
+- A line that starts with `Co-authored-by:` is left out, in any letter case and also in
+  a code block. Spaces before the name or before the colon do not keep it. All other
+  text stays, for example `Closes #3`, a footer such as
+  `BREAKING CHANGE:`, and an HTML comment. The messages of the commits on the branch
+  are not used.
+- For an empty description the gate sends an empty message. What GitHub writes then was
+  not tested.
+- A long description is sent whole. When GitHub refuses it, that is
+  [a merge call that fails](#a-merge-call-that-fails). The output never holds the text.
+- The text comes from the read that the decision used. A later edit has no effect.
+
+[Explicit requests](trusted-relay.md#explicit-requests) get the same text. The proof
+after a merge covers the head and the merge commit, not the text.
 
 ## A merge call that fails
 
@@ -256,7 +280,7 @@ for at most three pull requests in one run.
 - The review gives one blocker at a time: a change request hides a missing approval.
 - When a read fails, the run exits 1 and prints the object with `error`. Blockers
   behind that read are then not visible. If the list of pull requests cannot be
-  read, there is only the refusal line.
+  read, `result` is `null`, so the object names no blocker.
 - `eligible` does not promise that the next run merges it: the oldest eligible pull
   request goes first. `request_sender_id` has no effect here, but a merge then needs
   a request.

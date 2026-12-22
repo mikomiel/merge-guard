@@ -54,6 +54,7 @@ A status `success` is not in this table.
 | `additional_status_not_green` | Decision | Another commit status is not `success` | Wait for that system, or fix the failure |
 | `configured_reviewer_required_for_automerge` | Decision | Only a maintainer approved. An unattended merge needs the configured reviewer | Request that reviewer's approval, or a person merges |
 | `sensitive_paths` | Decision | A changed path, old or new, is not in `[paths].ordinary` | A person reviews and merges. This is the rule, not a fault |
+| `pull_text_unusable` | Decision | The forge gave no title, or a description that is not text, so the gate cannot write the [squash commit](cli.md#the-squash-commit) | Run again. If it repeats, correct the title, or a person merges |
 | `head_is_behind_base` | Decision | The head does not contain the base commit | Update the branch from the base branch |
 | `comparison_not_ahead`, `comparison_base_mismatch` | Decision | The comparison is not of commits ahead of the current base | Update the branch, then run again |
 | `incomplete_changed_files`, `invalid_changed_file_count`, `invalid_changed_path` | Decision | The list of changed files is incomplete or has an entry that the gate cannot judge | A person reviews and merges, or make the change smaller |

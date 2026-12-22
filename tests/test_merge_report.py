@@ -30,8 +30,8 @@ class Merging(Several):
         super().__init__(heads, **kwargs)
         self.failures = failures or {}
 
-    def merge(self, number, sha):
-        super().merge(number, sha)
+    def merge(self, number, sha, title, message):
+        super().merge(number, sha, title, message)
         if number in self.failures:
             error, after = self.failures[number]
             self.broken[number] = ("pull", 1, after)
@@ -206,10 +206,10 @@ def adapter(forge, answer=None):
     ("github", {"merge_commit_sha": "8" * 40})])
 def test_a_read_that_contradicts_the_merge_is_not_reported_as_landed(forge, change):
     api = adapter(forge)
-    api.merge(1, HEAD)  # the unchanged answer proves the merge
+    api.merge(1, HEAD, "title", "")  # the unchanged answer proves the merge
     api.pull = lambda number: {**merged_pull(number, HEAD), **change}
     with pytest.raises(runner.ApiError, match="^merge_postcondition_unproven$") as caught:
-        api.merge(1, HEAD)
+        api.merge(1, HEAD, "title", "")
     assert type(caught.value) is runner.ApiError
 
 
@@ -217,7 +217,7 @@ def test_a_read_that_contradicts_the_merge_is_not_reported_as_landed(forge, chan
     {"merged": False, "sha": MERGE}, {"sha": MERGE}, {"merged": True}, ["merged"]])
 def test_an_answer_that_does_not_confirm_the_merge_is_not_reported_as_landed(answer):
     with pytest.raises(runner.ApiError, match="^merge_not_confirmed$") as caught:
-        adapter("github", answer).merge(1, HEAD)
+        adapter("github", answer).merge(1, HEAD, "title", "")
     assert type(caught.value) is runner.ApiError
 
 
@@ -232,7 +232,7 @@ def test_an_adapter_says_when_only_the_read_after_a_merge_failed(forge, after):
     api.pull = read
     with pytest.raises(MergeLanded, match="merge_postcondition_unproven" if after is None
                        else "read_failed"):
-        api.merge(1, HEAD)
+        api.merge(1, HEAD, "title", "")
 
 
 @pytest.mark.parametrize(("stderr", "status"), [

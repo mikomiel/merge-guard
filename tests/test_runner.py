@@ -12,6 +12,7 @@ HEAD = "a" * 40
 BASE = "b" * 40
 OTHER = "d" * 40
 MERGE = "e" * 40
+TITLE = "docs: explain the limits"
 REVIEWER_ID = 42
 COMMITTED_AT = "2026-11-11T07:29:06Z"
 
@@ -35,7 +36,7 @@ def pull(number=1, head=HEAD, mergeable=True, draft=False, state="open", body=No
     return {"number": number, "state": state, "draft": draft, "mergeable": mergeable,
             "mergeable_state": "clean" if mergeable else "dirty", "changed_files": 1,
             "base": {"ref": "main", "sha": BASE, "repo": {"full_name": "o/r"}},
-            "head": {"sha": head}, "body": body, "user": {"login": "author"}}
+            "head": {"sha": head}, "title": TITLE, "body": body, "user": {"login": "author"}}
 
 
 def check():
@@ -57,6 +58,7 @@ class Fake:
         self.permission = permission or {"user": {"id": 99}, "permission": "write"}
         self.published = []
         self.merged = []
+        self.texts = []
         self.issues = issues if issues is not None else {}
         self.close_fails = close_fails
         self.closed = []
@@ -104,8 +106,9 @@ class Fake:
             raise runner.ApiError("github_api_failed")
         self.published.append((sha, state, description))
 
-    def merge(self, number, sha):
+    def merge(self, number, sha, title, message):
         self.merged.append((number, sha))
+        self.texts.append((title, message))
 
     def closing_issues(self, number):
         return list(self.closing)
@@ -312,12 +315,12 @@ def test_merge_postcondition_checks_the_put_and_the_re_read():
     api.request = lambda path, method="GET", body=None: {"merged": True, "sha": MERGE}
     api.pull = lambda number: {"merged": True, "state": "closed",
                                "head": {"sha": HEAD}, "merge_commit_sha": MERGE}
-    api.merge(1, HEAD)
+    api.merge(1, HEAD, "title", "")
 
     api.pull = lambda number: {"merged": True, "state": "closed",
                                "head": {"sha": HEAD}, "merge_commit_sha": "f" * 40}
     with pytest.raises(runner.ApiError):
-        api.merge(1, HEAD)
+        api.merge(1, HEAD, "title", "")
 
 
 def test_maintainer_ids_binds_the_permission_to_the_reviewer_id():

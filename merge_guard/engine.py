@@ -534,9 +534,11 @@ def _landed(api: Forge, number: int, head: str, policy: mg.Policy,
                     and isinstance(now, dict) and now.get("sha") == head) else None
 
 
-def _merge(api: Forge, decision: dict[str, Any], policy: mg.Policy,
+def _merge(api: Forge, decision: dict[str, Any], current: dict[str, Any], policy: mg.Policy,
            counts: Counter[str]) -> ApiError | None:
     """Merge, and record what is proven. The error comes back unless the merge landed.
+
+    The text of the commit comes from ``current``, the read that the decision used.
 
     Only an answer that refuses the request, together with a pull request that is
     not merged, proves that nothing lands: after a lost answer or a server error
@@ -544,7 +546,7 @@ def _merge(api: Forge, decision: dict[str, Any], policy: mg.Policy,
     """
     number, head = decision["number"], decision["head"]
     try:
-        api.merge(number, head)
+        api.merge(number, head, *mg.squash_message(current))
     except ApiError as exc:
         decision.update(exc.detail)
         landed = (True if isinstance(exc, MergeLanded)
@@ -687,7 +689,7 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
         if eligible and apply:
             if request:
                 request.confirm(api, policy)
-            error = _merge(api, decision, policy, queue.counts)
+            error = _merge(api, decision, current, policy, queue.counts)
             if error is not None:
                 errors.append(error)
                 if request or decision.get("merge_unproven"):

@@ -9,9 +9,8 @@ from __future__ import annotations
 
 from . import engine, policy
 
-#: The source version. Release-please owns this value once the release workflow
-#: (D13) lands; until then a release tag is set by hand and this value moves
-#: with it.
+#: The source version. Release Please owns this value: its release pull request
+#: changes it.
 __version__ = "0.7.0"
 
 __all__ = ["__version__", "engine", "policy"]
