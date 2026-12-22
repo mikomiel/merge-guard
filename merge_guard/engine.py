@@ -24,7 +24,7 @@ from typing import Any
 
 from . import dispatch
 from . import policy as mg
-from .forge import ApiError, Forge
+from .forge import ApiError, Forge, MergeLanded
 from .github import GitHub  # noqa: F401 -- importable from here, as before the port
 
 SAFE_LOGIN = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")
@@ -236,7 +236,7 @@ def _deep_read(api: Forge, number: Any, heads: list[str], policy: mg.Policy,
 def collect_reviews(api: Forge, known_heads: set[str] | Counter[str], policy: mg.Policy,
                     request: dispatch.Request | None = None,
                     unread: list[Unread] | None = None) -> list[dict[str, Any]]:
-    """List first (recording every head), then deep-read each open pull.
+    """List first (recording every head), then deep-read each open pull, oldest first.
 
     A pull request that cannot be read goes to ``unread`` and the others are
     still read. Without that list, the first failure ends the collection. A
@@ -258,6 +258,9 @@ def collect_reviews(api: Forge, known_heads: set[str] | Counter[str], policy: mg
         if not mg.valid_sha(head):
             raise ApiError(f"{forge}_pull_listing_head_unusable")
         known_heads.update([head])
+    # The adapters read every page first, so this is the order of the whole list.
+    listing = sorted(listing, key=lambda entry: (
+        entry["number"] if type(entry.get("number")) is int else float("inf")))
     if request:
         # Preserve the shared-head refusal without deep-reading unrelated pulls.
         listing = [entry for entry in listing if entry["head"]["sha"] == request.head]
@@ -415,12 +418,58 @@ def _decide(api: Forge, current: dict[str, Any], policy: mg.Policy) -> tuple[boo
         maintainers, policy, carried)
 
 
-def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]]:
-    """Merge at most one eligible pull request, and say why each other one was not.
+class MergeRunFailed(ApiError):
+    """The first error of a merge run that landed nothing, with every decision."""
 
-    A pull request that cannot be read gets the error code as its reason, and the
-    run goes on. When no pull request is eligible, the first such error ends the
-    run. An explicit request has one target, so there every error ends the run.
+    def __init__(self, code: str, decisions: list[dict[str, Any]]) -> None:
+        super().__init__(code)
+        self.decisions = decisions
+
+
+def _landed(api: Forge, number: int, head: str) -> bool | None:
+    """Whether the pull request is merged at this head, or None when that is unknown."""
+    try:
+        pr = _read_pull(api, number)
+    except (ApiError, mg.Unusable):
+        return None
+    if pr.get("merged") is False:
+        return False
+    now = pr.get("head")
+    return True if (pr.get("merged") is True and pr.get("state") == "closed"
+                    and isinstance(now, dict) and now.get("sha") == head) else None
+
+
+def _merge(api: Forge, decision: dict[str, Any]) -> ApiError | None:
+    """Merge, and record what is proven. The error comes back unless the merge landed.
+
+    Only an answer that refuses the request, together with a pull request that is
+    not merged, proves that nothing lands: after a lost answer or a server error
+    the forge can still complete the merge.
+    """
+    number, head = decision["number"], decision["head"]
+    try:
+        api.merge(number, head)
+    except ApiError as exc:
+        landed = True if isinstance(exc, MergeLanded) else _landed(api, number, head)
+        if landed is not True:
+            decision["reason"] = str(exc)
+            refused = exc.status is not None and 400 <= exc.status < 500 and exc.status != 408
+            if landed is None or not refused:
+                decision["merge_unproven"] = True
+            return exc
+        decision["merge_error"] = str(exc)
+    decision["merged"] = True
+    return None
+
+
+def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]]:
+    """Merge the oldest eligible pull request, and say why each other one was not.
+
+    A pull request that cannot be read, or whose merge the forge refused, gets the
+    error code as its reason, and the run goes on. A merge that may have landed
+    stops it, because the base may have moved. When nothing landed (in a dry run:
+    when nothing is eligible), the first such error ends the run. An explicit
+    request has one target, so there every error ends the run.
     """
     request = None
     if policy.request_sender_id is not None:
@@ -471,8 +520,12 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
         if eligible and apply:
             if request:
                 request.confirm(api, policy)
-            api.merge(number, head)
-            decision["merged"] = True
+            error = _merge(api, decision)
+            if error is not None:
+                errors.append(error)
+                if request or decision.get("merge_unproven"):
+                    break
+                continue
             if request:
                 break  # Only the requested squash. No separate issue writes.
             closed, refused, unread = close_referenced_issues(api, number)
@@ -487,8 +540,8 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
         if eligible:
             # One admitted merge per run; the base moved, so the next run decides.
             break
-    if errors and not any(decision["eligible"] for decision in decisions):
-        raise errors[0]
+    if errors and not any(item["merged" if apply else "eligible"] for item in decisions):
+        raise MergeRunFailed(str(errors[0]), decisions) from errors[0]
     return decisions
 
 

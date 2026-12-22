@@ -1,0 +1,176 @@
+"""The oldest pull request merges first, and a merge that landed is always reported."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from dataclasses import replace
+
+import pytest
+from test_forgejo import FORGEJO_TOKEN, FORGEJO_URL
+from test_isolation import THIRD, Several
+from test_runner import HEAD, MERGE, OTHER, policy, pull
+
+from merge_guard import cli, forgejo
+from merge_guard import engine as runner
+from merge_guard.forge import MergeLanded
+
+REFUSED = runner.ApiError("github_api_failed", 409)
+LOST = runner.ApiError("github_transport_unavailable")
+
+
+def merged_pull(number, head):
+    return {**pull(number, head, state="closed"), "merged": True, "merge_commit_sha": MERGE}
+
+
+class Merging(Several):
+    """``failures`` maps a number to the error of its merge call and the next read of it."""
+
+    def __init__(self, heads, failures=None, **kwargs):
+        super().__init__(heads, **kwargs)
+        self.failures = failures or {}
+
+    def merge(self, number, sha):
+        super().merge(number, sha)
+        if number in self.failures:
+            error, after = self.failures[number]
+            self.broken[number] = ("pull", 1, after)
+            raise error
+
+
+def run(fake, apply=True):
+    return runner.run_merge(fake, policy(), apply=apply)
+
+
+def not_merged(number, head):
+    return {**pull(number, head), "merged": False}
+
+
+def test_the_oldest_eligible_pull_request_merges_first():
+    fake = Merging({12: HEAD, 9: OTHER, 10: THIRD})
+    assert [item["number"] for item in run(fake)] == [9]
+    assert fake.merged == [(9, OTHER)]
+
+
+def test_a_listing_entry_without_a_number_is_tried_last():
+    fake = Merging({3: HEAD})
+    listing = [{"number": None, "head": {"sha": OTHER}}, *fake.pulls()]
+    fake.pulls = lambda: listing
+    fake.broken = {None: ("pull", 1, runner.ApiError("pull_number_unusable"))}
+    fake.prs.append(pull(None, OTHER))
+    assert run(fake)[0]["reason"] == "pull_number_unusable"
+    assert fake.merged == [(3, HEAD)]
+
+
+@pytest.mark.parametrize("status", [409, 422])
+def test_a_refused_merge_is_recorded_and_the_next_pull_request_merges(status):
+    refused = runner.ApiError("github_api_failed", status)
+    fake = Merging({1: HEAD, 2: OTHER}, {1: (refused, not_merged(1, HEAD))})
+    assert run(fake) == [
+        {"number": 1, "head": HEAD, "eligible": True, "merged": False, "reason": "github_api_failed"},
+        {"number": 2, "head": OTHER, "eligible": True, "merged": True, "reason": "eligible"}]
+
+
+@pytest.mark.parametrize("error", [LOST, REFUSED, runner.ApiError("merge_not_confirmed")])
+def test_a_merge_that_landed_behind_an_error_is_reported_and_is_the_only_one(error):
+    fake = Merging({1: HEAD, 2: OTHER}, {1: (error, merged_pull(1, HEAD))},
+                   issues={11: {"state": "open"}}, closing=[11])
+    assert run(fake) == [{"number": 1, "head": HEAD, "eligible": True, "merged": True,
+                          "reason": "eligible", "merge_error": str(error), "issues_closed": [11]}]
+    assert fake.merged == [(1, HEAD)]
+
+
+@pytest.mark.parametrize(("error", "after"), [
+    (LOST, not_merged(1, HEAD)),
+    (runner.ApiError("github_api_failed"), not_merged(1, HEAD)),
+    (runner.ApiError("github_api_failed", 500), not_merged(1, HEAD)),
+    (runner.ApiError("github_api_failed", 408), not_merged(1, HEAD)),
+    (REFUSED, runner.ApiError("github_api_failed")),
+    (REFUSED, None),
+    (REFUSED, merged_pull(1, "9" * 40)),
+])
+def test_a_merge_that_may_have_landed_stops_the_run(error, after):
+    fake = Merging({1: HEAD, 2: OTHER}, {1: (error, after)})
+    with pytest.raises(runner.MergeRunFailed, match=f"^{error}$") as caught:
+        run(fake)
+    assert caught.value.decisions == [
+        {"number": 1, "head": HEAD, "eligible": True, "merged": False, "reason": str(error),
+         "merge_unproven": True}]
+    assert fake.merged == [(1, HEAD)]
+
+
+def test_a_run_with_only_refused_merges_fails_with_every_decision():
+    fake = Merging({1: HEAD, 2: OTHER}, {1: (REFUSED, not_merged(1, HEAD)),
+                                         2: (REFUSED, not_merged(2, OTHER))})
+    with pytest.raises(runner.MergeRunFailed, match="^github_api_failed$") as caught:
+        run(fake)
+    assert [item["number"] for item in caught.value.decisions] == [1, 2]
+    assert not any(item["merged"] for item in caught.value.decisions)
+
+
+def test_a_confirmed_merge_is_reported_when_every_later_read_fails():
+    down = runner.ApiError("github_api_failed")
+    fake = Merging({1: HEAD, 2: OTHER}, {1: (MergeLanded("github_api_failed"), down)})
+
+    def closing_issues(number):
+        raise down
+
+    fake.closing_issues = closing_issues
+    assert run(fake) == [{"number": 1, "head": HEAD, "eligible": True, "merged": True,
+                          "reason": "eligible", "merge_error": "github_api_failed",
+                          "issues_unread": True}]
+
+
+# The adapters ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("after", [runner.ApiError("read_failed"), None])
+@pytest.mark.parametrize("forge", ["github", "forgejo"])
+def test_an_adapter_says_when_only_the_read_after_a_merge_failed(forge, after):
+    def read(number):
+        if after is not None:
+            raise after
+
+    if forge == "github":
+        api = runner.GitHub(policy(), apply=True)
+        api.request = lambda path, method="GET", body=None: {"merged": True, "sha": MERGE}
+    else:
+        api = forgejo.Forgejo(replace(policy(), forge="forgejo"), FORGEJO_URL, FORGEJO_TOKEN, apply=True)
+        api._send = lambda method, url, body=None: ({}, None)
+    api.pull = read
+    with pytest.raises(MergeLanded, match="merge_postcondition_unproven" if after is None
+                       else "read_failed"):
+        api.merge(1, HEAD)
+
+
+@pytest.mark.parametrize(("stderr", "status"), [
+    ("gh: Head branch was modified (HTTP 409)\n", 409),
+    ("gh: Not Found (HTTP 404)\ngh: This API operation needs a scope\n", 404),
+    ("gh: HTTP 409 in a message\n", None), ("error connecting to github.com\n", None), (None, None)])
+def test_the_github_adapter_reads_the_status_from_gh(monkeypatch, stderr, status):
+    monkeypatch.setattr(subprocess, "run", lambda command, **_: subprocess.CompletedProcess(
+        command, 1, stdout="", stderr=stderr))
+    with pytest.raises(runner.ApiError, match="^github_api_failed$") as caught:
+        runner.GitHub(policy()).pull(1)
+    assert caught.value.status == status
+
+
+# The command line ------------------------------------------------------------------
+
+
+def test_a_failed_merge_run_prints_its_decisions_and_exits_1(monkeypatch, tmp_path, capsys):
+    decision = {"number": 1, "merged": False, "reason": "github_api_failed"}
+
+    def failed(api, policy, apply):
+        raise runner.MergeRunFailed("github_api_failed", [decision])
+
+    monkeypatch.setattr(cli, "run_merge", failed)
+    path = tmp_path / "policy.toml"
+    path.write_text('[repository]\nname = "o/r"\nbase_branch = "main"\nforge = "github"\n'
+                    '[review]\nreviewer_id = 42\nreviewer_login = "reviewer[bot]"\n'
+                    'required_checks = ["checks"]\n[paths]\nordinary = ["README.md"]\n')
+    assert cli.main(["merge", "--policy", str(path)]) == cli.EXIT_OPERATIONAL
+    out, err = capsys.readouterr()
+    assert json.loads(out) == {"mode": "merge", "apply": False, "result": [decision],
+                               "error": "github_api_failed"}
+    assert err == "merge_guard_refused: github_api_failed\n"

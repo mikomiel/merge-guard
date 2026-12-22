@@ -47,7 +47,8 @@ Records:
 
 Writes (``publish``, ``merge``, ``comment``, ``close_issue``) need an adapter
 built with ``apply=True``. ``merge`` is the expected-head merge: it merges
-``sha`` or refuses, and it proves the result by re-reading the pull request.
+``sha`` or refuses, and it proves the result by re-reading the pull request. When
+the forge confirmed the merge and only that read failed, it raises ``MergeLanded``.
 ``close_issue`` proves the issue reports ``state: closed`` or refuses.
 """
 
@@ -57,7 +58,19 @@ from typing import Any, Protocol
 
 
 class ApiError(RuntimeError):
-    """A forge operation is unavailable or its postcondition is unproven."""
+    """A forge operation is unavailable or its postcondition is unproven.
+
+    ``status`` is the HTTP status when the forge answered with an error, and None
+    when it gave no answer or the status is not known.
+    """
+
+    def __init__(self, code: str, status: int | None = None) -> None:
+        super().__init__(code)
+        self.status = status
+
+
+class MergeLanded(ApiError):
+    """The forge confirmed the merge, but the pull request could not be read after it."""
 
 
 class Forge(Protocol):
@@ -118,7 +131,7 @@ class Forge(Protocol):
         ...
 
     def merge(self, number: int, sha: str) -> None:
-        """Merge exactly ``sha`` or raise; a merge is proven by a re-read."""
+        """Merge exactly ``sha`` or raise; ``MergeLanded`` when only the re-read failed."""
         ...
 
     def comment(self, number: int, body: str) -> None:

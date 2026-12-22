@@ -8,11 +8,12 @@ requests, its refusal codes and its postconditions are the ones the engine had.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from typing import Any
 
 from . import policy as mg
-from .forge import ApiError
+from .forge import ApiError, MergeLanded
 
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 #: One page only. A longer list is refused rather than followed: every page is
@@ -66,7 +67,11 @@ class GitHub:
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ApiError("github_transport_unavailable") from exc
-        if result.returncode != 0 or len(result.stdout.encode()) > MAX_RESPONSE_BYTES:
+        if result.returncode != 0:
+            # gh ends its error line with the status, when GitHub answered at all.
+            status = re.search(r"\(HTTP (\d{3})\)$", result.stderr or "", re.MULTILINE)
+            raise ApiError("github_api_failed", int(status[1]) if status else None)
+        if len(result.stdout.encode()) > MAX_RESPONSE_BYTES:
             raise ApiError("github_api_failed")
         try:
             return json.loads(result.stdout)
@@ -180,7 +185,12 @@ class GitHub:
         if (not isinstance(result, dict) or result.get("merged") is not True
                 or not mg.valid_sha(result.get("sha"))):
             raise ApiError("merge_not_confirmed")
-        after = self.pull(number)
+        try:
+            after = self.pull(number)
+        except ApiError as exc:
+            raise MergeLanded(str(exc)) from exc
+        if not isinstance(after, dict):
+            raise MergeLanded("merge_postcondition_unproven")
         if (after.get("merged") is not True or after.get("state") != "closed"
                 or (after.get("head") or {}).get("sha") != sha
                 or after.get("merge_commit_sha") != result["sha"]):

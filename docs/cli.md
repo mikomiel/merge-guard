@@ -38,9 +38,10 @@ python3 scripts/merge_guard.py <mode> [--policy PATH] [--forge FORGE] [--apply] 
   unusable input: exit 2, refusal on stderr.
 - `review` — with `--apply`, publishes the gate status for the current heads.
   Without `--apply` it is a dry run.
-- `merge` — with `--apply`, merges at most one eligible pull request. Without
-  `--apply` it lists what it would decide. With `request_sender_id` both
-  forms require a trusted dispatch and consider only its target.
+- `merge` — with `--apply`, merges at most one eligible pull request, the oldest
+  (the lowest number) first. Without `--apply` it lists what it would decide.
+  With `request_sender_id` both forms require a trusted dispatch and consider only
+  its target.
 - A head whose review verdict is a success is still reported `pending` with
   `required_check_missing: <name>` when a required check has no run for that
   head; the merge then refuses `required_check_run_missing`. A run that exists
@@ -68,11 +69,13 @@ stdout is one JSON object on a completed run:
 ```
 
 Two exceptions: `--version` and `--help` print text, and a refusal prints no
-stdout object at all — the refusal line goes to stderr.
+stdout object — the refusal line goes to stderr. A `merge` run that fails after it
+made its decisions exits 1 and prints both: the refusal, and the object with every
+decision and one more key, `error`, which holds the code of the refusal.
 
 - `status` and `review` return `result.heads`: a map from head SHA to a
   `[state, reason]` pair.
-- `merge` returns a list of `{number, head, eligible, merged, reason?, issues_closed?, issues_unclosed?, issues_unread?}`.
+- `merge` returns a list of `{number, head, eligible, merged, reason?, merge_error?, merge_unproven?, issues_closed?, issues_unclosed?, issues_unread?}`.
   Explicit requests never issue separate writes to close issues. In queue mode,
   after a proven merge the engine asks the forge which issues the pull request
   closes (`closingIssuesReferences`, the forge's own parse of the body) and closes
@@ -100,8 +103,8 @@ A failure that belongs to one pull request does not stop the others:
 - `merge` gives that pull request a decision with `eligible: false` and the error
   code as its `reason`, and decides the others. A run that merged one of them, or a
   dry run that found one eligible, exits 0, and its JSON also names each unreadable
-  pull request. When none is eligible, the run exits 1 with the first error. An
-  error of the merge call itself, and every error of an explicit request, exits 1.
+  pull request. Otherwise the run exits 1 with the first error. Every error of an
+  explicit request exits 1.
 - A head that several listed pull requests carry gets no success while one of them
   cannot be read, and `merge` still refuses it with `shared_head`.
 - When the list of pull requests cannot be read, or an entry has no usable head,
@@ -111,6 +114,25 @@ A failure that belongs to one pull request does not stop the others:
 | --- | --- | --- |
 | `review_snapshot_unavailable` | `pending` reason | A pull request with this head, or the list of pull requests, could not be read. The run exits 1 |
 | `review_snapshot_refs_changed` | `pending` reason | The head, the base, the draft state or the open state of a pull request with this head changed during the run. This is a normal race: it does not fail the run, and the next run decides the head |
+
+## A merge call that fails
+
+When the forge confirmed the merge and only the read after it failed, the merge
+landed, and the run reports it. After any other error of the merge call the engine
+reads the pull request again:
+
+- It is merged at the expected head: the merge landed, and the run reports it.
+- The forge refused the call (an HTTP 4xx status other than 408) and the pull request
+  is not merged: the error code is the `reason`, and the run tries the next one.
+- Anything else, such as a lost answer or a server error, proves nothing: the merge
+  can still land and move the base, so the run stops.
+
+A run in which no merge is known to have landed exits 1 with the first error.
+
+| Field | Meaning |
+| --- | --- |
+| `merge_error` | The merge landed (`merged` is `true`), but the call, or the read that follows it, failed with this code |
+| `merge_unproven` | `true` when the merge may have landed although `merged` is `false`. Look at the pull request before you act |
 
 ## Writes are trusted-context only
 
