@@ -17,6 +17,7 @@ from typing import Any
 
 from . import __version__
 from . import policy as mg
+from .doctor import run_doctor
 from .engine import (
     ApiError,
     MergeRunFailed,
@@ -29,10 +30,10 @@ from .engine import (
 from .forgejo import Forgejo
 from .github import GitHub
 
-MODES = ("status", "review", "merge", "batch", "explain")
+MODES = ("status", "review", "merge", "batch", "explain", "doctor")
 #: The modes that never write, and how each one refuses ``--apply``.
 READ_ONLY = {"status": "status_is_read_only", "batch": "batch_is_read_only",
-             "explain": "explain_is_read_only"}
+             "explain": "explain_is_read_only", "doctor": "doctor_is_read_only"}
 
 #: The run completed. It does NOT mean the verdict was positive: the verdict is
 #: in the JSON ``result`` and in the forge status. Never gate on this code.
@@ -56,7 +57,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--pr", type=int, metavar="N",
                         help="explain: the number of the pull request")
     result.add_argument("--text", action="store_true",
-                        help="explain: a short text for a person instead of JSON")
+                        help="explain, doctor: a short text for a person instead of JSON")
     result.add_argument("--version", action="version",
                         version=f"merge-guard {__version__}")
     return result
@@ -67,6 +68,28 @@ def read_policy(path: str) -> mg.Policy:
     return mg.load_policy(data)
 
 
+def _texts(item: dict[str, Any]) -> list[str]:
+    texts = (("Cause", item["cause"]), ("Next", item["next_action"]))
+    return [f"   {label}: {text}" for label, text in texts if text]
+
+
+def checkup(result: dict[str, Any]) -> str:
+    """The result of ``doctor`` for a person."""
+    passed = [item["check"] for item in result["checks"] if item["state"] == "ok"]
+    counts = f"Problems: {result['problems']}. Not checked: {result['not_checked']}."
+    lines = [f"{counts} OK: {', '.join(passed) or 'none'}."]
+    for item in result["checks"]:
+        if item["state"] == "problem":
+            lines += ["", f"Problem in {item['check']}: {item['code']} ({', '.join(item['names'])})"]
+            lines += _texts(item)
+        elif item["state"] == "not_checked":
+            status = f" (HTTP {item['http_status']})" if "http_status" in item else ""
+            lines += ["", f"Not checked, {item['check']}: {item['code']}{status}"]
+            lines += [f"   Token needs: {item['needs']}"] if item["needs"] else []
+            lines += _texts(item)
+    return "\n".join(lines)
+
+
 def explanation(result: dict[str, Any], error: str | None) -> str:
     """The result of ``explain`` for a person."""
     head = f" at {result['head'][:12]}" if result["head"] else ""
@@ -75,8 +98,7 @@ def explanation(result: dict[str, Any], error: str | None) -> str:
     for count, item in enumerate(result["blockers"], 1):
         state = f" ({item['mergeability']})" if "mergeability" in item else ""
         lines += ["", f"{count}. {item['code']}{state}"]
-        texts = (("Cause", item["cause"]), ("Next", item["next_action"]))
-        lines += [f"   {label}: {text}" for label, text in texts if text]
+        lines += _texts(item)
     if error:
         lines += ["", f"A read failed ({error}), so there can be more blockers."]
     return "\n".join(lines)
@@ -91,8 +113,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.mode == "explain":
         if args.pr is None or args.pr < 1:
             known.error("explain needs --pr with the number of a pull request")
-    elif args.pr is not None or args.text:
-        known.error("--pr and --text belong to explain")
+    elif args.pr is not None or (args.text and args.mode != "doctor"):
+        known.error("--pr belongs to explain, and --text to explain and doctor")
     try:
         policy = read_policy(args.policy)
     except UnicodeDecodeError:
@@ -112,6 +134,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.apply and policy.forge == "forgejo":
         print("merge_guard_refused: forgejo_write_unsupported", file=sys.stderr)
         return EXIT_UNUSABLE
+    if args.mode == "doctor" and policy.forge != "github":
+        print("merge_guard_refused: doctor_forge_unsupported", file=sys.stderr)
+        return EXIT_UNUSABLE
     if args.apply and not trusted_context(policy, args.mode):
         print("write_refused_outside_trusted_workflow", file=sys.stderr)
         return EXIT_UNUSABLE
@@ -124,7 +149,8 @@ def main(argv: list[str] | None = None) -> int:
 
     def envelope(result: Any, **extra: Any) -> str:
         if args.text:
-            return explanation(result, extra.get("error"))
+            return (checkup(result) if args.mode == "doctor"
+                    else explanation(result, extra.get("error")))
         return json.dumps({"mode": args.mode, "apply": args.apply, "result": result, **extra},
                           sort_keys=True)
 
@@ -137,6 +163,8 @@ def main(argv: list[str] | None = None) -> int:
             result = run_batch(api, policy)
         elif args.mode == "explain":
             result = run_explain(api, policy, args.pr)
+        elif args.mode == "doctor":
+            result = run_doctor(api, policy)
         else:
             result = run_review(api, policy, False, None)
     except (ApiError, mg.Unusable) as exc:

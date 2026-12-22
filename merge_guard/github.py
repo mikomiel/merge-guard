@@ -66,10 +66,13 @@ class GitHub:
         self.apply = apply
 
     def request(self, path: str, method: str = "GET", body: Any = None) -> Any:
+        return self.call(f"repos/{self.policy.repository}/{path}", method, body)
+
+    def call(self, path: str, method: str = "GET", body: Any = None) -> Any:
+        """One request to a path that is not inside the repository's own."""
         if method != "GET" and not self.apply:
             raise ApiError("write_disabled")
-        command = ["gh", "api", "--hostname", "github.com", "--method", method,
-                   f"repos/{self.policy.repository}/{path}"]
+        command = ["gh", "api", "--hostname", "github.com", "--method", method, path]
         if body is not None:
             command += ["--input", "-"]
         try:

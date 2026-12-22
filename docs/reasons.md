@@ -118,6 +118,8 @@ cannot be read or is not TOML gives the error text in place of a code.
 | `status_is_read_only` | `status` got `--apply` | Remove `--apply`. To write statuses, use `review --apply` |
 | `batch_is_read_only` | `batch` got `--apply` | Remove `--apply`. To merge, use `merge --apply` |
 | `explain_is_read_only` | `explain` got `--apply` | Remove `--apply`. To merge, use `merge --apply` |
+| `doctor_is_read_only` | `doctor` got `--apply` | Remove `--apply`. A person changes the settings |
+| `doctor_forge_unsupported` | `doctor` ran for a forge that is not GitHub | Use it with a GitHub policy only |
 | `forgejo_write_unsupported` | A write to Forgejo | Remove `--apply` |
 | `policy_not_utf8` | The policy file is not UTF-8 | Save it as UTF-8 |
 | `policy_not_a_table`, `policy_missing_field` | The file is not a table, or a required field is absent | Compare it with `examples/merge-guard.toml` |
@@ -136,6 +138,21 @@ cannot be read or is not TOML gives the error text in place of a code.
 | `policy_forge_missing`, `policy_forge_invalid`, `policy_forge_conflict` | No forge, an unknown one, or the file and `--forge` differ | See [the forge](cli.md#the-forge) |
 | `forgejo_url_missing`, `forgejo_url_invalid`, `forgejo_token_missing` | `FORGEJO_URL` or `FORGEJO_TOKEN` is absent or unusable | See [Forgejo](cli.md#forgejo) |
 | `envelope_arguments`, `envelope_unreadable` | The action could not read the output of the run. `envelope_unreadable` exits 1 | Read the log of the step before. If the step before passed, report a bug |
+
+## Setup
+
+`doctor` gives these in its result, and exits 0. See
+[the setup check](cli.md#the-setup-check).
+
+| Code | Cause | Next action |
+| --- | --- | --- |
+| `setup_reviewer_mismatch` | `reviewer_id` belongs to an account with another login or type, so no approval of the reviewer counts | Correct `reviewer_id`, `reviewer_login` and `reviewer_type`. See [how to find the ID](../README.md#2-fill-the-policy) |
+| `setup_base_not_default` | `base_branch` is not the default branch, and GitHub starts the gate workflows only from the default branch | Correct `base_branch`, or change the default branch |
+| `setup_base_not_protected` | The base branch has no protection, so each write of the gate is refused | [Protect the branch](../README.md#4-merge-the-files-then-protect-the-branch) |
+| `setup_check_not_required` | The branch protection does not require these checks, so a person can merge without them | Add them to the required status checks of the branch |
+| `setup_check_source_not_actions` | The branch protection takes these checks from any source, or from an app that is not GitHub Actions | Select GitHub Actions as the source of each |
+| `setup_not_strict` | GitHub can merge a branch that is behind its base, so the checks did not run on the merged code | Turn on "Require branches to be up to date before merging" |
+| `setup_answer_unusable` | The answer of GitHub does not have the expected shape, or does not show what protects the branch | Run again with the token of an administrator. If it repeats, report a bug with the code |
 
 ## Classifier
 

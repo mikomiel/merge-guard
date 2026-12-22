@@ -15,7 +15,7 @@ envelope below, so it adds no command-line flag:
 
 | Input | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `mode` | yes | — | `review` publishes the gate status; `merge` lands one eligible pull request. `status`, `batch` and `explain` are CLI-only (see below) |
+| `mode` | yes | — | `review` publishes the gate status; `merge` lands one eligible pull request. `status`, `batch`, `explain` and `doctor` are CLI-only (see below) |
 | `policy` | no | `.github/merge-guard.toml` | Path to the consumer policy file, relative to the repository root |
 | `token` | no | the workflow token | Token used by `gh` |
 
@@ -31,6 +31,7 @@ with `policy_forge_conflict`. See [The forge](#the-forge).
 ```
 python3 scripts/merge_guard.py <mode> [--policy PATH] [--forge FORGE] [--apply] [--json] [--version]
 python3 scripts/merge_guard.py explain --pr N [--text] [--policy PATH] [--forge FORGE]
+python3 scripts/merge_guard.py doctor [--text] [--policy PATH] [--forge github]
 ```
 
 - `status` — read-only, **CLI only**. It computes the review verdict and writes
@@ -50,12 +51,16 @@ python3 scripts/merge_guard.py explain --pr N [--text] [--policy PATH] [--forge 
   request, and names every blocker with its cause and the next action: see
   [Why a pull request does not merge](#why-a-pull-request-does-not-merge).
   `--apply` with `explain` is an unusable input: exit 2, `explain_is_read_only`.
+- `doctor` — read-only, **CLI only**, GitHub only. It compares the settings of the
+  repository with what the gate needs: see [The setup check](#the-setup-check).
+  `--apply` with `doctor` is an unusable input: exit 2, `doctor_is_read_only`.
 - A head whose review verdict is a success is still reported `pending` with
   `required_check_missing: <name>` when a required check has no run for that
   head; the merge then refuses `required_check_run_missing`. A run that exists
   but is red or still running stays the `checks` context's signal.
 - `--json` is accepted explicitly for scripted callers. It changes nothing:
-  JSON is the only stdout format on a completed run, except for `explain --text`.
+  JSON is the only stdout format on a completed run, except for `--text` with
+  `explain` or `doctor`.
 - `--forge github` or `--forge forgejo` names the forge when the policy file
   does not. A run that names no forge is refused with `policy_forge_missing`,
   exit 2. See [The forge](#the-forge).
@@ -76,12 +81,14 @@ stdout is one JSON object on a completed run:
 {"mode": "<mode>", "apply": false, "result": {"heads": {"<sha>": ["pending", "<reason>"]}}}
 ```
 
-Two exceptions: `--version` and `--help` print text, and a refusal prints no
-stdout object — the refusal line goes to stderr. A `merge` run that fails after it
-made its decisions exits 1 and prints both: the refusal, and the object with every
-decision and one more key, `error`, which holds the code of the refusal, with its
+The exceptions: `--version`, `--help`, `explain --text` and `doctor --text` print
+text, and a refusal prints no stdout object — the refusal line goes to stderr. An
+`explain` run that fails on a read of its pull request, and a `merge` run that fails
+after it made its decisions, exit 1 and print both: the refusal, and the object with every
+blocker or decision and one more key, `error`, which holds the code of the refusal, with its
 [detail](#detail-of-a-failed-request). An explicit request prints that object only when
-the merge call failed: after a failed read it prints the refusal alone.
+the merge call failed: after a failed read it prints the refusal alone. A read that
+fails in `doctor` is part of its result, so that run exits 0.
 
 - `status` and `review` return `result.heads`: a map from head SHA to a
   `[state, reason]` pair.
@@ -97,7 +104,8 @@ the merge call failed: after a failed read it prints the refusal alone.
   retried for either.
 - `batch` returns one object: see [The batch preview](#the-batch-preview).
 - `explain` returns one object: see [Why a pull request does not merge](#why-a-pull-request-does-not-merge).
-- `apply` is the flag the run used. `status`, `batch` and `explain` always report `false`.
+- `doctor` returns one object: see [The setup check](#the-setup-check).
+- `apply` is the flag the run used. `status`, `batch`, `explain` and `doctor` always report `false`.
 
 Refusals go to stderr, one line each: `merge_guard_refused: <code>` for an
 unusable input or a failed operation (a failed request adds [a second
@@ -219,7 +227,7 @@ for at most three pull requests in one run.
 
 `--text` prints the same answer as a short text for a person.
 
-- One cause can give two codes. A branch behind its base can give `refs_changed`,
+- One cause can give several codes. A branch behind its base can give `refs_changed`,
   `mergeability_not_clean` and `head_is_behind_base`.
 - The review gives one blocker at a time: a change request hides a missing approval.
 - When a read fails, the run exits 1 and prints the object with `error`. Blockers
@@ -230,6 +238,40 @@ for at most three pull requests in one run.
   a request.
 - A number that is not an open pull request into the base branch gives `pull_not_ready`,
   with `head` as `null`.
+
+## The setup check
+
+`doctor` compares your policy file with the settings of the repository on GitHub, and
+names each difference that stops the gate or weakens it. In a clone of merge-guard, run
+`python3 scripts/merge_guard.py doctor --forge github --policy <path to your policy>`:
+
+```json
+{"ok": false, "problems": 1, "not_checked": 1, "checks": [
+  {"check": "reviewer", "state": "ok"},
+  {"check": "required_checks", "state": "problem", "code": "setup_check_not_required",
+   "names": ["review"], "cause": "<text>", "next_action": "<text>"},
+  {"check": "strict", "state": "not_checked", "code": "github_api_failed",
+   "error_class": "http_error", "http_status": 404,
+   "needs": "Contents: read, Administration: read", "cause": "<text>", "next_action": "<text>"}]}
+```
+
+**The run exits 0 with problems and with settings that it could not check. Never use
+the exit code as a gate: read `problems` and `not_checked`.**
+
+| Check | What must be true | Permissions of the token |
+| --- | --- | --- |
+| `reviewer` | `reviewer_id`, `reviewer_login` and `reviewer_type` are one account | none: the data is public |
+| `base_branch` | `base_branch` is the default branch, and it is protected | `Contents: read` |
+| `required_checks` | The protection requires each of `required_checks` and `gate_context`, from GitHub Actions | `Contents: read` |
+| `strict` | The protection requires an up-to-date branch | `Contents: read`, and `Administration: read` without a ruleset that requires it |
+
+- `ok` is true only when each check is `ok`. A check has one entry for each problem.
+- `not_checked` means that a setting could not be read, so it says nothing about the
+  setting. GitHub also answers 404 when the token lacks the permission in `needs`.
+- `names` holds the settings that the problem is about: the missing checks, or the
+  account or default branch that GitHub has.
+- Branch protection and active rulesets both count. The workflow files are not read.
+- `cause`, `next_action` and `--text` work as in `explain`.
 
 ## The batch preview
 
