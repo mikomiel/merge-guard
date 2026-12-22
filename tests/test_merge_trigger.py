@@ -94,14 +94,14 @@ def test_review_relay_is_zero_permission_and_covers_all_transitions(path):
 
 
 @pytest.mark.parametrize(
-    "path, ci_workflow",
+    "path, ci_workflow, extra_permissions",
     [
-        (".github/workflows/merge-guard-review.yml", "checks"),
-        ("examples/review.yml", "CI"),
+        (".github/workflows/merge-guard-review.yml", "checks", {}),
+        ("examples/review.yml", "CI", {"actions": "read"}),
     ],
 )
 def test_review_workflow_uses_trusted_workflow_run_and_default_branch_checkout(
-    path, ci_workflow
+    path, ci_workflow, extra_permissions
 ):
     document = _load(_workflow(path))
     triggers = _triggers(_workflow(path))
@@ -116,6 +116,7 @@ def test_review_workflow_uses_trusted_workflow_run_and_default_branch_checkout(
         "pull-requests": "read",
         "checks": "read",
         "statuses": "write",
+        **extra_permissions,
     }
     job = document["jobs"]["gate"]
     assert set(document["jobs"]) == {"gate"}

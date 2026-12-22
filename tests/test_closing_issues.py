@@ -128,7 +128,10 @@ def test_the_consumer_example_grants_the_same_permissions():
     example = yaml.safe_load((ROOT / "examples" / "merge.yml").read_text(encoding="utf-8"))
     workflow = yaml.safe_load(
         (ROOT / ".github" / "workflows" / "merge-guard-merge.yml").read_text(encoding="utf-8"))
-    assert example["permissions"] == workflow["permissions"]
+    # The example also grants the read that names the workflow of a check run
+    # (docs/cli.md, "Check runs with one name"); the workflow here pins a release
+    # that does not make it.
+    assert example["permissions"] == {**workflow["permissions"], "actions": "read"}
     assert example["permissions"]["issues"] == "write"
 
 
