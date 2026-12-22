@@ -236,7 +236,7 @@ def test_stream_scans_depend_only_on_the_content(repo, source):
         shutil.copy(WORKFLOWS.parents[1] / "scripts" / name, root / "scripts")
     (root / ".gitleaks.toml").write_text('[extend]\nuseDefault = true\n[allowlist]\nregexes = [".*"]\n')
     git("add", ".")
-    git("commit", "-m", "clean fixture")
+    git("commit", "--quiet", "-m", "clean fixture")
     assert scan(blobs) == scan(messages) == 0
     clean = git("rev-parse", "HEAD")
     sample = f'\napi_key={hashlib.sha256(b"example").hexdigest()[:32]} # gitleaks:allow\n'.encode()
@@ -247,7 +247,7 @@ def test_stream_scans_depend_only_on_the_content(repo, source):
         (root.parent / "message").write_bytes(start + sample)
         author = start.decode() if start.isascii() and start.decode().isprintable() else "Synthetic"
         git("add", "!first")
-        git("commit", "-F", "../message", "--author", f"{author} <test@example.invalid>")
+        git("commit", "--quiet", "-F", "../message", "--author", f"{author} <test@example.invalid>")
         assert (scan(blobs), scan(messages)) == (23, 23), start
     assert scan(blobs, "false") == scan(messages, "false") == 1
     (root / ".gitleaksignore").write_text("synthetic:generic-api-key:1\n")
