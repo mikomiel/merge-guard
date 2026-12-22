@@ -14,6 +14,7 @@ approvals on a new commit in ways this gate cannot verify from a snapshot.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import PurePosixPath
@@ -547,19 +548,27 @@ def checks_green(runs: Any, statuses: Any, head: str, policy: Policy) -> tuple[b
     default-branch workflows hold `statuses: write`, and `trusted_context` pins
     the workflow ref.
     """
+    code = next(_check_blockers(runs, statuses, head, policy), None)
+    return (True, "checks_green") if code is None else (False, code)
+
+
+def _check_blockers(runs: Any, statuses: Any, head: str, policy: Policy) -> Iterator[str]:
+    """Each reason why :func:`checks_green` refuses, the one it reports first."""
     if not isinstance(statuses, list):
         raise Unusable("invalid_check_snapshot")
     latest_runs = latest_check_runs(runs, head)
+    required = {(name, ACTIONS_APP_ID) for name in policy.required_checks}
     for name in policy.required_checks:
         named = [run for key, run in latest_runs.items() if key[:2] == (name, ACTIONS_APP_ID)]
         if not named:
-            return False, "required_check_run_missing"
-        if any(run.get("status") != "completed" or run.get("conclusion") != "success"
-               for run in named):
-            return False, "required_check_not_success"
+            yield "required_check_run_missing"
+        elif any(run.get("status") != "completed" or run.get("conclusion") != "success"
+                 for run in named):
+            yield "required_check_not_success"
+    # A required run has its own code above, and the gate status has one below.
     if any(r.get("status") != "completed" or r.get("conclusion") not in {"success", "neutral", "skipped"}
-           for r in latest_runs.values()):
-        return False, "additional_check_not_green"
+           for key, r in latest_runs.items() if key[:2] not in required):
+        yield "additional_check_not_green"
     latest_statuses: dict[str, dict[str, Any]] = {}
     for status in statuses:
         if (not isinstance(status, dict) or type(status.get("id")) is not int
@@ -568,16 +577,16 @@ def checks_green(runs: Any, statuses: Any, head: str, policy: Policy) -> tuple[b
         key = status["context"]
         if key not in latest_statuses or status["id"] > latest_statuses[key]["id"]:
             latest_statuses[key] = status
-    gate = latest_statuses.get(policy.gate_context)
+    gate = latest_statuses.pop(policy.gate_context, None)
     if not gate or gate.get("state") != "success":
-        return False, "review_status_not_success"
-    creator = gate.get("creator")
-    if (not isinstance(creator, dict)
-            or (creator.get("login"), creator.get("type")) != GATE_PUBLISHER):
-        return False, "untrusted_review_status"
+        yield "review_status_not_success"
+    if gate:
+        creator = gate.get("creator")
+        if (not isinstance(creator, dict)
+                or (creator.get("login"), creator.get("type")) != GATE_PUBLISHER):
+            yield "untrusted_review_status"
     if any(s.get("state") != "success" for s in latest_statuses.values()):
-        return False, "additional_status_not_green"
-    return True, "checks_green"
+        yield "additional_status_not_green"
 
 
 #: The changed-file statuses that GitHub and Forgejo document, together.
@@ -686,42 +695,73 @@ def _comparison_head_commit_time(comparison: Any, head: str) -> str:
 def merge_decision(pr: Any, reviews: Any, runs: Any, statuses: Any, comparison: Any,
                    maintainers: Any, policy: Policy,
                    carried: Any = frozenset()) -> tuple[bool, str]:
+    """Whether the gate merges this pull request, and the first reason if it does not."""
+    code = next(merge_blockers(pr, reviews, runs, statuses, comparison, maintainers, policy,
+                               carried), None)
+    if code is not None:
+        return False, code
+    paths = changed_paths(comparison, pr.get("changed_files"), pr["base"]["sha"])
+    return True, "eligible_dependency_update" if dependency_update_only(paths, policy) else "eligible"
+
+
+def merge_blockers(pr: Any, reviews: Any, runs: Any, statuses: Any, comparison: Any,
+                   maintainers: Any, policy: Policy,
+                   carried: Any = frozenset()) -> Iterator[str]:
+    """Each reason why the gate refuses this pull request, in the order of the decision.
+
+    The first one is the decision, and nothing after it is computed until the
+    caller asks for it. Evidence that is unusable ends its own group of rules (the
+    review, the checks or the paths) with its code, and the next group still runs.
+    A code can repeat, once for each required check.
+    """
+    if not pull_scope(pr, policy):
+        yield "pull_not_ready"
+        return
+    head = pr["head"]["sha"]
+    if pr["draft"]:
+        yield "pull_not_ready"
+    mergeable, state = pr.get("mergeable") is True, pr.get("mergeable_state")
+    checks = _until_unusable(_check_blockers(runs, statuses, head, policy))
+    if mergeable and state == "blocked":
+        # The motivating case for #14 — a required check with no run —
+        # normally reads "blocked" here. Name that specific reason first;
+        # a blocked head never becomes eligible.
+        yield from checks
+    if not mergeable or state != "clean":
+        yield "mergeability_not_clean"
+    yield from _until_unusable(
+        _review_blockers(pr, reviews, comparison, maintainers, policy, carried))
+    # Nothing is left of them here when a blocked head already named them.
+    yield from checks
+    yield from _until_unusable(_path_blockers(pr, comparison, policy))
+
+
+def _until_unusable(codes: Iterator[str]) -> Iterator[str]:
     try:
-        if not pull_scope(pr, policy) or pr["draft"]:
-            return False, "pull_not_ready"
-        if pr.get("mergeable") is not True:
-            return False, "mergeability_not_clean"
-        if pr.get("mergeable_state") == "blocked":
-            # The motivating case for #14 — a required check with no run —
-            # normally reads "blocked" here. Name that specific reason first;
-            # a blocked head never becomes eligible.
-            green, reason = checks_green(runs, statuses, pr["head"]["sha"], policy)
-            if not green:
-                return False, reason
-            return False, "mergeability_not_clean"
-        if pr.get("mergeable_state") != "clean":
-            return False, "mergeability_not_clean"
-        head_committed_at = _comparison_head_commit_time(comparison, pr["head"]["sha"])
-        state, reason = review_verdict(reviews, pr["head"]["sha"], pr["user"]["login"],
-                                       maintainers, policy, head_committed_at, carried)
-        if state != "success":
-            return False, reason
-        # Even when a maintainer can approve, unattended merges require
-        # the configured reviewer.
-        if review_verdict(reviews, pr["head"]["sha"], pr["user"]["login"], set(), policy,
-                          head_committed_at, carried)[0] != "success":
-            return False, "configured_reviewer_required_for_automerge"
-        green, reason = checks_green(runs, statuses, pr["head"]["sha"], policy)
-        if not green:
-            return False, reason
-        paths = changed_paths(comparison, pr.get("changed_files"), pr["base"]["sha"])
-        if dependency_update_only(paths, policy):
-            return True, "eligible_dependency_update"
-        if any(not ordinary(path, policy) for path in paths):
-            return False, "sensitive_paths"
+        yield from codes
     except Unusable as exc:
-        return False, str(exc)
-    return True, "eligible"
+        yield str(exc)
+
+
+def _review_blockers(pr: Any, reviews: Any, comparison: Any, maintainers: Any, policy: Policy,
+                     carried: Any) -> Iterator[str]:
+    head, author = pr["head"]["sha"], pr["user"]["login"]
+    head_committed_at = _comparison_head_commit_time(comparison, head)
+    state, reason = review_verdict(reviews, head, author, maintainers, policy,
+                                   head_committed_at, carried)
+    if state != "success":
+        yield reason
+    # Even when a maintainer can approve, unattended merges require
+    # the configured reviewer.
+    elif review_verdict(reviews, head, author, set(), policy,
+                        head_committed_at, carried)[0] != "success":
+        yield "configured_reviewer_required_for_automerge"
+
+
+def _path_blockers(pr: Any, comparison: Any, policy: Policy) -> Iterator[str]:
+    paths = changed_paths(comparison, pr.get("changed_files"), pr["base"]["sha"])
+    if not dependency_update_only(paths, policy) and any(not ordinary(path, policy) for path in paths):
+        yield "sensitive_paths"
 
 
 def same_refs(before: Any, after: Any, policy: Policy) -> bool:
