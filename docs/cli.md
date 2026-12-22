@@ -161,6 +161,12 @@ to write the `pending` statuses:
 | --- | --- | --- |
 | `forge_read_time_exhausted` | `reason` of a decision; after `required_check_unknown:` in a `pending` reason | Not read, because earlier reads of this run used up the time to wait for an answer |
 
+Known limit: when GitHub Actions runs of one name are in several check suites and one
+of them is not a success, the engine also reads the workflow runs. A failure of that
+read has no code and no detail: an older red run then still counts, and the reason is
+`required_check_not_success` or `additional_check_not_green`. Its time does not count
+towards the two minutes.
+
 ## A pull request that is not clean
 
 With the reason `mergeability_not_clean`, the decision has one more field:
