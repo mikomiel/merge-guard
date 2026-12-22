@@ -153,6 +153,13 @@ cannot be read or is not TOML gives the error text in place of a code.
 | `setup_check_not_required` | The branch protection does not require these checks, so a person can merge without them | Add them to the required status checks of the branch |
 | `setup_check_source_not_actions` | The branch protection takes these checks from any source, or from an app that is not GitHub Actions | Select GitHub Actions as the source of each |
 | `setup_not_strict` | GitHub can merge a branch that is behind its base, so the checks did not run on the merged code | Turn on "Require branches to be up to date before merging" |
+| `setup_workflow_missing` | The base branch has no workflow file with this name | Add the file, or correct `review_workflow` or `merge_workflow` |
+| `setup_workflow_disabled` | The workflow is disabled, by a person or by GitHub, for example after a long time without activity | Enable it on the Actions page of the repository |
+| `setup_workflow_never_ran` | The workflow has no run | If it is new, wait for its schedule. Otherwise compare its `on:` block with the [example](../examples/review.yml) |
+| `setup_workflow_not_started` | GitHub refused to start the newest run for these events, before any job | Open that run on the Actions page and read its message. If you removed the trigger since then, do nothing. See [the relay](trusted-relay.md) |
+| `setup_pin_not_a_commit` | The workflow uses the action by a tag, a branch, a short SHA or the zeros of the example | Pin the full commit SHA of a release. See [updating the action](pin-bump.md#updating-the-action) |
+| `setup_pins_differ` | The workflows use different commits of the action | Change every pin in one pull request |
+| `setup_pin_not_found` | The workflow does not use the action directly: it runs a local copy or a reusable workflow | Nothing, when that is what you want. `doctor` cannot tell which release runs |
 | `setup_answer_unusable` | The answer of GitHub does not have the expected shape, or does not show what protects the branch | Run again with the token of an administrator. If it repeats, report a bug with the code |
 
 ## Classifier

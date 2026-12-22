@@ -266,13 +266,19 @@ the exit code as a gate: read `problems` and `not_checked`.**
 | `base_branch` | `base_branch` is the default branch, and it is protected | `Contents: read` |
 | `required_checks` | The protection requires each of `required_checks` and `gate_context`, from GitHub Actions | `Contents: read` |
 | `strict` | The protection requires an up-to-date branch | `Contents: read`, and `Administration: read` without a ruleset that requires it |
+| `workflows` | The files of `review_workflow` and `merge_workflow` are on the base branch, are enabled and have run, and GitHub started the newest run of each event | `Contents: read`, `Actions: read` |
+| `pins` | Both files use the action at one full commit SHA | `Contents: read` |
 
 - `ok` is true only when each check is `ok`. A check has one entry for each problem.
 - `not_checked` means that a setting could not be read, so it says nothing about the
-  setting. GitHub also answers 404 when the token lacks the permission in `needs`.
-- `names` holds the settings that the problem is about: the missing checks, or the
-  account or default branch that GitHub has.
-- Branch protection and active rulesets both count. The workflow files are not read.
+  setting. For `pins` it can also mean that a file does not use the action directly, for
+  example with `uses: ./`; `needs` is then `null`. GitHub also answers 404 when the token
+  lacks the permission in `needs`.
+- `names` holds the settings that the problem is about: the missing checks, the workflow
+  file with its state or events, or the account, default branch or pins that GitHub has.
+- Branch protection and active rulesets both count.
+- `workflows` reads the newest 100 runs of each file. No check reads the triggers or the
+  `permissions` of a workflow.
 - `cause`, `next_action` and `--text` work as in `explain`.
 
 ## The batch preview
