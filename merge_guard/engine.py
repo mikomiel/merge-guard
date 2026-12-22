@@ -230,10 +230,14 @@ class Unread:
     error: ApiError | mg.Unusable
 
 
-def _read_pull(api: Forge, number: Any) -> dict[str, Any]:
+def _read_pull(api: Forge, number: Any, mismatch: str | None = None) -> dict[str, Any]:
+    """One pull request, read now. ``mismatch`` replaces the code for a wrong number."""
     pr = api.pull(number)
     if not isinstance(pr, dict):
         raise ApiError(f"{_forge_name(api)}_pull_unreadable")
+    # Without a number the answer proves nothing. Each caller refuses it, with its own code.
+    if pr.get("number") not in (None, number):
+        raise ApiError(mismatch or f"{_forge_name(api)}_pull_number_mismatch")
     return pr
 
 
@@ -258,10 +262,10 @@ def _deep_read(api: Forge, number: Any, heads: list[str], policy: mg.Policy,
 
     The head it carries now is added to ``heads`` before anything else is read.
     """
-    pr = _read_pull(api, number)
+    pr = _read_pull(api, number, "request_target_changed" if request else None)
     if request and not request.matches(pr, policy):
         raise ApiError("request_target_changed")
-    if pr.get("state") == "closed":
+    if pr.get("state") == "closed" and pr.get("number") is not None:
         return None
     head = _named_head(pr, policy)
     if head is not None:
@@ -521,6 +525,8 @@ def _landed(api: Forge, number: int, head: str, policy: mg.Policy,
     except (ApiError, mg.Unusable):
         return None
     _count_move(counts, pr, head, policy)
+    if pr.get("number") is None:
+        return None
     if pr.get("merged") is False:
         return False
     now = pr.get("head")

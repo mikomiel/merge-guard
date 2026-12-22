@@ -8,7 +8,7 @@
   ],
   "files": {
     "merge_guard/__init__.py": {
-      "sha256": "a4fa1c65a13c0ec8eaf5b597f3460799c60986e6d2d68289933525f0beec58fc",
+      "sha256": "e544acc53e1db5217749e2f1816a8a95899c84755fa7914011b7e0767363beae",
       "bytes": 572
     },
     "merge_guard/batch.py": {
@@ -28,8 +28,8 @@
       "bytes": 5225
     },
     "merge_guard/engine.py": {
-      "sha256": "aed6d9e0bd09a4cabc389f98e427cc98cab79d5893759fc0952f1bdf5e987d51",
-      "bytes": 37291
+      "sha256": "aa453e566d86068200c2e7baae5f98240aa9ad6cc390f325a593a02cb3417740",
+      "bytes": 37761
     },
     "merge_guard/forge.py": {
       "sha256": "15f8b7792ae5029a1073a2cc180813099245df36992e83a4846fc5c6d371c113",
