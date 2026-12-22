@@ -41,7 +41,8 @@ python3 scripts/merge_guard.py doctor [--text] [--policy PATH] [--forge github]
 - `review` — with `--apply`, publishes the gate status for the current heads.
   Without `--apply` it is a dry run.
 - `merge` — with `--apply`, merges at most one eligible pull request, the oldest
-  (the lowest number) first. Without `--apply` it lists what it would decide.
+  (the lowest number) first. Without `--apply` it decides every open pull request:
+  see [The dry run of a merge](#the-dry-run-of-a-merge).
   With `request_sender_id` both forms require a trusted dispatch and consider only
   its target.
 - `batch` — read-only, **CLI only**. It shows which open pull requests could land
@@ -115,7 +116,8 @@ Wrong command-line arguments print the usage on stderr and no object, exit 2.
 - `batch` returns one object: see [The batch preview](#the-batch-preview).
 - `explain` returns one object: see [Why a pull request does not merge](#why-a-pull-request-does-not-merge).
 - `doctor` returns one object: see [The setup check](#the-setup-check).
-- `apply` is the flag the run used. `status`, `batch`, `explain` and `doctor` always report `false`.
+- `apply` is the flag of the command line. A completed `status`, `batch`, `explain` or
+  `doctor` run always reports `false`. Their refusal of `--apply` reports `true`.
 
 Refusals go to stderr, one line each: `merge_guard_refused: <code>` for an
 unusable input or a failed operation (a failed request adds [a second
@@ -143,9 +145,10 @@ A failure that belongs to one pull request does not stop the others:
   cannot be read, and `merge` still refuses it with `shared_head`. That includes
   a head that a pull request moved to during the run, when `merge` read that pull
   request again first. It does that only when the review verdict is a success.
-- When the base branch cannot be read, the `merge` run stops. The error code is the
-  `reason` of the pull request that it was deciding. An explicit request prints no
-  decision then.
+- When the base branch cannot be read, the `merge` run stops and exits 1. The error code
+  is the `reason` of the pull request that it was deciding. A dry run gives that code to
+  each later pull request that the review lets through, and exits 1 also when an older
+  one is eligible. An explicit request prints no decision then.
 - When the list of pull requests cannot be read, or an entry has no usable head,
   `review --apply` sets every head it knows to `pending` and the run exits 1.
 
@@ -153,6 +156,19 @@ A failure that belongs to one pull request does not stop the others:
 | --- | --- | --- |
 | `review_snapshot_unavailable` | `pending` reason | A pull request with this head, or the list of pull requests, could not be read. The run exits 1 |
 | `review_snapshot_refs_changed` | `pending` reason | The head, the base, the draft state or the open state of a pull request with this head changed during the run. This is a normal race: it does not fail the run, and the next run decides the head |
+
+## The dry run of a merge
+
+`merge` without `--apply` lists every open pull request with its decision. It judges each
+one alone, against the base branch as it is now, so several can have `eligible: true`.
+`merge --apply` takes the first of them. That moves the base branch, so the next run
+decides the others again.
+
+On GitHub, a pull request whose review verdict is a success costs up to seven more reads
+than one that waits for a review. These cases add to that: one read for each person with a
+decisive review, two for an approval of an older head, one when a check name is in several
+suites, one when GitHub still computes the mergeability, and more pages for a list over
+100 entries.
 
 ## The squash commit
 
@@ -264,7 +280,7 @@ for at most three pull requests in one run.
 - The review gives one blocker at a time: a change request hides a missing approval.
 - When a read fails, the run exits 1 and prints the object with `error`. Blockers
   behind that read are then not visible. If the list of pull requests cannot be
-  read, there is only the refusal line.
+  read, `result` is `null`, so the object names no blocker.
 - `eligible` does not promise that the next run merges it: the oldest eligible pull
   request goes first. `request_sender_id` has no effect here, but a merge then needs
   a request.

@@ -83,6 +83,18 @@ END_COMMIT_OVERRIDE
 - Change: read the exit code. The object of a refusal has the key `error`, and its
   `result` can be `null` ([the output](cli.md#output)).
 
+**A dry run of `merge` decides every open pull request.** Before, it stopped at the first
+one that it would merge.
+
+- Who: your own script reads the output of `merge` without `--apply`. A run with
+  `--apply` does not change.
+- Check: does the script expect at most one `eligible: true`, or take the last entry?
+- Change:
+  - Take the first entry with `eligible: true`. That is the one that `merge --apply` takes.
+  - Expect exit 1 when the base branch cannot be read, also when an older pull request is
+    eligible. The decisions are still in `result`.
+  - The run makes more requests: see [the dry run of a merge](cli.md#the-dry-run-of-a-merge).
+
 ### From 0.4.0 or 0.5.0 to 0.6.0
 
 **The merge workflow needs `actions: read`.** The changelog does not list this.
