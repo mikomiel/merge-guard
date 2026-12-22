@@ -21,6 +21,9 @@ Dismissal withdraws approval. With `require_reviewed_head` enabled, editing an
 approval makes it unusable. A missing required check leaves the review pending.
 A failed check has its own status and blocks merge even if `review` is green.
 
+A pull request that changes or cannot be read during a run leaves only its own
+heads pending; the others get their verdict
+([cli.md](cli.md#a-pull-request-that-cannot-be-read)).
 A pull request that closes during collection can receive a pending status.
 Once it disappears from the open list, its old commit can retain a historical
 status. The merger checks live open state, refs, approval and checks again.

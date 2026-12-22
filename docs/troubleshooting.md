@@ -92,10 +92,12 @@ If only a maintainer's approval qualifies, the gate is green and the merge run r
 
 ## A run fails with `review_edit_state_unusable`
 
-**Symptom.** The `review` or `merge` run exits 1 with
-`merge_guard_refused: review_edit_state_unusable`. With `--apply`, `review` also
-publishes `review_snapshot_unavailable` for the heads it knows, so no head keeps
-an old green.
+**Symptom.** The `review` run exits 1 with
+`merge_guard_refused: review_edit_state_unusable`. With `--apply`, it also
+publishes `review_snapshot_unavailable` for the head of the pull request that it
+could not read, so that head keeps no old green. The other heads get their verdict.
+A `merge` run fails this way only when no pull request is eligible. Otherwise the
+code is the `reason` of that pull request in the JSON output.
 
 **Cause.** With `require_reviewed_head` on, the gate reads the body and the edit
 time of each review from GitHub's GraphQL API. The run fails when that read does
