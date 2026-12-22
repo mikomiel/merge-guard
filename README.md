@@ -59,8 +59,8 @@ access can turn `review` green, but only the configured reviewer's approval merg
 - Replace the 40 zeros in the review and merge workflows with the SHA from step 1.
 - In `merge-guard-review.yml`, replace `CI` with the `name:` of your CI workflow.
 - In `review-relay.yml`, replace `main` if your base branch has another name.
-- In `merge-guard-merge.yml`, delete the `release` job if you have no
-  `.github/workflows/release-please.yml`.
+- In `merge-guard-merge.yml`, keep an active `release` job only if you have
+  `.github/workflows/release-please.yml`. Otherwise delete it or comment it out.
 
 Keep each `permissions` block: the review workflow writes statuses, the merge
 workflow writes contents, pull requests and issues. You need no secret.
