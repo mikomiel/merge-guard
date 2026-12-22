@@ -1,0 +1,193 @@
+"""A failure that belongs to one pull request stays on that pull request."""
+
+from __future__ import annotations
+
+import pytest
+from test_runner import HEAD, OTHER, Fake, check, policy, pull, review
+
+from merge_guard import engine as runner
+
+THIRD = "f" * 40
+SUCCESS = ("success", "approved_at_head")
+UNAVAILABLE = ("pending", "review_snapshot_unavailable")
+REFS_CHANGED = ("pending", "review_snapshot_refs_changed")
+
+
+class Several(Fake):
+    """Approved, green pull requests. ``broken`` maps a number to its failure.
+
+    A failure is (method, call, answer): from that call on, the method answers
+    with ``answer`` for this pull request, or raises it.
+    """
+
+    def __init__(self, heads, broken=None, **kwargs):
+        super().__init__(prs=[pull(number, head) for number, head in heads.items()], **kwargs)
+        self.broken = broken or {}
+        self.calls = {}
+
+    def _answer(self, method, number, answer):
+        self.calls[method, number] = self.calls.get((method, number), 0) + 1
+        broken, call, instead = self.broken.get(number, (None, 0, None))
+        if broken != method or self.calls[method, number] < call:
+            return answer
+        if isinstance(instead, Exception):
+            raise instead
+        return instead
+
+    def pull(self, number):
+        return self._answer("pull", number, super().pull(number))
+
+    def reviews(self, number):
+        head = super().pull(number)["head"]["sha"]
+        return self._answer("reviews", number, self.reviews_by.get(number, [review(commit=head)]))
+
+    def check_runs(self, sha):
+        return [{**check(), "head_sha": sha}]
+
+
+def run_review(fake, apply=True, event_head=None):
+    return runner.run_review(fake, policy(), apply=apply, event_head=event_head)
+
+
+def verdicts(fake):
+    return {sha: (state, reason) for sha, state, reason in fake.published}
+
+
+ERROR = runner.ApiError("github_api_failed")
+UNREADABLE = [
+    (("pull", 1, ERROR), "github_api_failed"),
+    (("pull", 1, None), "github_pull_unreadable"),
+    (("pull", 1, {"state": "open"}), "github_pull_scope_unusable"),
+    (("reviews", 1, ERROR), "github_api_failed"),
+    (("reviews", 1, [{**review(), "state": "NEW"}]), "unknown_review_state"),
+    (("pull", 2, ERROR), "github_api_failed"),
+    (("pull", 2, None), "github_pull_unreadable"),
+]
+
+
+# Review runs -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("broken", "error"), UNREADABLE)
+def test_an_unreadable_pull_request_is_pending_alone_and_fails_the_run(broken, error):
+    fake = Several({1: HEAD, 2: OTHER, 3: THIRD}, {2: broken})
+    with pytest.raises((runner.ApiError, runner.mg.Unusable), match=f"^{error}$"):
+        run_review(fake)
+    assert verdicts(fake) == {HEAD: SUCCESS, OTHER: UNAVAILABLE, THIRD: SUCCESS}
+    assert fake.published[0][0] == OTHER  # before every success
+
+
+@pytest.mark.parametrize("change", [
+    {"head": {"sha": "9" * 40}}, {"head": None}, {"draft": True}, {"state": "closed"}])
+def test_changed_refs_are_pending_alone_and_do_not_fail_the_run(change):
+    fake = Several({1: HEAD, 2: OTHER}, {2: ("pull", 2, {**pull(2, OTHER), **change})})
+    assert run_review(fake) == {"heads": {HEAD: SUCCESS, OTHER: REFS_CHANGED}}
+    assert fake.published == [(OTHER, *REFS_CHANGED), (HEAD, *SUCCESS)]
+
+
+@pytest.mark.parametrize("call", [1, 2])
+def test_a_pull_request_that_moves_to_the_head_of_another_one_holds_that_head(call):
+    # Read at its new head and then unreadable, or moved after it was read.
+    fake = Several({1: HEAD, 2: OTHER}, {2: ("pull", call, pull(2, HEAD))})
+    if call == 1:
+        fake.reviews_by = {2: [{**review(), "submitted_at": None}]}
+        with pytest.raises(runner.mg.Unusable):
+            run_review(fake)
+    else:
+        run_review(fake)
+    assert verdicts(fake) == dict.fromkeys((HEAD, OTHER), UNAVAILABLE if call == 1 else REFS_CHANGED)
+
+
+@pytest.mark.parametrize("broken", [1, 2])
+@pytest.mark.parametrize(("state", "expected"), [
+    ("APPROVED", UNAVAILABLE), ("CHANGES_REQUESTED", ("failure", "changes_requested"))])
+def test_a_shared_head_gets_no_success_when_one_pull_request_is_unreadable(broken, state, expected):
+    fake = Several({1: HEAD, 2: HEAD, 3: THIRD}, {broken: ("reviews", 1, ERROR)},
+                   reviews={3 - broken: [review(state)]})
+    with pytest.raises(runner.ApiError, match="github_api_failed"):
+        run_review(fake)
+    assert verdicts(fake) == {HEAD: expected, THIRD: SUCCESS}
+
+
+def test_a_failed_pending_write_for_an_unreadable_pull_request_stops_every_success():
+    fake = Several({1: HEAD, 2: OTHER}, {2: ("pull", 1, ERROR)}, fail_state="pending")
+    with pytest.raises(runner.ApiError, match="review_publication_incomplete"):
+        run_review(fake)
+    assert fake.published == []
+
+
+def test_a_dry_run_with_an_unreadable_pull_request_fails_and_writes_nothing():
+    fake = Several({1: HEAD, 2: OTHER}, {2: ("pull", 1, ERROR)})
+    with pytest.raises(runner.ApiError, match="github_api_failed"):
+        run_review(fake, apply=False)
+    assert fake.published == []
+
+
+@pytest.mark.parametrize("listing", [ERROR, None, [
+    {"number": 1, "head": {"sha": HEAD}}, {"number": 2, "head": {"sha": "short"}}]])
+def test_an_unusable_listing_still_holds_every_known_head(listing):
+    fake = Several({1: HEAD})
+
+    def pulls():
+        if isinstance(listing, Exception):
+            raise listing
+        return listing
+
+    fake.pulls = pulls
+    with pytest.raises(runner.ApiError):
+        run_review(fake, event_head=THIRD)
+    known = [THIRD, HEAD] if isinstance(listing, list) else [THIRD]
+    assert verdicts(fake) == dict.fromkeys(known, UNAVAILABLE)
+
+
+# Merge runs ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("apply", [True, False])
+@pytest.mark.parametrize(("broken", "error"), [
+    *UNREADABLE[:-1], (("reviews", 2, ERROR), "github_api_failed")])
+def test_a_merge_run_names_an_unreadable_pull_request_and_decides_the_others(broken, error, apply):
+    fake = Several({1: HEAD, 2: OTHER}, {1: broken})
+    decisions = runner.run_merge(fake, policy(), apply=apply)
+    assert decisions == [
+        {"number": 1, "head": HEAD, "eligible": False, "merged": False, "reason": error},
+        {"number": 2, "head": OTHER, "eligible": True, "merged": apply, "reason": "eligible"}]
+    assert fake.merged == ([(2, OTHER)] if apply else [])
+
+
+def test_a_merge_run_with_nothing_eligible_ends_with_the_first_error():
+    fake = Several({1: HEAD, 2: OTHER, 3: THIRD}, {
+        1: ("reviews", 2, runner.ApiError("third")), 2: ("pull", 1, runner.ApiError("first")),
+        3: ("pull", 1, runner.ApiError("second"))})
+    with pytest.raises(runner.ApiError, match="^first$"):
+        runner.run_merge(fake, policy(), apply=True)
+    assert fake.merged == []
+
+
+@pytest.mark.parametrize("broken", [("pull", 1, ERROR), ("pull", 1, pull(2, HEAD, state="closed"))])
+def test_a_merge_run_counts_a_shared_head_from_the_listing(broken):
+    fake = Several({1: HEAD, 2: HEAD, 3: THIRD}, {2: broken})
+    decisions = {item["number"]: item for item in runner.run_merge(fake, policy(), apply=True)}
+    assert decisions[1]["reason"] == "shared_head"
+    assert fake.merged == [(3, THIRD)]
+
+
+def test_a_merge_run_counts_a_head_that_an_unreadable_pull_request_moved_to():
+    fake = Several({1: HEAD, 2: OTHER, 3: THIRD}, {2: ("pull", 1, pull(2, HEAD))},
+                   reviews={2: [{**review(), "submitted_at": None}]})
+    decisions = {item["number"]: item for item in runner.run_merge(fake, policy(), apply=True)}
+    assert decisions[1]["reason"] == "shared_head"
+    assert decisions[2]["head"] == HEAD
+    assert fake.merged == [(3, THIRD)]
+
+
+def test_an_unreadable_base_branch_still_ends_a_merge_run():
+    fake = Several({1: HEAD, 2: OTHER})
+
+    def branch_head(branch):
+        raise runner.ApiError("base_unreadable")
+
+    fake.branch_head = branch_head
+    with pytest.raises(runner.ApiError, match="base_unreadable"):
+        runner.run_merge(fake, policy(), apply=True)
+    assert fake.calls["pull", 1] == 2 and fake.calls["pull", 2] == 1
