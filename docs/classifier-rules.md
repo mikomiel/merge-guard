@@ -146,12 +146,12 @@ The example above passes no diff lines, so it cannot detect a symlink, a
 submodule or a binary file. The command line reads paths alone and detects none
 of them either.
 
-`effective_class(gate_class, proposed)` returns the stronger of the two classes,
+`effective_class(gate_class, proposed_change_class)` returns the stronger of the two classes,
 so a proposal can raise a class and never lower it.
 `required_check_profile_for(change_class, ci_applicability)` returns `checks/c1`,
 `checks/c2` or `checks/c3`, or `None` when `ci_applicability` is `not_onboarded`.
-`independent_review_required_for(route)` is true when the route includes
-`review`.
+`independent_review_required_for(assurance_route)` is true when the route
+includes `review`.
 
 Read the rule file from the base branch, not from the change being classified. A
 file taken from the change lets that change delete the rule that would escalate

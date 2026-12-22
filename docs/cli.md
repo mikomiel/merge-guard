@@ -96,6 +96,9 @@ for a write attempted outside the trusted context. A write to Forgejo is the
 unusable input `merge_guard_refused: forgejo_write_unsupported`: no context
 makes it, so it is not the trusted-context refusal.
 
+[Reason codes](reasons.md) lists every refusal code with its cause and the next
+action.
+
 ## A pull request that cannot be read
 
 A failure that belongs to one pull request does not stop the others:

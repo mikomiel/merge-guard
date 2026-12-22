@@ -13,6 +13,9 @@ example `merge_error` and `merge_unproven`.
 | Decision | `reason` of a pull request in the output of a `merge` run. A review verdict other than success is also the reason there |
 | Refusal | `merge_guard_refused: <code>` on stderr. Exit 1 is a failed operation, exit 2 is an unusable input |
 
+A refusal of a failed request has a second line, `merge_guard_detail:`, with the
+[detail of the failure](cli.md#detail-of-a-failed-request).
+
 Text after `: ` is a detail, for example the name of a check. In the tables,
 `github_` and `forgejo_` name the forge of the run.
 
@@ -42,7 +45,7 @@ A status `success` is not in this table.
 | `shared_head` | Decision | Several open pull requests have this head | Keep one of them open, or give each its own commit |
 | `refs_changed` | Decision | The head or the base moved during the run, or the pull request does not name the tip of the base branch | Run again. If it repeats, update the branch from the base branch |
 | `pull_not_ready` | Decision | The pull request is a draft, is not open or does not target the base branch | Mark it ready, reopen it or change its base |
-| `mergeability_not_clean` | Decision | The forge does not report the pull request as cleanly mergeable: a conflict, a branch behind its base, branch protection, or no answer yet | Resolve conflicts, update the branch or satisfy the protection rule. If the forge had no answer yet, run again |
+| `mergeability_not_clean` | Decision | The forge does not report the pull request as cleanly mergeable: a conflict, a branch behind its base, branch protection, or no answer yet | Resolve conflicts, update the branch or satisfy the protection rule. If the forge had no answer yet, run again. The decision names the state: see [a pull request that is not clean](cli.md#a-pull-request-that-is-not-clean) |
 | `required_check_run_missing` | Decision | A required check has no run for this head | The same as for `required_check_missing` |
 | `required_check_not_success` | Decision | A run of a required check is not a completed success. Each workflow with that job name must pass | Wait, or fix and re-run the failed job. See [check runs with one name](cli.md#check-runs-with-one-name) |
 | `additional_check_not_green` | Decision | Another check run is unfinished or failed | Wait for it, or fix it |
@@ -65,6 +68,7 @@ These appear as a decision, a refusal with exit 1, or inside
 | --- | --- | --- |
 | `github_transport_unavailable`, `forgejo_transport_unavailable` | The request did not run or got no answer: `gh` is missing, a timeout, or on Forgejo a network error | Run again. Check the network and the status of the forge |
 | `github_api_failed`, `forgejo_api_failed` | The forge answered with an error or with more than 4 MiB. On GitHub also a failed `gh` call, for example without a network | Check the permissions of the workflow or token and the rate limit, then run again |
+| `forge_read_time_exhausted` | Not read, because earlier reads of this run used up the time to wait for an answer | Run again when the forge answers |
 | `github_response_unreadable`, `forgejo_response_unreadable` | The answer is not JSON | Run again |
 | `github_check_runs_total_changed`, `github_check_runs_incomplete`, `forgejo_page_total_changed`, `forgejo_page_item_repeated`, `forgejo_pagination_incomplete` | A list changed, or was not complete, while the gate read it | Run again when the checks are quiet |
 | `github_pagination_exhausted`, `forgejo_pagination_exhausted` | A list is longer than the gate reads | Close old pull requests, or a person merges this one |
@@ -143,6 +147,28 @@ cannot be read or is not TOML gives the error text in place of a code.
 | `rules_wrong_type`, `rules_unknown_field`, `rules_missing_section`, `rules_missing_field`, `rules_class_invalid`, `rules_entry_invalid` | The rule file does not follow the format. The detail names the place | Correct that place |
 | `rules_rule_id_empty`, `rules_rule_id_invalid`, `rules_rule_id_duplicate` | A rule `id` is empty, has a character that is not allowed or is used twice | Give each rule its own plain `id` |
 | `path_quoted` | Git printed a changed path in quotes | List the paths as [the classifier rules](classifier-rules.md#listing-the-changed-paths) say |
+
+## Batch plan
+
+No command returns these codes yet. The functions in `merge_guard/batch.py` give
+them to code that calls them. `plan` gives one reason for each pull request that
+it leaves out: a code below, or the code of the gate. The other functions raise
+an error. See [batch design](design/batch.md).
+
+| Code | Where | Cause | Next action |
+| --- | --- | --- | --- |
+| `batch_alone` | Left out | Only one pull request could be in the batch | Merge it as usual |
+| `batch_head_shared` | Left out | Several pull requests have this head | Keep one of them open, or give each its own commit |
+| `batch_paths_unknown` | Left out | The list of changed paths is unknown or cut off | Handle this pull request alone |
+| `batch_sensitive` | Left out | The change needs a human decision | A person reviews and merges it alone |
+| `batch_path_shared` | Left out | It changes a path of an older member, or a file and a folder have one name | Let it land after the batch |
+| `batch_full` | Left out | The batch has the maximum number of members | Put it in a later batch |
+| `batch_conflict: pull request #<number>` | Error | This pull request conflicts with the base or with an older member | Leave it out, or resolve the conflict |
+| `batch_size_invalid` | Error | The maximum size is not an integer of 2 or more, or `split` got one member | Correct the argument |
+| `batch_candidate_invalid` | Error | A candidate or the base commit is malformed, a number repeats or there is no member | Correct the arguments |
+| `batch_clone_shallow` | Error | The clone is shallow | Fetch the full history |
+| `batch_git_failed` | Error | A git command did not run, timed out or failed | Use git 2.41 or later and a clone with every object |
+| `batch_tree_mismatch` | Error | The tree is not the tree that the members give | Do not merge it. Build the combined tree again |
 
 ## Release actions
 
