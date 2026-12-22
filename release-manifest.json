@@ -24,8 +24,8 @@
       "bytes": 5647
     },
     "merge_guard/engine.py": {
-      "sha256": "1b2b2785080ea563885a91ce842633be77e77786b332f8b96908b4d191f7b89e",
-      "bytes": 37672
+      "sha256": "aa453e566d86068200c2e7baae5f98240aa9ad6cc390f325a593a02cb3417740",
+      "bytes": 37761
     },
     "merge_guard/forge.py": {
       "sha256": "15f8b7792ae5029a1073a2cc180813099245df36992e83a4846fc5c6d371c113",
