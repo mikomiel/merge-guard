@@ -65,12 +65,22 @@ class ApiError(RuntimeError):
     """A forge operation is unavailable or its postcondition is unproven.
 
     ``status`` is the HTTP status when the forge answered with an error, and None
-    when it gave no answer or the status is not known.
+    when it gave no answer or the status is not known. ``error_class`` says how a
+    request failed: ``http_error``, ``timeout``, ``no_status`` or ``too_large``.
+    Neither ever holds text from the forge.
     """
 
-    def __init__(self, code: str, status: int | None = None) -> None:
+    def __init__(self, code: str, status: int | None = None,
+                 error_class: str | None = None) -> None:
         super().__init__(code)
         self.status = status
+        self.error_class = "http_error" if status is not None else error_class
+
+    @property
+    def detail(self) -> dict[str, Any]:
+        """The output fields that go with the code; empty when no request failed."""
+        fields = {"error_class": self.error_class, "http_status": self.status}
+        return {name: value for name, value in fields.items() if value is not None}
 
 
 class MergeLanded(ApiError):

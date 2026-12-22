@@ -67,7 +67,8 @@ def test_a_refused_merge_is_recorded_and_the_next_pull_request_merges(status):
     refused = runner.ApiError("github_api_failed", status)
     fake = Merging({1: HEAD, 2: OTHER}, {1: (refused, not_merged(1, HEAD))})
     assert run(fake) == [
-        {"number": 1, "head": HEAD, "eligible": True, "merged": False, "reason": "github_api_failed"},
+        {"number": 1, "head": HEAD, "eligible": True, "merged": False, "reason": "github_api_failed",
+         **refused.detail},
         {"number": 2, "head": OTHER, "eligible": True, "merged": True, "reason": "eligible"}]
 
 
@@ -95,7 +96,8 @@ def test_a_merge_that_landed_behind_an_error_is_reported_and_is_the_only_one(err
     fake = Merging({1: HEAD, 2: OTHER}, {1: (error, merged_pull(1, HEAD))},
                    issues={11: {"state": "open"}}, closing=[11])
     assert run(fake) == [{"number": 1, "head": HEAD, "eligible": True, "merged": True,
-                          "reason": "eligible", "merge_error": str(error), "issues_closed": [11]}]
+                          "reason": "eligible", "merge_error": str(error), "issues_closed": [11],
+                          **error.detail}]
     assert fake.merged == [(1, HEAD)]
 
 
@@ -117,7 +119,7 @@ def test_a_merge_that_may_have_landed_stops_the_run(error, after):
         run(fake)
     assert caught.value.decisions == [
         {"number": 1, "head": HEAD, "eligible": True, "merged": False, "reason": str(error),
-         "merge_unproven": True}]
+         "merge_unproven": True, **error.detail}]
     assert fake.merged == [(1, HEAD)]
 
 
@@ -231,7 +233,7 @@ def test_a_failed_merge_run_prints_its_decisions_and_exits_1(monkeypatch, tmp_pa
     decision = {"number": 1, "merged": False, "reason": "github_api_failed"}
 
     def failed(api, policy, apply):
-        raise runner.MergeRunFailed("github_api_failed", [decision])
+        raise runner.MergeRunFailed(runner.ApiError("github_api_failed", 403), [decision])
 
     monkeypatch.setattr(cli, "run_merge", failed)
     path = tmp_path / "policy.toml"
@@ -241,5 +243,7 @@ def test_a_failed_merge_run_prints_its_decisions_and_exits_1(monkeypatch, tmp_pa
     assert cli.main(["merge", "--policy", str(path)]) == cli.EXIT_OPERATIONAL
     out, err = capsys.readouterr()
     assert json.loads(out) == {"mode": "merge", "apply": False, "result": [decision],
-                               "error": "github_api_failed"}
-    assert err == "merge_guard_refused: github_api_failed\n"
+                               "error": "github_api_failed", "error_class": "http_error",
+                               "http_status": 403}
+    assert err == ("merge_guard_refused: github_api_failed\n"
+                   "merge_guard_detail: error_class=http_error http_status=403\n")

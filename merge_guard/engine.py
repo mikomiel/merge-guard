@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import time
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -187,6 +188,37 @@ def carried_heads(api: Forge, pr: dict[str, Any], reviews: list[Any],
     return {old} if current == previous else set()
 
 
+#: How long the reads of one run may wait for a forge that does not answer. The job
+#: has ten minutes, and it still has to write the pending statuses after the reads.
+MAX_SILENCE_SECONDS = 120.0
+
+
+class Silence:
+    """Refuses further reads once the forge left too many of them without an answer.
+
+    Only the time of reads that ended without an answer counts, so a slow forge or
+    a long list of pull requests does not use it up.
+    """
+
+    def __init__(self) -> None:
+        self.seconds = 0.0
+
+    def read(self, call: Callable[..., Any], *args: Any) -> Any:
+        if self.seconds >= MAX_SILENCE_SECONDS:
+            raise ApiError("forge_read_time_exhausted")
+        started = time.perf_counter()
+        try:
+            return call(*args)
+        except ApiError as exc:
+            if exc.error_class in ("timeout", "no_status"):
+                self.seconds += time.perf_counter() - started
+            raise
+
+
+def _detail(exc: ApiError | mg.Unusable) -> dict[str, Any]:
+    return exc.detail if isinstance(exc, ApiError) else {}
+
+
 @dataclass(frozen=True)
 class Unread:
     """An open pull request that could not be read, and the heads seen on it, newest last."""
@@ -246,7 +278,8 @@ def _deep_read(api: Forge, number: Any, heads: list[str], policy: mg.Policy,
 
 def collect_reviews(api: Forge, known_heads: set[str] | Counter[str], policy: mg.Policy,
                     request: dispatch.Request | None = None,
-                    unread: list[Unread] | None = None) -> list[dict[str, Any]]:
+                    unread: list[Unread] | None = None,
+                    silence: Silence | None = None) -> list[dict[str, Any]]:
     """List first (recording every head), then deep-read each open pull, oldest first.
 
     A pull request that cannot be read goes to ``unread`` and the others are
@@ -261,6 +294,7 @@ def collect_reviews(api: Forge, known_heads: set[str] | Counter[str], policy: mg
     ``github_...`` is unchanged on GitHub, and Forgejo gets ``forgejo_...``.
     """
     forge = _forge_name(api)
+    silence = silence or Silence()
     listing = api.pulls()
     if not isinstance(listing, list):
         raise ApiError(f"{forge}_pull_listing_unusable")
@@ -282,7 +316,7 @@ def collect_reviews(api: Forge, known_heads: set[str] | Counter[str], policy: mg
         number, heads = entry.get("number"), [entry["head"]["sha"]]
         pr = None
         try:
-            pr = _deep_read(api, number, heads, policy, request)
+            pr = silence.read(_deep_read, api, number, heads, policy, request)
         except (ApiError, mg.Unusable) as exc:
             if unread is None:
                 raise
@@ -296,14 +330,15 @@ def collect_reviews(api: Forge, known_heads: set[str] | Counter[str], policy: mg
 def run_review(api: Forge, policy: mg.Policy, apply: bool, event_head: str | None) -> dict[str, Any]:
     known = {event_head} if mg.valid_sha(event_head) else set()
     unread: list[Unread] = []
+    silence = Silence()
     try:
-        snapshot = collect_reviews(api, known, policy, unread=unread)
+        snapshot = collect_reviews(api, known, policy, unread=unread, silence=silence)
         plan = mg.review_plan(snapshot, policy)
         set_aside: dict[str, str] = {}
         for pr in snapshot:
             head = pr["head"]["sha"]
             try:
-                current = _read_pull(api, pr["number"])
+                current = silence.read(_read_pull, api, pr["number"])
             except ApiError as exc:
                 unread.append(Unread(pr["number"], [head], exc))
                 continue
@@ -328,7 +363,8 @@ def run_review(api: Forge, policy: mg.Policy, apply: bool, event_head: str | Non
                            if plan[pr["head"]["sha"]][0] == "success"})
         for head in approved:
             try:
-                missing = mg.missing_required_check(api.check_runs(head), head, policy)
+                missing = mg.missing_required_check(
+                    silence.read(api.check_runs, head), head, policy)
             except (mg.Unusable, ApiError) as exc:
                 # A check snapshot that cannot be read for this head is local to
                 # it: the other heads still get their status, and this one names
@@ -351,16 +387,17 @@ def run_review(api: Forge, policy: mg.Policy, apply: bool, event_head: str | Non
     if apply:
         # Every non-success verdict first. A failed revocation aborts before any
         # success is published, so a broken context cannot leave an old green.
-        failed = False
+        failed: ApiError | None = None
         for head, (state, reason) in sorted(plan.items()):
             if state == "success":
                 continue
             try:
                 api.publish(head, state, reason)
-            except ApiError:
-                failed = True
+            except ApiError as exc:
+                failed = failed or exc
         if failed:
-            raise ApiError("review_publication_incomplete")
+            raise ApiError("review_publication_incomplete", failed.status,
+                           failed.error_class) from failed
         for head, (state, reason) in sorted(plan.items()):
             if state == "success":
                 api.publish(head, state, reason)
@@ -432,9 +469,27 @@ def _decide(api: Forge, current: dict[str, Any], policy: mg.Policy) -> tuple[boo
 class MergeRunFailed(ApiError):
     """The first error of a merge run that landed nothing, with every decision."""
 
-    def __init__(self, code: str, decisions: list[dict[str, Any]]) -> None:
-        super().__init__(code)
+    def __init__(self, error: ApiError | mg.Unusable, decisions: list[dict[str, Any]]) -> None:
+        super().__init__(str(error), getattr(error, "status", None),
+                         getattr(error, "error_class", None))
         self.decisions = decisions
+
+
+#: GitHub computes the mergeability in the background, and the first read of a pull
+#: request starts that. One run waits this long, for this many pull requests.
+MERGEABILITY_WAIT_SECONDS = 5.0
+MAX_MERGEABILITY_WAITS = 3
+MERGEABILITY = {"behind": "behind", "dirty": "conflict", "blocked": "blocked",
+                "unstable": "unstable"}
+
+
+def _mergeability(pr: dict[str, Any]) -> str:
+    """The state behind ``mergeability_not_clean``, as one of our own words."""
+    state = pr.get("mergeable_state")
+    if pr.get("mergeable") is None or state == "unknown":
+        return "not_computed"
+    known = MERGEABILITY.get(state) if isinstance(state, str) else None
+    return known or ("conflict" if pr["mergeable"] is False else "other")
 
 
 def _count_move(counts: Counter[str], pr: Any, head: str, policy: mg.Policy) -> None:
@@ -471,6 +526,7 @@ def _merge(api: Forge, decision: dict[str, Any], policy: mg.Policy,
     try:
         api.merge(number, head)
     except ApiError as exc:
+        decision.update(exc.detail)
         landed = (True if isinstance(exc, MergeLanded)
                   else _landed(api, number, head, policy, counts))
         if landed is not True:
@@ -501,18 +557,19 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
         request = dispatch.receive(api, policy)
     counts: Counter[str] = Counter()
     unread: list[Unread] = []
-    snapshot = collect_reviews(api, counts, policy, request, None if request else unread)
+    silence, waits = Silence(), MAX_MERGEABILITY_WAITS
+    snapshot = collect_reviews(api, counts, policy, request, None if request else unread, silence)
     plan = mg.review_plan(snapshot, policy)
     errors = [item.error for item in unread]
     decisions: list[dict[str, Any]] = [
         {"number": item.number, "head": item.heads[-1], "eligible": False, "merged": False,
-         "reason": str(item.error)} for item in unread]
+         "reason": str(item.error), **_detail(item.error)} for item in unread]
 
     def unreadable(decision: dict[str, Any], exc: ApiError | mg.Unusable) -> None:
         if request:
             raise exc
         errors.append(exc)
-        decision["reason"] = str(exc)
+        decision.update(_detail(exc), reason=str(exc))
 
     for pr in snapshot:
         head, base, number = pr["head"]["sha"], pr["base"]["sha"], pr["number"]
@@ -526,11 +583,17 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
             continue
         # The list view carries no mergeable/changed_files: re-read the PR.
         try:
-            current = api.pull(number)
+            current = silence.read(api.pull, number)
+            _count_move(counts, current, head, policy)
+            if (waits and mg.same_refs(pr, current, policy)
+                    and _mergeability(current) == "not_computed"):
+                waits -= 1
+                time.sleep(MERGEABILITY_WAIT_SECONDS)
+                current = silence.read(api.pull, number)
+                _count_move(counts, current, head, policy)
         except (ApiError, mg.Unusable) as exc:
             unreadable(decision, exc)
             continue
-        _count_move(counts, current, head, policy)
         try:
             changed = (not mg.same_refs(pr, current, policy)
                        or (request and not request.matches(current, policy))
@@ -542,11 +605,13 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
             decision["reason"] = "refs_changed"
             continue
         try:
-            eligible, reason = _decide(api, current, policy)
+            eligible, reason = silence.read(_decide, api, current, policy)
         except (ApiError, mg.Unusable) as exc:
             unreadable(decision, exc)
             continue
         decision.update(eligible=eligible, reason=reason)
+        if reason == "mergeability_not_clean":
+            decision["mergeability"] = _mergeability(current)
         if eligible and apply:
             if request:
                 request.confirm(api, policy)
@@ -571,7 +636,7 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
             # One admitted merge per run; the base moved, so the next run decides.
             break
     if errors and not any(item["merged" if apply else "eligible"] for item in decisions):
-        raise MergeRunFailed(str(errors[0]), decisions) from errors[0]
+        raise MergeRunFailed(errors[0], decisions) from errors[0]
     return decisions
 
 
