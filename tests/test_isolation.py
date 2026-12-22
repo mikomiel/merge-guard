@@ -7,7 +7,7 @@ from test_runner import HEAD, OTHER, Fake, check, policy, pull, review
 
 from merge_guard import engine as runner
 
-THIRD = "f" * 40
+THIRD, FOURTH = "f" * 40, "9" * 40
 SUCCESS = ("success", "approved_at_head")
 UNAVAILABLE = ("pending", "review_snapshot_unavailable")
 REFS_CHANGED = ("pending", "review_snapshot_refs_changed")
@@ -177,12 +177,45 @@ def test_a_merge_run_names_a_pull_request_it_refuses_and_decides_the_others(brok
     assert fake.merged == ([(2, OTHER)] if apply else [])
 
 
-@pytest.mark.parametrize("apply", [True, False])
-def test_a_merge_run_decides_nothing_after_the_first_eligible_pull_request(apply):
+def test_a_merge_run_decides_nothing_after_the_first_eligible_pull_request():
     fake = Several({1: HEAD, 2: OTHER})
-    assert runner.run_merge(fake, policy(), apply=apply) == [
-        {"number": 1, "head": HEAD, "eligible": True, "merged": apply, "reason": "eligible"}]
-    assert fake.merged == ([(1, HEAD)] if apply else [])
+    assert runner.run_merge(fake, policy(), apply=True) == [
+        {"number": 1, "head": HEAD, "eligible": True, "merged": True, "reason": "eligible"}]
+    assert fake.merged == [(1, HEAD)]
+
+
+def test_a_dry_merge_run_decides_every_pull_request():
+    fake = Several({1: HEAD, 2: OTHER, 3: THIRD, 4: FOURTH}, {4: ("pull", 1, ERROR)}, reviews={2: []})
+    decisions = {item["number"]: item for item in runner.run_merge(fake, policy(), apply=False)}
+    assert {number: (item["eligible"], item["reason"]) for number, item in decisions.items()} == {
+        1: (True, "eligible"), 2: (False, "current_head_approval_required"),
+        3: (True, "eligible"), 4: (False, "github_api_failed")}
+    assert fake.merged == []
+
+
+@pytest.mark.parametrize(("failing", "decided"), [(1, []), (2, [(1, True, "eligible")])])
+def test_a_dry_merge_run_fails_when_the_base_branch_cannot_be_read(failing, decided):
+    """Also after an eligible pull request: the others have no decision of their own."""
+    heads = dict(zip(range(1, 5), (HEAD, OTHER, THIRD, FOURTH), strict=True))
+    fake = Several(heads, reviews={3: []})
+    base, reads = fake.branch_head, []
+
+    def branch_head(branch):
+        reads.append(branch)
+        if len(reads) == failing:
+            raise runner.ApiError("github_api_failed", 502)
+        return base(branch)
+
+    fake.branch_head = branch_head
+    with pytest.raises(runner.MergeRunFailed, match="^github_api_failed$") as caught:
+        runner.run_merge(fake, policy(), apply=False)
+    assert caught.value.detail == {"error_class": "http_error", "http_status": 502}
+    decisions = caught.value.decisions
+    assert [(item["number"], item["eligible"], item["reason"]) for item in decisions] == [
+        *decided, *((number, False, "current_head_approval_required" if number == 3
+                     else "github_api_failed") for number in range(failing, 5))]
+    assert decisions[-1]["http_status"] == 502
+    assert len(reads) == failing and fake.calls["pull", 4] == 1  # Nothing more is read.
 
 
 def test_a_merge_run_with_nothing_eligible_ends_with_the_first_error():

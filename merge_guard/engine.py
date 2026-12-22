@@ -571,6 +571,9 @@ class _Queue:
     stale: bool = False
     #: Read this pull request alone, and go on after a blocker to find the others.
     only: int | None = None
+    #: Give every pull request a reason, also after the base branch could not be read.
+    every: bool = False
+    base_error: ApiError | mg.Unusable | None = None
     silence: Silence = field(default_factory=Silence)
     counts: Counter[str] = field(default_factory=Counter)
     errors: list[ApiError | mg.Unusable] = field(default_factory=list)
@@ -616,6 +619,9 @@ class _Queue:
                 continue
             if plan[head][0] != "success" and self.refuse(decision, plan[head][1]):
                 continue
+            if self.base_error:
+                self.unreadable(decision, self.base_error)
+                continue
             # The list view carries no mergeable/changed_files: re-read the PR.
             try:
                 current = silence.read(api.pull, number)
@@ -639,6 +645,9 @@ class _Queue:
                     changed = tip != base and not (self.stale and mg.valid_sha(tip))
             except (ApiError, mg.Unusable) as exc:
                 self.unreadable(decision, exc)
+                self.base_error = exc
+                if self.every:
+                    continue
                 return  # Every pull request needs the base branch.
             # There is no tip when the pull request itself changed: nothing is left to decide.
             if changed and (self.refuse(decision, "refs_changed") or not mg.valid_sha(tip)):
@@ -647,21 +656,24 @@ class _Queue:
 
 
 def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]]:
-    """Merge the oldest eligible pull request, and say why each other one was not.
+    """Merge the oldest eligible pull request, and say why each older one was not.
+
+    A dry run decides every open pull request, each one alone against the base as it
+    is now. An applied run merges the first eligible one of that list.
 
     A pull request that cannot be read, or whose merge the forge refused, gets the
     error code as its reason, and the run goes on. A merge that may have landed
     stops it, because the base may have moved, and so does a base branch that
-    cannot be read. When nothing landed (in a dry run:
-    when nothing is eligible), the first such error ends the run. An explicit
-    request has one target, so there every error ends the run.
+    cannot be read. When nothing landed (in a dry run: when nothing is eligible, or
+    the base branch could not be read), the first such error ends the run. An
+    explicit request has one target, so there every error ends the run.
     """
     request = None
     if policy.request_sender_id is not None:
         if not trusted_context(policy, "merge"):
             raise ApiError("request_context_required")
         request = dispatch.receive(api, policy)
-    queue = _Queue(api, policy, request)
+    queue = _Queue(api, policy, request, every=not apply)
     errors, decisions = queue.errors, queue.decisions
     for decision, current in queue.undecided():
         try:
@@ -692,10 +704,10 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
                 decision["issues_unclosed"] = refused
             if unread:
                 decision["issues_unread"] = True
-        if eligible:
             # One admitted merge per run; the base moved, so the next run decides.
             break
-    if errors and not any(item["merged" if apply else "eligible"] for item in decisions):
+    if errors and (queue.base_error or not any(
+            item["merged" if apply else "eligible"] for item in decisions)):
         raise MergeRunFailed(errors[0], decisions) from errors[0]
     return decisions
 
