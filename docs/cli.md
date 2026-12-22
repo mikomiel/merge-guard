@@ -106,7 +106,9 @@ A failure that belongs to one pull request does not stop the others:
   pull request. Otherwise the run exits 1 with the first error. Every error of an
   explicit request exits 1.
 - A head that several listed pull requests carry gets no success while one of them
-  cannot be read, and `merge` still refuses it with `shared_head`.
+  cannot be read, and `merge` still refuses it with `shared_head`. That includes
+  a head that a pull request moved to during the run, when `merge` decided that
+  pull request first.
 - When the list of pull requests cannot be read, or an entry has no usable head,
   `review --apply` sets every head it knows to `pending` and the run exits 1.
 

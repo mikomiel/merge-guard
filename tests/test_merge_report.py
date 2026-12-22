@@ -71,6 +71,25 @@ def test_a_refused_merge_is_recorded_and_the_next_pull_request_merges(status):
         {"number": 2, "head": OTHER, "eligible": True, "merged": True, "reason": "eligible"}]
 
 
+@pytest.mark.parametrize("change", [{}, {"user": None}, {"base": None}])
+@pytest.mark.parametrize("late", [False, True])
+def test_a_head_that_an_earlier_pull_request_moved_to_is_not_merged(late, change):
+    # Seen by the read before the decision, or by the read after a refused merge.
+    moved = {**not_merged(1, OTHER), **change}
+    fake = (Merging({1: HEAD, 2: OTHER, 3: THIRD}, {1: (REFUSED, moved)}) if late
+            else Merging({1: HEAD, 2: OTHER, 3: THIRD}, broken={1: ("pull", 2, moved)}))
+    assert [(item["number"], item["merged"], item["reason"]) for item in run(fake)] == [
+        (1, False, "github_api_failed" if late else "refs_changed"),
+        (2, False, "shared_head"), (3, True, "eligible")]
+
+
+@pytest.mark.parametrize("change", [{"state": "closed"}, {"base": {"ref": "next"}}])
+def test_a_pull_request_that_left_the_scope_does_not_hold_the_head_it_names(change):
+    moved = {**pull(1, OTHER), **change}
+    fake = Merging({1: HEAD, 2: OTHER}, broken={1: ("pull", 2, moved)})
+    assert run(fake)[1]["merged"] is True
+
+
 @pytest.mark.parametrize("error", [LOST, REFUSED, runner.ApiError("merge_not_confirmed")])
 def test_a_merge_that_landed_behind_an_error_is_reported_and_is_the_only_one(error):
     fake = Merging({1: HEAD, 2: OTHER}, {1: (error, merged_pull(1, HEAD))},

@@ -203,6 +203,21 @@ def _read_pull(api: Forge, number: Any) -> dict[str, Any]:
     return pr
 
 
+def _named_head(pr: Any, policy: mg.Policy) -> str | None:
+    """The head that an answer names for an open pull request, usable or not.
+
+    An answer that fails the scope check can still name a head that another pull
+    request carries. A readable other base branch left the scope.
+    """
+    if not isinstance(pr, dict) or pr.get("state") == "closed":
+        return None
+    now, base = pr.get("head"), pr.get("base")
+    head = now.get("sha") if isinstance(now, dict) else None
+    ref = base.get("ref") if isinstance(base, dict) else None
+    in_scope = not isinstance(ref, str) or ref == policy.base_branch
+    return head if in_scope and mg.valid_sha(head) else None
+
+
 def _deep_read(api: Forge, number: Any, heads: list[str], policy: mg.Policy,
                request: dispatch.Request | None) -> dict[str, Any] | None:
     """One pull request with its review evidence, or None when it closed meanwhile.
@@ -214,12 +229,8 @@ def _deep_read(api: Forge, number: Any, heads: list[str], policy: mg.Policy,
         raise ApiError("request_target_changed")
     if pr.get("state") == "closed":
         return None
-    now, base = pr.get("head"), pr.get("base")
-    head = now.get("sha") if isinstance(now, dict) else None
-    ref = base.get("ref") if isinstance(base, dict) else None
-    # Before the scope check: an answer that fails it can still name a head that
-    # another pull request carries. A readable other base branch left the scope.
-    if mg.valid_sha(head) and (not isinstance(ref, str) or ref == policy.base_branch):
+    head = _named_head(pr, policy)
+    if head is not None:
         heads.append(head)
     if not mg.pull_scope(pr, policy):
         raise ApiError(f"{_forge_name(api)}_pull_scope_unusable")
@@ -426,12 +437,21 @@ class MergeRunFailed(ApiError):
         self.decisions = decisions
 
 
-def _landed(api: Forge, number: int, head: str) -> bool | None:
+def _count_move(counts: Counter[str], pr: Any, head: str, policy: mg.Policy) -> None:
+    """Count the head a pull request moved to, so that a later one is refused as shared."""
+    now = _named_head(pr, policy)
+    if now is not None and now != head:
+        counts[now] += 1
+
+
+def _landed(api: Forge, number: int, head: str, policy: mg.Policy,
+            counts: Counter[str]) -> bool | None:
     """Whether the pull request is merged at this head, or None when that is unknown."""
     try:
         pr = _read_pull(api, number)
     except (ApiError, mg.Unusable):
         return None
+    _count_move(counts, pr, head, policy)
     if pr.get("merged") is False:
         return False
     now = pr.get("head")
@@ -439,7 +459,8 @@ def _landed(api: Forge, number: int, head: str) -> bool | None:
                     and isinstance(now, dict) and now.get("sha") == head) else None
 
 
-def _merge(api: Forge, decision: dict[str, Any]) -> ApiError | None:
+def _merge(api: Forge, decision: dict[str, Any], policy: mg.Policy,
+           counts: Counter[str]) -> ApiError | None:
     """Merge, and record what is proven. The error comes back unless the merge landed.
 
     Only an answer that refuses the request, together with a pull request that is
@@ -450,7 +471,8 @@ def _merge(api: Forge, decision: dict[str, Any]) -> ApiError | None:
     try:
         api.merge(number, head)
     except ApiError as exc:
-        landed = True if isinstance(exc, MergeLanded) else _landed(api, number, head)
+        landed = (True if isinstance(exc, MergeLanded)
+                  else _landed(api, number, head, policy, counts))
         if landed is not True:
             decision["reason"] = str(exc)
             refused = exc.status is not None and 400 <= exc.status < 500 and exc.status != 408
@@ -507,6 +529,7 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
         except (ApiError, mg.Unusable) as exc:
             unreadable(decision, exc)
             continue
+        _count_move(counts, current, head, policy)
         if (not mg.same_refs(pr, current, policy) or (request and not request.matches(current, policy))
                 or api.branch_head(policy.base_branch) != base):
             decision["reason"] = "refs_changed"
@@ -520,7 +543,7 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
         if eligible and apply:
             if request:
                 request.confirm(api, policy)
-            error = _merge(api, decision)
+            error = _merge(api, decision, policy, counts)
             if error is not None:
                 errors.append(error)
                 if request or decision.get("merge_unproven"):
