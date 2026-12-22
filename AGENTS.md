@@ -85,6 +85,7 @@ python -m pytest -q
 - A source change does not authorize a tag or a release.
 - `actions/` holds the shared release actions, and other repositories publish
   with them. No job that can publish runs code of the released repository.
+  `release-image` is the one exception, because it builds the `Dockerfile`.
   `docs/release-actions.md` changes with the actions.
 
 ## Content boundary

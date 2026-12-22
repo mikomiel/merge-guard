@@ -7,10 +7,11 @@ the GitHub Release becomes visible last.
 | Action | What it does | What it refuses |
 |---|---|---|
 | `actions/release-verify` | Checks the tag and gives its `version` | A tag that is not on `main`, does not match the version files, or moved |
+| `actions/release-image` | Builds amd64 and arm64 with an SBOM and an attestation, then tags the image | An image that has no attestation or that nobody can pull without an account |
 | `actions/release-finalize` | Publishes the draft release of the tag | A moved tag, or a draft that holds files |
 
-Every refusal prints `release_<action>_refused:` and a reason, and the release stays
-a draft. One check can only run after the publication: `not_immutable` means that
+Every refusal prints `release_<action>_refused:` and a reason. A refused image gets no
+version tag, and a refused release stays a draft. One check can only run after the publication: `not_immutable` means that
 the release is public but can still change. The workflow token cannot read that
 setting earlier, so do step 3 first.
 
@@ -29,6 +30,41 @@ setting earlier, so do step 3 first.
 4. Add a tag ruleset for `refs/tags/v*` that blocks updates and deletions.
 5. For Dependabot, add the `github-actions` ecosystem. It updates the pins.
 
+## Images
+
+Add this job for each image and name it in `needs` of `finalize`:
+
+```yaml
+  image:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: mikomiel/merge-guard/actions/release-image@<sha>
+        with:
+          image: ghcr.io/owner/name
+```
+
+`file` names another Dockerfile, and `target` a build stage. The version tag has no
+`v`: `ghcr.io/owner/name:1.2.3`. `latest` moves only for the highest release of
+`main`. The action decides that after the build, so a slow or repeated run of an older
+release does not move `latest` back.
+
+GitHub creates a new package as private. The first `image` job therefore stops before
+it tags the image. Make the package public in its settings, then run the failed jobs
+again.
+
+To verify an image:
+
+```bash
+gh attestation verify oci://ghcr.io/owner/name:1.2.3 --repo owner/name
+```
+
 ## Continue a failed release
 
 Run the failed jobs again:
@@ -43,5 +79,6 @@ When that run is gone, start a new one on the same tag:
 gh workflow run release.yml --ref v1.2.3
 ```
 
-A second run only checks a release that is already published. When the code is
-wrong, release the next version. Never move a tag.
+A second run does not build a version that the registry already has, and it only checks
+a release that is already published. When the code is wrong, release the next version.
+Never move a tag.
