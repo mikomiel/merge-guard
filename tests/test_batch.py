@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 import random
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -43,6 +45,13 @@ def pr(number: int, *paths: str, **fields: Any) -> Candidate:
     pytest.param([pr(1, head="a" * 40), pr(2, head="a" * 40, reason="draft"), pr(3), pr(4)],
                  [3, 4], {1: "batch_head_shared", 2: "draft"},
                  id="one-head-twice-and-one-is-not-ready"),
+    pytest.param([pr(1, paths=None, sensitive=True, reason="draft"),
+                  pr(2, paths=None, sensitive=True, head="a" * 40),
+                  pr(3, sensitive=True, head="a" * 40), pr(4, paths=None, sensitive=True),
+                  pr(5), pr(6), pr(7), pr(8, "file-5"), pr(9, "z"), pr(10, "z")], [5, 6, 7],
+                 {1: "draft", 2: "batch_head_shared", 3: "batch_head_shared",
+                  4: "batch_paths_unknown", 8: "batch_path_shared", 9: "batch_full",
+                  10: "batch_full"}, id="first-of-several-reasons"),
     pytest.param([pr(1), pr(2, sensitive=True)], [],
                  {1: "batch_alone", 2: "batch_sensitive"}, id="alone"),
 ])
@@ -97,17 +106,17 @@ def test_plan_holds_its_rules_for_any_input_order() -> None:
 
 
 def git(repo: Path, *args: str) -> str:
+    """Git without the configuration and the GIT_* variables of the host."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     return subprocess.run(
-        ["git", "-c", "user.name=Synthetic Test", "-c", "user.email=test@example.test",
-         "-c", "commit.gpgsign=false", *args],
-        cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+        ["git", "-c", "user.name=Synthetic Test", "-c", "user.email=test@example.test", *args],
+        cwd=repo, check=True, capture_output=True, text=True,
+        env={**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}).stdout.strip()
 
 
-def state(repo: Path) -> tuple[Any, ...]:
-    files = {path.relative_to(repo): path.read_bytes() for path in repo.rglob("*")
-             if path.is_file() and ".git" not in path.relative_to(repo).parts}
-    return (git(repo, "for-each-ref"), (repo / ".git/HEAD").read_bytes(),
-            (repo / ".git/index").read_bytes(), files)
+def state(repo: Path) -> dict[Path, bytes]:
+    """Every file, so also the refs, the index and the objects."""
+    return {path: path.read_bytes() for path in repo.rglob("*") if path.is_file()}
 
 
 Prepared = tuple[Path, str, dict[str, Candidate]]
@@ -145,8 +154,15 @@ def repo(tmp_path_factory: Any) -> Prepared:
     return root, git(root, "rev-parse", "HEAD"), members
 
 
-def test_combine_equals_the_merge_by_hand_and_moves_nothing(
-        repo: Prepared, tmp_path: Path) -> None:
+def by_hand(path: Path, base: str, members: list[Candidate]) -> str:
+    """The tree of real merges in a checkout. It leaves its objects in the clone."""
+    git(path, "checkout", "--quiet", "--force", "--detach", base)
+    for item in members:
+        git(path, "merge", "--no-ff", "-m", "By hand", item.head)
+    return git(path, "rev-parse", "HEAD^{tree}")
+
+
+def test_combine_equals_the_merge_by_hand_and_writes_nothing(repo: Prepared) -> None:
     path, base, members = repo
     chosen = [members[name] for name in ("edit", "rename", "add")]
     before = state(path)
@@ -154,26 +170,23 @@ def test_combine_equals_the_merge_by_hand_and_moves_nothing(
     batch.verify(path, base, chosen, tree)
     assert state(path) == before
 
-    hand = tmp_path / "clone"
-    git(path, "clone", "--quiet", str(path), str(hand))
-    for item in chosen:
-        git(hand, "merge", "--no-ff", "-m", "By hand", item.head)
-    assert tree == git(hand, "rev-parse", "HEAD^{tree}")
-    assert git(hand, "ls-tree", "-r", "--name-only", tree).split() == [
+    assert tree == by_hand(path, base, chosen)
+    assert git(path, "ls-tree", "-r", "--name-only", tree).split() == [
         "folder/new", "moved", "one", "three"]
 
 
-def test_combine_reads_the_history_of_the_members_it_has_merged(
-        repo: Prepared, tmp_path: Path) -> None:
+def test_combine_reads_the_history_of_the_members_it_has_merged(repo: Prepared) -> None:
     path, base, members = repo
-    clone = tmp_path / "clone"
-    git(path, "clone", "--quiet", str(path), str(clone))
-    git(clone, "checkout", "--quiet", members["edit"].head)
-    (clone / "one").write_text("edited again\n", encoding="utf-8")
-    git(clone, "commit", "-am", "Continue the first member")
-    later = pr(9, head=git(clone, "rev-parse", "HEAD"))
-    tree = batch.combine(clone, base, [members["edit"], later])
-    assert git(clone, "show", f"{tree}:one") == "edited again"
+    git(path, "checkout", "--quiet", "--force", members["edit"].head)
+    git(path, "checkout", f"{base}~", "--", "one")
+    (path / "more").write_text("more\n", encoding="utf-8")
+    git(path, "add", "more")
+    git(path, "commit", "-m", "Take back the edit of the first member")
+    later = pr(9, head=git(path, "rev-parse", "HEAD"))
+    # The later member changes only `more`, seen from the base.
+    tree = batch.combine(path, base, [members["edit"], members["add"], later])
+    assert git(path, "show", f"{base}:one") == git(path, "show", f"{later.head}:one")
+    assert tree == by_hand(path, base, [members["edit"], members["add"], later])
 
 
 def test_combine_names_the_pull_request_that_conflicts(repo: Prepared) -> None:
@@ -202,6 +215,124 @@ def test_combine_refuses_what_git_cannot_merge(repo: Prepared, tmp_path: Path) -
                               (tmp_path / "missing", base, head)):
         with pytest.raises(Unusable, match="^batch_git_failed$"):
             batch.combine(clone, start, [pr(1, head=tip)])
+
+
+def test_combine_refuses_a_shallow_clone_that_hides_the_merge_base(tmp_path: Path) -> None:
+    """In this history a partial depth makes git take `old` as the merge base."""
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git(origin, "init", "-b", "main")
+
+    def commit(name: str, content: str) -> str:
+        (origin / name).write_text(content, encoding="utf-8")
+        git(origin, "add", name)
+        git(origin, "commit", "-m", name)
+        return git(origin, "rev-parse", "HEAD")
+
+    old = commit("f", "old\n")
+    git(origin, "checkout", "-b", "side")
+    commit("side", "side\n")
+    git(origin, "checkout", "main")
+    base = commit("f", "new\n")
+    git(origin, "checkout", "-b", "later")
+    later = pr(2, head=commit("later", "later\n"))
+    git(origin, "checkout", "-b", "revert", base)
+    commit("f", "old\n")
+    for number in range(4):
+        commit("log", f"{number}\n")
+    git(origin, "merge", "--no-ff", "-m", "Merge the side branch", "side")
+    members = [pr(1, head=git(origin, "rev-parse", "HEAD")), later]
+    assert batch.combine(origin, base, members) == by_hand(origin, base, members)
+    assert git(origin, "show", "HEAD:f") == "old"
+
+    clone = tmp_path / "clone"
+    git(tmp_path, "clone", "--quiet", "--no-single-branch", "--depth", "3",
+        origin.as_uri(), str(clone))
+    assert git(clone, "merge-base", base, members[0].head) == old
+    with pytest.raises(Unusable, match="^batch_clone_shallow$"):
+        batch.combine(clone, base, members)
+
+
+@pytest.mark.parametrize("where", ["working tree", "info", "configuration", "home"])
+def test_local_merge_settings_do_not_hide_a_conflict(
+        repo: Prepared, where: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path, base, members = repo
+    if where == "working tree":
+        (path / ".gitattributes").write_text("one merge=union\n", encoding="utf-8")
+    elif where == "info":
+        (path / ".git/info").mkdir(exist_ok=True)
+        (path / ".git/info/attributes").write_text("one merge=union\n", encoding="utf-8")
+    elif where == "configuration":
+        git(path, "config", "merge.default", "union")
+    else:
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+        (tmp_path / ".gitconfig").write_text("[merge]\n\tdefault = union\n", encoding="utf-8")
+    with pytest.raises(Unusable, match="^batch_conflict: pull request #4$"):
+        batch.combine(path, base, [members["edit"], members["conflict"]])
+
+
+def test_committed_attributes_count_whatever_is_checked_out(repo: Prepared) -> None:
+    path, _, members = repo
+    (path / ".gitattributes").write_text("one merge=union\n", encoding="utf-8")
+    git(path, "checkout", "--quiet", "--force", "main")
+    git(path, "add", ".gitattributes")
+    git(path, "commit", "-m", "Merge one by lines")
+    base = git(path, "rev-parse", "HEAD")
+    chosen = [members["edit"], members["conflict"]]
+    git(path, "checkout", "--quiet", members["add"].head)
+    tree = batch.combine(path, base, chosen)
+    assert tree == by_hand(path, base, chosen)
+
+
+@pytest.mark.parametrize("kind", ["replace", "graft"])
+def test_another_commit_does_not_stand_in_for_an_exact_head(repo: Prepared, kind: str) -> None:
+    path, base, members = repo
+    chosen = [members["edit"], members["add"]]
+    tree = batch.combine(path, base, chosen)
+    if kind == "replace":
+        git(path, "replace", members["add"].head, members["rename"].head)
+    else:
+        (path / ".git/info").mkdir(exist_ok=True)
+        (path / ".git/info/grafts").write_text(f"{members['add'].head}\n", encoding="utf-8")
+    assert batch.combine(path, base, chosen) == tree
+
+
+def test_variables_of_the_caller_do_not_name_the_repository(
+        repo: Prepared, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path, base, members = repo
+    monkeypatch.setenv("GIT_DIR", str(path / ".git"))
+    before = state(path)
+    with pytest.raises(Unusable, match="^batch_git_failed$"):
+        batch.combine(tmp_path, base, [members["edit"]])
+    assert state(path) == before
+
+
+def test_combine_needs_no_identity_from_the_host(
+        repo: Prepared, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path, base, members = repo
+    # Git guesses an identity on some hosts. This one makes it refuse to guess.
+    (tmp_path / "git").write_text(
+        f'#!/bin/sh\nexec "{shutil.which("git")}" -c user.useConfigOnly=true "$@"\n',
+        encoding="utf-8")
+    (tmp_path / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    batch.verify(path, base, [members["edit"]], batch.combine(path, base, [members["edit"]]))
+
+
+def test_combine_refuses_when_git_is_missing_or_hangs(
+        repo: Prepared, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path, base, members = repo
+    monkeypatch.setattr(batch, "GIT_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(Unusable, match="^batch_git_failed$") as missing:
+        batch.combine(path, base, [members["edit"]])
+    assert isinstance(missing.value.__cause__, FileNotFoundError)
+    (tmp_path / "git").write_text("#!/bin/sh\nexec /bin/sleep 3\n", encoding="utf-8")
+    (tmp_path / "git").chmod(0o755)
+    with pytest.raises(Unusable, match="^batch_git_failed$") as hangs:
+        batch.combine(path, base, [members["edit"]])
+    assert isinstance(hangs.value.__cause__, subprocess.TimeoutExpired)
 
 
 @pytest.mark.parametrize(("base", "members"), [
