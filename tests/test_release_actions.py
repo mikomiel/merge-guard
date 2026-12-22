@@ -303,6 +303,20 @@ def test_a_release_without_files_is_published_empty(github):
     assert github.writes == [("DELETE",), EDIT]
 
 
+@pytest.mark.parametrize(
+    ("value", "code"),
+    [("true", 0), ("false", 0), *[(value, 1) for value in ("", "True", "yes", "true ", "fales")]])
+def test_only_true_and_false_choose_the_files(value, code):
+    """The first step, so that nothing is downloaded, attested or published before it."""
+    step = _yaml(ACTIONS / "release-finalize" / "action.yml")["runs"]["steps"][0]
+    assert step["env"] == {"FILES": "${{ inputs.files }}"} and "if" not in step
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        capture_output=True, text=True, check=False, env={"PATH": os.environ["PATH"], "FILES": value})
+    assert result.returncode == code
+    assert ("::error::release_finalize_refused: files_invalid: " in result.stdout) is bool(code)
+
+
 def test_the_checksums_have_the_format_that_sha256sum_reads(files):
     result = subprocess.run(
         ["sha256sum", "--check", "--strict", "SHA256SUMS"], cwd=files, capture_output=True, check=False)
@@ -396,6 +410,16 @@ def test_a_release_that_does_not_become_immutable_fails(github):
 
 
 # -- release-python ----------------------------------------------------------
+
+
+def test_the_build_tool_is_installed_only_from_a_wheel_with_a_known_hash():
+    action = ACTIONS / "release-python"
+    steps = _yaml(action / "action.yml")["runs"]["steps"]
+    (install,) = [step["run"] for step in steps if "pip install" in step.get("run", "")]
+    assert "--require-hashes --only-binary :all:" in install
+    # One requirement: a version and its hashes. pip refuses a requirement without a hash.
+    (requirement,) = (action / "requirements.txt").read_text().replace("\\\n", "").splitlines()
+    assert re.fullmatch(r"uv==[0-9.]+( +--hash=sha256:[0-9a-f]{64})+ *", requirement)
 
 
 def test_a_build_takes_its_time_from_the_commit(repo, tmp_path):

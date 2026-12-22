@@ -9,8 +9,8 @@ Release becomes visible only when every other channel already works.
 |---|---|---|
 | `actions/release-verify` | Checks the tag and gives its `version` | A tag that is not on `main`, does not match the version files, or moved |
 | `actions/release-python` | Builds the wheel and the sdist, installs the wheel in a clean environment and runs its command | A build that does not install or start |
-| `actions/release-image` | Builds amd64 and arm64 with an SBOM and an attestation, then tags the image | An image that has no attestation or that nobody can pull without an account |
-| `actions/release-finalize` | Replaces the files of the draft with the files of this run and `SHA256SUMS`, attests them and publishes the release | A moved tag, files that differ from PyPI, or a published release with other files |
+| `actions/release-image` | Builds amd64 and arm64 with an SBOM and an attestation, then tags the image | An image that has no attestation or that nobody can pull without an account, or a version tag that already names another image |
+| `actions/release-finalize` | Replaces the files of the draft with the files of this run and `SHA256SUMS`, attests them and publishes the release | A moved tag, files that differ from PyPI, a published release with other files, or a `files` value other than `true` and `false` |
 
 Every refusal prints `release_<action>_refused:` and a reason. A refused image gets no
 version tag, and a refused release stays a draft. One check can only run after the

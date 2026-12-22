@@ -31,7 +31,8 @@ runs:
     # A version tag exists only after every check below passed, so a second run must
     # not build it again: it would move the tag to other bytes. A registry that
     # cannot be read is a refusal. `denied` counts as absent, because GHCR gives it
-    # for a package that does not exist, and a push without access fails anyway.
+    # for a package that does not exist. It can also hide an image that this token
+    # cannot read, so the last step looks again before it sets a tag.
     - name: Find an image that this release already published
       id: existing
       shell: bash
@@ -112,6 +113,16 @@ runs:
           # Docker keeps one platform for a digest and refuses the pull of the next one.
           docker image rm "$IMAGE@$DIGEST" >/dev/null || refuse "the pulled $platform image cannot be removed"
         done
+        # The package exists now and anyone can read it, so here only `not found` means
+        # that the version tag is free. A tag that names another image does not move.
+        errors="$(mktemp)"
+        if named="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{.Manifest.Digest}}' 2>"$errors")"; then
+          [ "$named" = "$DIGEST" ] ||
+            refuse "$IMAGE:$VERSION already names $named, and a published version does not move to $DIGEST"
+        elif ! grep -qF "$IMAGE:$VERSION: not found" "$errors"; then
+          cat "$errors" >&2
+          refuse "the registry cannot say after the push whether $IMAGE:$VERSION exists"
+        fi
         tags=(--tag "$IMAGE:$VERSION")
         if [ "$LATEST" = true ]; then tags+=(--tag "$IMAGE:latest"); fi
         # One source keeps its digest, so the tags name exactly the attested image.
