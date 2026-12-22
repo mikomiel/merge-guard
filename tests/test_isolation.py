@@ -59,6 +59,7 @@ UNREADABLE = [
     (("pull", 1, ERROR), "github_api_failed"),
     (("pull", 1, None), "github_pull_unreadable"),
     (("pull", 1, {"state": "open"}), "github_pull_scope_unusable"),
+    (("pull", 1, {**pull(1, state="closed"), "number": None}), "github_pull_scope_unusable"),
     (("pull", 1, pull(9, "9" * 40)), "github_pull_number_mismatch"),
     (("pull", 1, pull(9, "9" * 40, state="closed")), "github_pull_number_mismatch"),
     (("reviews", 1, ERROR), "github_api_failed"),
