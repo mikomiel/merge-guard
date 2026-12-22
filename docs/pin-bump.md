@@ -1,8 +1,10 @@
 # Pinning a release
 
-If your workflows run `uses: mikomiel/merge-guard@<sha>`, read
-[Updating the action](#updating-the-action). The rest of this page is for a
-repository that copies the files.
+If your workflows pin merge-guard with `uses:`, read
+[Updating the action](#updating-the-action). That covers the gate
+(`mikomiel/merge-guard@<sha>`), a release action
+(`mikomiel/merge-guard/actions/release-<name>@<sha>`) and a reusable workflow.
+The rest of this page is for a repository that copies the files.
 
 A release in this repository is a tag on `main`. `v0.0.1` and `v0.0.2` are
 annotated tags written by hand; from the first Release Please version onward the
@@ -34,7 +36,8 @@ file, which release it came from. The copy is generated, never authored.
 3. Do the checks below.
 4. In one pull request, change every pin, and your workflows and policy as needed.
    A person merges it.
-5. [Open a test pull request](../README.md#5-open-a-test-pull-request).
+5. If you run the gate,
+   [open a test pull request](../README.md#5-open-a-test-pull-request).
 
 ### From 0.4.0 or 0.5.0 to 0.6.0
 
@@ -42,8 +45,8 @@ Each item says who it concerns, how to check and what to change.
 
 **The merge workflow needs `actions: read`.** The changelog does not list this.
 
-- Who: you have a workflow with `mode: merge`. `examples/request.yml` already
-  grants it.
+- Who: you have a workflow with `mode: merge`. The `examples/request.yml` of 0.5.0
+  already grants it.
 - Check: the `permissions` block of your merge workflow.
 - Change: add `actions: read`. When one job name has runs in several check suites
   and one of them is not a success, the gate reads which workflow each run belongs
@@ -63,15 +66,17 @@ this as breaking.
 **`**` in `[paths].ordinary`.** Only a trailing `/**` is accepted, with no `*`
 before it.
 
-- Who: an entry has `**` elsewhere, or has the form `DIR/*/**`.
+- Who: an entry has `**` elsewhere, or a `*` before a trailing `/**`, as in
+  `DIR/*/**`.
 - Check: in a clone of merge-guard at `v0.6.0`, run
   `python3 scripts/merge_guard.py status --policy <path to your policy>`. A refused
   policy prints `policy_ordinary_paths_invalid` and exits 2 before any forge call.
   An accepted policy makes the command read your repository; it writes nothing.
 - Change: write `DIR/**` for everything under `DIR`. In an entry without a trailing
-  `/**`, replace `**` with `*`: older releases matched it as one level too.
-  `DIR/*/**` matched nothing, so each directory that you name in its place is a new
-  permission. Older releases accept the new forms, so you can change the policy first.
+  `/**`, replace `**` with `*`: 0.4.0 and 0.5.0 matched it as one level too. They
+  matched `DIR/*/**` only under a directory whose name is `*`, so each directory that
+  you name in its place is a new permission. Both accept the new forms, so you can
+  change the policy first.
 
 **The classifier refuses input that it accepted before.**
 
@@ -94,10 +99,16 @@ before it.
 
 - Who: you call [reusable-public-content.yml](reusable-workflows.md), new in 0.5.0.
   Your `identifier-script` now also gets the tag data.
-- Check: run your own rules on the output of
-  `git log --all --name-only --format=` (file names) and of
-  `git for-each-ref refs/tags --format='%(refname:short) %(taggername) %(taggeremail) %(contents)'`
-  (tags).
+- Check: in a full clone with all branches and tags, run your own rules on the
+  output of the two commands that the workflow uses:
+
+  ```sh
+  git -c core.quotePath=false log --all HEAD --format='%an %ae %cn %ce%n%B' \
+    --name-only --no-renames --diff-merges=first-parent
+  git for-each-ref refs/tags \
+    --format='%(refname:short) %(taggername) %(taggeremail)%0a%(contents)'
+  ```
+
 - Change: resolve each match before you raise the pin.
 
 ### Changes that need no action
@@ -114,10 +125,18 @@ before it.
 
 ### Roll back
 
-Restore the old pins and workflows in one pull request. First remove each policy
-key that the old release does not know, such as `require_app_approval` or
-`request_sender_id`: it refuses the whole policy with `policy_unknown_field`. A
-policy with the new `ordinary` forms can stay.
+Restore the old pins and workflows in one pull request. The policy depends on the
+release that you return to. A policy with the new `ordinary` forms can stay for both.
+
+- **0.5.0:** remove no policy key. It knows each key that 0.6.0 knows.
+- **0.4.0:** remove `require_app_approval` and `request_sender_id` in the same pull
+  request. 0.4.0 refuses the whole policy with `policy_unknown_field` when one is
+  there, even with the value `false`.
+  - Without `require_app_approval`, an approval of a verified maintainer counts
+    again, not only the approval of the App.
+  - Without `request_sender_id`, the gate is a queue again: it merges with no
+    request. If you set it, first follow the roll back steps of
+    [explicit requests](trusted-relay.md#explicit-requests).
 
 ## The closure
 

@@ -17,6 +17,9 @@ version tag, and a refused release stays a draft. One check can only run after t
 publication: `not_immutable` means that the release is public but can still change.
 The workflow token cannot read that setting earlier, so do step 3 first.
 
+To move these pins to a newer release, read
+[Updating the action](pin-bump.md#updating-the-action).
+
 ## Set up a repository
 
 1. Copy [`examples/release.yml`](../examples/release.yml) to
