@@ -24,6 +24,8 @@ NOT_A_CODE = {
     "store_true", "tests_and_review", "workflow_runs",
     # The second line of a refusal and the values of its fields: docs/cli.md has them.
     "error_class", "http_error", "merge_guard_detail", "no_status", "not_computed", "too_large",
+    # The state of a setting that `doctor` could not read.
+    "not_checked",
 }
 #: A refusal is written with one of these; its code can be a single word.
 REFUSALS = {"ApiError", "MergeLanded", "Refused", "RulesUnusable", "Unusable"}
