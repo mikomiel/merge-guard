@@ -151,12 +151,14 @@ def load_policy(data: Any) -> Policy:
             isinstance(x, str) and bool(x) for x in ordinary):
         raise Unusable("policy_ordinary_paths_invalid")
     for pattern in ordinary:
-        # `ordinary` reads `**` only as a trailing `/**`. Anywhere else it would
-        # act like `*`, so the rule that runs is not the rule that was written.
-        if "**" in pattern.removesuffix("/**"):
+        # `ordinary` reads `**` only as a trailing `/**`, after a directory that it
+        # compares literally. Anywhere else `**` would act like `*`, and a `*` before
+        # it would match nothing, so the rule that runs is not the rule that was written.
+        directory = pattern.removesuffix("/**")
+        if "**" in directory or (directory != pattern and "*" in directory):
             raise Unusable(f"policy_ordinary_paths_invalid: {pattern!r} uses `**` in an unsupported "
-                           "place; write `DIR/**` for everything under DIR, or `*` for a part of "
-                           "one path segment")
+                           "place; write `DIR/**` for everything under DIR, a path without `*`, or "
+                           "`*` for a part of one path segment")
     if not isinstance(data.get("paths", {}).get("dependency_update_exemption", False), bool):
         raise Unusable("policy_dependency_exemption_invalid")
     if type(carry) is not bool:
@@ -476,8 +478,29 @@ def review_plan(prs: Any, policy: Policy) -> dict[str, tuple[str, str]]:
     return result
 
 
-def latest_check_runs(runs: Any, head: str) -> dict[tuple[str, int], dict[str, Any]]:
-    """The newest check run per (name, app) for this exact head.
+def _check_source(run: dict[str, Any]) -> tuple[str, int] | None:
+    """What a newer run of the same name and app must share to replace this one.
+
+    For the Actions app it is the workflow, which the adapter adds as
+    ``workflow_id``. A run whose workflow is unknown is replaced only inside its
+    own check suite, and without a suite by nothing: it stays separate evidence.
+    Another app has no workflow, so its newest run of a name counts.
+    """
+    if run["app"]["id"] != ACTIONS_APP_ID:
+        return None
+    if type(run.get("workflow_id")) is int:
+        return "workflow", run["workflow_id"]
+    suite = run.get("check_suite")
+    if isinstance(suite, dict) and type(suite.get("id")) is int:
+        return "suite", suite["id"]
+    return "run", run["id"]
+
+
+def latest_check_runs(runs: Any, head: str) -> dict[tuple[Any, ...], dict[str, Any]]:
+    """The newest check run per (name, app, source) for this exact head.
+
+    Runs of one name from different workflows are separate evidence, so a newer
+    run of one workflow never replaces the run of another (:func:`_check_source`).
 
     A snapshot about another commit is unusable, not evidence of absence: the
     missing-required-run state (#14) must never be inferred from a response that
@@ -485,7 +508,7 @@ def latest_check_runs(runs: Any, head: str) -> dict[tuple[str, int], dict[str, A
     """
     if not isinstance(runs, list) or not valid_sha(head):
         raise Unusable("invalid_check_snapshot")
-    latest: dict[tuple[str, int], dict[str, Any]] = {}
+    latest: dict[tuple[Any, ...], dict[str, Any]] = {}
     for run in runs:
         if (not isinstance(run, dict) or type(run.get("id")) is not int
                 or not isinstance(run.get("name"), str) or not run["name"]
@@ -493,7 +516,7 @@ def latest_check_runs(runs: Any, head: str) -> dict[tuple[str, int], dict[str, A
             raise Unusable("invalid_check_run")
         if run.get("head_sha") != head:
             raise Unusable("check_head_mismatch")
-        key = (run["name"], run["app"]["id"])
+        key = (run["name"], run["app"]["id"], _check_source(run))
         if key not in latest or run["id"] > latest[key]["id"]:
             latest[key] = run
     return latest
@@ -505,9 +528,9 @@ def missing_required_check(runs: Any, head: str, policy: Policy) -> str | None:
     Absence is a different state from a failed or pending run: the remedy is
     recovery (dispatch the workflow for the branch), not a code change (#14).
     """
-    latest = latest_check_runs(runs, head)
+    present = {key[:2] for key in latest_check_runs(runs, head)}
     for name in policy.required_checks:
-        if (name, ACTIONS_APP_ID) not in latest:
+        if (name, ACTIONS_APP_ID) not in present:
             return name
     return None
 
@@ -517,7 +540,8 @@ def checks_green(runs: Any, statuses: Any, head: str, policy: Policy) -> tuple[b
 
     A required context with no run for this head is the named
     ``required_check_run_missing`` refusal; a run that exists but is not
-    completed successfully stays ``required_check_not_success``. The gate status
+    completed successfully stays ``required_check_not_success``. Every workflow
+    that has a run of a required name must have passed it. The gate status
     must be published by the Actions app itself (`github-actions[bot]`), which is
     the identity a workflow using the repository token gets. Only the
     default-branch workflows hold `statuses: write`, and `trusted_context` pins
@@ -527,10 +551,11 @@ def checks_green(runs: Any, statuses: Any, head: str, policy: Policy) -> tuple[b
         raise Unusable("invalid_check_snapshot")
     latest_runs = latest_check_runs(runs, head)
     for name in policy.required_checks:
-        run = latest_runs.get((name, ACTIONS_APP_ID))
-        if run is None:
+        named = [run for key, run in latest_runs.items() if key[:2] == (name, ACTIONS_APP_ID)]
+        if not named:
             return False, "required_check_run_missing"
-        if run.get("status") != "completed" or run.get("conclusion") != "success":
+        if any(run.get("status") != "completed" or run.get("conclusion") != "success"
+               for run in named):
             return False, "required_check_not_success"
     if any(r.get("status") != "completed" or r.get("conclusion") not in {"success", "neutral", "skipped"}
            for r in latest_runs.values()):

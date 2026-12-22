@@ -19,27 +19,15 @@
 ## Public-content checks before pushing
 
 Use Gitleaks 8.30.1. Verify the archive checksum pinned in
-[checks.yml](.github/workflows/checks.yml). Run these commands from a clean,
-committed task branch in a full clone. The scans cover every Git blob reachable
-from `HEAD` and the commit messages. Review the outgoing diff and messages
+[checks.yml](.github/workflows/checks.yml). Run this command from a clean,
+committed task branch in a full clone. `checks` runs the same script. It covers
+every Git blob, author, commit message and file name reachable from `HEAD`, and
+the names, taggers and messages of all tags. It exits 2 with a message when the
+checkout holds a `.gitleaksignore` file. Review the outgoing diff and messages
 for project-specific identifiers before pushing.
 
 ```bash
-set -euo pipefail
-[[ ! -e .gitleaksignore && ! -L .gitleaksignore ]] || exit 2
-tools="$(mktemp -d)"
-mkdir "$tools/empty"
-printf '[extend]\nuseDefault = true\n' > "$tools/default.toml"
-flags=(--redact --no-banner --ignore-gitleaks-allow --gitleaks-ignore-path "$tools/empty" --config "$tools/default.toml")
-# Start every stream with the same text, so that its shape does not affect the scan.
-# The text is longer than one Gitleaks read (100 kB) and ends in a blank line.
-lead_text() { printf 'text%.0s\n\n' {1..25000}; cat; }
-gitleaks git "${flags[@]}" --log-opts='--diff-merges=first-parent HEAD' .
-bash scripts/git_history_blobs.sh | lead_text | gitleaks stdin "${flags[@]}"
-git log HEAD --format=%B | lead_text | gitleaks stdin "${flags[@]}"
-python3 scripts/check_estate_identifiers.py
-bash scripts/git_history_blobs.sh | python3 scripts/check_estate_identifiers.py --stdin
-git log HEAD --format=%B | python3 scripts/check_estate_identifiers.py --stdin
+bash scripts/scan_public_content.sh
 ```
 
 ## Required checks

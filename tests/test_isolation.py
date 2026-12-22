@@ -167,7 +167,8 @@ def test_a_merge_run_names_a_pull_request_it_refuses_and_decides_the_others(brok
     fake = Several({1: HEAD, 2: OTHER}, {1: broken})
     decisions = runner.run_merge(fake, policy(), apply=apply)
     assert decisions == [
-        {"number": 1, "head": HEAD, "eligible": False, "merged": False, "reason": error},
+        {"number": 1, "head": HEAD, "eligible": False, "merged": False, "reason": error,
+         **({"mergeability": "conflict"} if error == "mergeability_not_clean" else {})},
         {"number": 2, "head": OTHER, "eligible": True, "merged": apply, "reason": "eligible"}]
     assert fake.merged == ([(2, OTHER)] if apply else [])
 

@@ -19,6 +19,8 @@ permissions:
   # GitHub closes linked issues only for a merge performed with `issues: write`.
   issues: write
   checks: read
+  # Names the workflow of a check run: see "Check runs with one name" in docs/cli.md.
+  actions: read
   statuses: read
 
 concurrency:
