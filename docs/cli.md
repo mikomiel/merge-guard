@@ -180,12 +180,12 @@ With the reason `mergeability_not_clean`, the decision has one more field:
 | `conflict` | The merge has a conflict. Forgejo also reports this before it finished its check |
 | `blocked` | A branch rule blocks the merge |
 | `unstable` | A check or a status that is not required is not green |
-| `not_computed` | GitHub has not computed the mergeability yet |
+| `not_computed` | The forge has not computed the mergeability yet: `mergeable` is `null`, or the state on GitHub is `unknown` |
 | `other` | Any other state |
 
-GitHub computes the mergeability in the background. When it is not ready, the run waits
-5 seconds and reads that pull request once more. It does so for at most three
-pull requests in one run.
+A forge computes the mergeability in the background. With `not_computed`, on GitHub and
+on Forgejo, the run waits 5 seconds and reads that pull request once more. It does so
+for at most three pull requests in one run.
 
 ## Writes are trusted-context only
 
