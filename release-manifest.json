@@ -11,6 +11,10 @@
       "sha256": "2f2985737bc00bc2afece581b2d7631516a9d6e996f3440acba476a1032cebf9",
       "bytes": 572
     },
+    "merge_guard/batch.py": {
+      "sha256": "013b382b3f61104cd893336a7de6600dc632ef653d675ce353401e31ae8df3e9",
+      "bytes": 6355
+    },
     "merge_guard/cli.py": {
       "sha256": "9ad1fae77bea89d26169f4f6f6a4f7b5a902a7119008fe5d337650bb2d4ba291",
       "bytes": 4164
