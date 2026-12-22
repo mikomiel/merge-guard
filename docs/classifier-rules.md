@@ -133,6 +133,26 @@ set and take no `rules=`. `load_rules` reads and parses a file; `validate_rules`
 checks a table that is already parsed. Both return the same validated `Rules` and
 raise `RulesUnusable` with a reason from the [refusal table](#refusal-reasons).
 
+`classify_change` takes these inputs:
+
+| Argument | What to pass |
+| --- | --- |
+| `changed_paths` | The set of changed paths, or `None` if you cannot compute it, which classifies as `C1`. |
+| `raw_diff_lines` | The lines of `git diff --raw`. They show a symlink or a submodule. |
+| `numstat_lines` | The lines of `git diff --numstat`, optional. Only they show a binary file. |
+| `field_diffs` | For `C3` only, optional: each path mapped to the set of its top-level fields that changed. |
+
+The example above passes no diff lines, so it cannot detect a symlink, a
+submodule or a binary file. The command line reads paths alone and detects none
+of them either.
+
+`effective_class(gate_class, proposed)` returns the stronger of the two classes,
+so a proposal can raise a class and never lower it.
+`required_check_profile_for(change_class, ci_applicability)` returns `checks/c1`,
+`checks/c2` or `checks/c3`, or `None` when `ci_applicability` is `not_onboarded`.
+`independent_review_required_for(route)` is true when the route includes
+`review`.
+
 Read the rule file from the base branch, not from the change being classified. A
 file taken from the change lets that change delete the rule that would escalate
 it. The copy on the base branch is the one the change does not control.
@@ -195,7 +215,8 @@ A change is `C3` only when no rule matched, every changed path is in `files`
 and there is at least one, the caller supplied the changed top-level fields of
 each path, and every one of those fields is in `fields`. With both lists empty
 `C3` never applies, which is the right answer for a repository without
-model-definition files. Keep `fields` to fields that only choose a model: the
+model-definition files. The classifier does not check that any test passes: that
+stays with your CI. Keep `fields` to fields that only choose a model: the
 classifier cannot tell that a field name it has never seen grants a tool or a
 permission.
 
