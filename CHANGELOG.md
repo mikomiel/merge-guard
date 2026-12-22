@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.6.0](https://github.com/mikomiel/merge-guard/compare/v0.5.0...v0.6.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **actions:** `release-finalize` refuses a `files` value that is not exactly `true` or `false`. A value such as `True` was accepted before. Write `"true"` or `"false"`.
+* **ci:** the reusable public-content workflow also scans file names and the name, tagger and message of every fetched tag, and passes the tag data to identifier-script. Before you raise the pin, check the file names in your history and your existing tags with your own rules.
+* a policy file whose [paths].ordinary holds a `*` before a trailing `/**`, for example `docs/*/**`, is refused with policy_ordinary_paths_invalid, exit 2. Name each directory instead.
+* **classifier:** a quoted path and a rule file with a never-matching entry were accepted before and are refused now.
+* **policy:** a policy file whose [paths].ordinary holds `**` anywhere but as a trailing `/**` is refused with policy_ordinary_paths_invalid, exit 2. Write `DIR/**` for everything under DIR, or `*` for a part of one path segment.
+
+### Features
+
+* **batch:** plan a batch of pull requests and prove its tree ([#114](https://github.com/mikomiel/merge-guard/issues/114)) ([e91b85d](https://github.com/mikomiel/merge-guard/commit/e91b85ddcce9dea61fcc8cd9e663cf880de39975)), closes [#102](https://github.com/mikomiel/merge-guard/issues/102)
+* **engine:** say why a request failed and why a pull request is not clean ([#119](https://github.com/mikomiel/merge-guard/issues/119)) ([6e77bc3](https://github.com/mikomiel/merge-guard/commit/6e77bc3592c57d8d7c1f6ed567eba385f42a0694)), closes [#100](https://github.com/mikomiel/merge-guard/issues/100)
+
+
+### Bug Fixes
+
+* **actions:** refuse a taken image tag, an unknown `files` value and an unknown uv ([#111](https://github.com/mikomiel/merge-guard/issues/111)) ([bbea92c](https://github.com/mikomiel/merge-guard/commit/bbea92c03ab4e22ab130ab81657db98041db6373))
+* **actions:** upload the Python package before its code runs ([#109](https://github.com/mikomiel/merge-guard/issues/109)) ([0709ff3](https://github.com/mikomiel/merge-guard/commit/0709ff326cdcf46f2bc342fea2a07fcb2a79bf8e))
+* **ci:** make content scans independent of input shape and checkout settings ([#104](https://github.com/mikomiel/merge-guard/issues/104)) ([2f5054a](https://github.com/mikomiel/merge-guard/commit/2f5054a8314e77656ba7321b0cd351b7342db31f))
+* **ci:** scan tag names, tag messages and file names with one shared script ([#115](https://github.com/mikomiel/merge-guard/issues/115)) ([08f166e](https://github.com/mikomiel/merge-guard/commit/08f166e9c1b3164907d3a2463089a86d6c04aa43))
+* **classifier:** refuse input the rules cannot read ([#106](https://github.com/mikomiel/merge-guard/issues/106)) ([67d5c52](https://github.com/mikomiel/merge-guard/commit/67d5c5212cc3f4e2153ca96a9fa5a1733c3e0e69))
+* **engine:** keep a pull request failure on that pull request ([#108](https://github.com/mikomiel/merge-guard/issues/108)) ([cd218c0](https://github.com/mikomiel/merge-guard/commit/cd218c0d4715000f46bf9f4dca281b25063b8b9c))
+* **engine:** merge the oldest pull request first and report every merge ([#113](https://github.com/mikomiel/merge-guard/issues/113)) ([db583c5](https://github.com/mikomiel/merge-guard/commit/db583c594869d8bff7d556be05359376006c5493)), closes [#100](https://github.com/mikomiel/merge-guard/issues/100)
+* evaluate same-named checks of different workflows separately ([#116](https://github.com/mikomiel/merge-guard/issues/116)) ([2f4059e](https://github.com/mikomiel/merge-guard/commit/2f4059e1de801322ee00f66ac54bb84abc4dbbfc))
+* **policy:** refuse an ordinary path pattern with an unsupported `**` ([#105](https://github.com/mikomiel/merge-guard/issues/105)) ([fe18165](https://github.com/mikomiel/merge-guard/commit/fe18165c9eb58ff84705ed6ce191b42788239732))
+
 ## [0.5.0](https://github.com/mikomiel/merge-guard/compare/v0.4.0...v0.5.0) (2026-12-22)
 
 

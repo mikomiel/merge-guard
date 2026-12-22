@@ -45,11 +45,13 @@ jobs:
           token: ${{ github.token }}
 
   # Optional: run the release workflow only when this merge run landed something.
-  release:
-    needs: merge
-    if: needs.merge.outputs.merged == 'true'
-    uses: ./.github/workflows/release-please.yml
-    secrets: inherit
-    permissions:
-      contents: write
-      pull-requests: write
+  # To turn it on, remove the "# " from the lines below. It needs a
+  # .github/workflows/release-please.yml with a `workflow_call` trigger.
+  # release:
+  #   needs: merge
+  #   if: needs.merge.outputs.merged == 'true'
+  #   uses: ./.github/workflows/release-please.yml
+  #   secrets: inherit
+  #   permissions:
+  #     contents: write
+  #     pull-requests: write

@@ -75,9 +75,11 @@ def test_the_tags_name_the_checked_digest(tmp_path, latest):
     (create,) = [call for call in calls if "imagetools create" in call]
     assert ("--tag ghcr.io/o/r:latest" in create) is (latest == "true")
     assert create.endswith(f"ghcr.io/o/r@{DIGEST}")
-    # Every check comes before the first tag.
-    assert [call.split()[0:2] for call in calls[: calls.index(create)]] == [
+    # Every check comes before the first tag, and the look at the version tag is the last.
+    *checks, look = calls[: calls.index(create)]
+    assert [call.split()[0:2] for call in checks] == [
         ["gh", "attestation"], *[["docker", "pull"], ["docker", "image"]] * 2]
+    assert look.startswith("docker buildx imagetools inspect ghcr.io/o/r:1.0.0 ")
 
 
 @pytest.mark.parametrize(
@@ -96,9 +98,50 @@ def test_an_image_that_fails_a_check_gets_no_tag(tmp_path, docker, gh, digest):
     assert not [call for call in calls if "create" in call]
 
 
-@pytest.mark.parametrize("command", ["create", "inspect"])
-def test_a_tag_that_the_registry_does_not_confirm_is_refused(tmp_path, command):
-    docker = f'if [ "$3" = {command} ]; then exit 1; fi'
+@pytest.mark.parametrize(
+    ("answer", "tagged"),
+    [
+        (f"echo {DIGEST}", True),
+        ("echo 'ERROR: ghcr.io/o/r:1.0.0: not found' >&2; exit 1", True),
+        (f"echo sha256:{'c' * 64}", False),
+        ("echo 'ERROR: denied: denied' >&2; exit 1", False),
+        ("echo 'ERROR: unexpected status: 403 Forbidden' >&2; exit 1", False),
+        ("echo 'ERROR: 503 Service Unavailable' >&2; exit 1", False),
+        ("echo 'ERROR: builder not found' >&2; exit 1", False),
+    ],
+    ids=["same image", "free", "other image", "denied", "forbidden", "unavailable", "other not found"],
+)
+def test_only_a_free_version_tag_or_the_same_image_is_tagged(tmp_path, answer, tagged):
+    """The first look counts `denied` as absent, so a published version can still be there."""
+    first = f'if [ "$3" = inspect ] && [ ! -e looked ]; then touch looked; {answer}; exit; fi'
+    result, _, calls = _run(tmp_path, "publish", f"{first}\n{ENGINE}", LATEST="true", **IMAGE)
+    assert (result.returncode == 0) is tagged, result.stdout + result.stderr
+    assert any("imagetools create" in call for call in calls) is tagged
+    assert ("::error::release_image_refused: " in result.stdout) is not tagged
+
+
+def test_a_version_tag_that_changes_after_it_is_set_is_refused(tmp_path):
+    docker = f"""if [ "$3" = create ]; then touch tagged; fi
+if [ "$3" = inspect ] && [ -e tagged ]; then echo sha256:{'c' * 64}; exit; fi
+{ENGINE}"""
     result, _, _ = _run(tmp_path, "publish", docker, LATEST="true", **IMAGE)
     assert result.returncode == 1
-    assert "::error::release_image_refused: the registry" in result.stdout
+    assert f"release_image_refused: ghcr.io/o/r:1.0.0 names sha256:{'c' * 64}, not" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("fails", "refusal"),
+    [
+        ('[ "$3" = create ]', "did not accept the tags of ghcr.io/o/r@"),
+        ('[ "$3" = inspect ]', "cannot say after the push whether ghcr.io/o/r:1.0.0 exists"),
+        ('[ "$3" = inspect ] && [ -e tagged ]', "cannot say what ghcr.io/o/r:1.0.0 names"),
+    ],
+    ids=["create", "inspect before create", "inspect after create"],
+)
+def test_a_tag_that_the_registry_does_not_confirm_is_refused(tmp_path, fails, refusal):
+    docker = f"""if {fails}; then exit 1; fi
+if [ "$3" = create ]; then touch tagged; fi
+{ENGINE}"""
+    result, _, _ = _run(tmp_path, "publish", docker, LATEST="true", **IMAGE)
+    assert result.returncode == 1
+    assert f"::error::release_image_refused: the registry {refusal}" in result.stdout

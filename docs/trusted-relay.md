@@ -35,6 +35,9 @@ status. The merger checks live open state, refs, approval and checks again.
   It also refuses `--apply` unless `GITHUB_REF` is `refs/heads/<policy
   base_branch>`, `GITHUB_REF_PROTECTED` is `true`, and `GITHUB_WORKFLOW_REF`
   names the policy's workflow file at that branch.
+- **The oldest eligible pull request merges first**, and one run lands at most one.
+  A merge that the forge refused does not hold the next one. A merge that may have
+  landed does ([cli.md](cli.md#a-merge-call-that-fails)).
 - **Queue mode runs when the gate publishes.** `merge-guard-merge.yml` is
   triggered by `workflow_run` on `merge-guard review`, and by nothing else
   except the hourly schedule, so one completed gate run yields one merge
@@ -42,8 +45,9 @@ status. The merger checks live open state, refs, approval and checks again.
   relay, so a finished CI run and a review that arrives after CI both still
   reach a merge. Listing CI as a second trigger evaluated every head twice: the
   first run always preceded the gate publication and could not see a later
-  review (#23). A schedule alone leaves an approved pull request blocked for up
-  to an hour, which is how advisory-radar#37 happened.
+  review (#23). A schedule alone leaves an approved pull request blocked until
+  the next scheduled run, which GitHub can start many hours late. That is how
+  advisory-radar#37 happened.
 
 ## Explicit requests
 

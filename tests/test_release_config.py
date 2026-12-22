@@ -140,9 +140,15 @@ def test_the_product_dogfoods_the_default_branch_and_consumers_pin_a_release():
 
 
 def test_the_example_teaches_the_same_release_gate():
-    example = _yaml(ROOT / "examples" / "merge.yml")
+    text = (ROOT / "examples" / "merge.yml").read_text(encoding="utf-8")
+    example = yaml.safe_load(text)
     assert example["jobs"]["merge"]["outputs"] == {"merged": "${{ steps.gate.outputs.merged }}"}
-    release = example["jobs"]["release"]
+    # Off as copied, so a repository without a release workflow can use the file as it is.
+    assert list(example["jobs"]) == ["merge"]
+    head, marker, block = text.partition("  # release:\n")
+    assert marker, "the example no longer shows the release job"
+    enabled = yaml.safe_load(head + re.sub(r"(?m)^  # ", "  ", marker + block))
+    release = enabled["jobs"]["release"]
     assert release["needs"] == "merge"
     assert release["if"] == "needs.merge.outputs.merged == 'true'"
     assert release["uses"] == "./.github/workflows/release-please.yml"

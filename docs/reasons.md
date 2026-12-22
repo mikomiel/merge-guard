@@ -1,0 +1,194 @@
+# Reason codes
+
+Every code with which merge-guard says no, its cause and your next action. Search
+this page for the code. A test fails when the source has a code that no row names.
+[The output](cli.md#output) describes the JSON of a run and its fields, for
+example `merge_error` and `merge_unproven`.
+
+## Where a code appears
+
+| Place | What you see |
+| --- | --- |
+| Status | The description of the `review` status, and `result.heads` of a `status` or `review` run |
+| Decision | `reason` of a pull request in the output of a `merge` run. A review verdict other than success is also the reason there |
+| Refusal | `merge_guard_refused: <code>` on stderr. Exit 1 is a failed operation, exit 2 is an unusable input |
+
+A refusal of a failed request has a second line, `merge_guard_detail:`, with the
+[detail of the failure](cli.md#detail-of-a-failed-request).
+
+Text after `: ` is a detail, for example the name of a check. In the tables,
+`github_` and `forgejo_` name the forge of the run.
+
+A run that exits 0 can still carry a negative verdict. Read the code, not the
+exit status.
+
+## Review verdict
+
+A status `success` is not in this table.
+
+| Code | Where | Cause | Next action |
+| --- | --- | --- | --- |
+| `changes_requested` | Status `failure` | The latest decisive review of the reviewer or of a maintainer requests changes | Fix the change, then get a new approval from the same person, or dismiss that review |
+| `current_head_approval_required` | Status `pending` | No counted approval is at this head | Request a review of this head from the configured reviewer. See [troubleshooting](troubleshooting.md#the-gate-says-pending-and-the-review-looks-approved) |
+| `pull_request_is_draft` | Status `pending` | The pull request is a draft | Mark it ready for review |
+| `reviewed_head_missing`, `reviewed_head_malformed`, `reviewed_head_mismatch`, `reviewed_head_edited` | Status `pending` | `require_reviewed_head` is on, and the approval at this head does not attest it | Submit a new approval that ends with `Reviewed-Head: <head SHA>`. See [troubleshooting](troubleshooting.md#the-gate-says-pending-with-a-reviewed_head_-reason) |
+| `required_check_missing: <name>` | Status `pending` | The head is approved, but the required check has no run from GitHub Actions | Check that the name is the job name. Then close and reopen the pull request. See [troubleshooting](troubleshooting.md#the-pull-request-is-blocked-and-a-required-check-never-ran) |
+| `required_check_unknown: <code>` | Status `pending` | The check runs of this head could not be read | Look up the code after the colon, then run the workflow again |
+| `review_snapshot_refs_changed` | Status `pending` | The head, base or state of a pull request changed during the run | None. The next run decides |
+| `review_snapshot_unavailable` | Status `pending` | A pull request with this head, or the list of pull requests, could not be read | Find the refusal line of that run and look up its code |
+| `no_open_pull_carries_head` | Status `pending` | No open pull request into the base branch has this head | None. The current head gets its own status |
+
+## Merge decision
+
+| Code | Where | Cause | Next action |
+| --- | --- | --- | --- |
+| `shared_head` | Decision | Several open pull requests have this head | Keep one of them open, or give each its own commit |
+| `refs_changed` | Decision | The head or the base moved during the run, or the pull request does not name the tip of the base branch | Run again. If it repeats, update the branch from the base branch |
+| `pull_not_ready` | Decision | The pull request is a draft, is not open or does not target the base branch | Mark it ready, reopen it or change its base |
+| `mergeability_not_clean` | Decision | The forge does not report the pull request as cleanly mergeable: a conflict, a branch behind its base, branch protection, or no answer yet | Resolve conflicts, update the branch or satisfy the protection rule. If the forge had no answer yet, run again. The decision names the state: see [a pull request that is not clean](cli.md#a-pull-request-that-is-not-clean) |
+| `required_check_run_missing` | Decision | A required check has no run for this head | The same as for `required_check_missing` |
+| `required_check_not_success` | Decision | A run of a required check is not a completed success. Each workflow with that job name must pass | Wait, or fix and re-run the failed job. See [check runs with one name](cli.md#check-runs-with-one-name) |
+| `additional_check_not_green` | Decision | Another check run is unfinished or failed | Wait for it, or fix it |
+| `review_status_not_success` | Decision | The head has no successful gate status | Run the review workflow and read its verdict |
+| `untrusted_review_status` | Decision | The newest gate status was not written by GitHub Actions, or on Forgejo by the account of the token | Run the review workflow again. Find out what else writes that status |
+| `additional_status_not_green` | Decision | Another commit status is not `success` | Wait for that system, or fix the failure |
+| `configured_reviewer_required_for_automerge` | Decision | Only a maintainer approved. An unattended merge needs the configured reviewer | Request that reviewer's approval, or a person merges |
+| `sensitive_paths` | Decision | A changed path, old or new, is not in `[paths].ordinary` | A person reviews and merges. This is the rule, not a fault |
+| `head_is_behind_base` | Decision | The head does not contain the base commit | Update the branch from the base branch |
+| `comparison_not_ahead`, `comparison_base_mismatch` | Decision | The comparison is not of commits ahead of the current base | Update the branch, then run again |
+| `incomplete_changed_files`, `invalid_changed_file_count`, `invalid_changed_path` | Decision | The list of changed files is incomplete or has an entry that the gate cannot judge | A person reviews and merges, or make the change smaller |
+| `invalid_comparison_commits`, `comparison_head_mismatch`, `invalid_head_commit_time` | Decision or refusal | The forge did not prove the commit time of the head | Run again. If it repeats, a person merges |
+
+## A forge read or write failed
+
+These appear as a decision, a refusal with exit 1, or inside
+`required_check_unknown`.
+
+| Code | Cause | Next action |
+| --- | --- | --- |
+| `github_transport_unavailable`, `forgejo_transport_unavailable` | The request did not run or got no answer: `gh` is missing, a timeout, or on Forgejo a network error | Run again. Check the network and the status of the forge |
+| `github_api_failed`, `forgejo_api_failed` | The forge answered with an error or with more than 4 MiB. On GitHub also a failed `gh` call, for example without a network | Check the permissions of the workflow or token and the rate limit, then run again |
+| `forge_read_time_exhausted` | Not read, because earlier reads of this run used up the time to wait for an answer | Run again when the forge answers |
+| `github_response_unreadable`, `forgejo_response_unreadable` | The answer is not JSON | Run again |
+| `github_check_runs_total_changed`, `github_check_runs_incomplete`, `forgejo_page_total_changed`, `forgejo_page_item_repeated`, `forgejo_pagination_incomplete` | A list changed, or was not complete, while the gate read it | Run again when the checks are quiet |
+| `github_pagination_exhausted`, `forgejo_pagination_exhausted` | A list is longer than the gate reads | Close old pull requests, or a person merges this one |
+| `github_page_unreadable`, `github_check_runs_unreadable`, `github_check_runs_total_unusable`, `github_status_unusable`, `forgejo_page_unreadable`, `forgejo_page_total_unusable`, `forgejo_status_unusable`, `forgejo_review_unusable`, `forgejo_run_unusable`, `forgejo_job_unusable`, `forgejo_compare_unusable`, `forgejo_settings_unusable`, `forgejo_identity_unusable` | The answer of the forge does not have the expected shape | Run again. If it repeats, report a bug with the code |
+| `github_pull_unreadable`, `forgejo_pull_unreadable`, `github_pull_scope_unusable`, `forgejo_pull_scope_unusable`, `github_pull_listing_unusable`, `forgejo_pull_listing_unusable`, `github_pull_listing_head_unusable`, `forgejo_pull_listing_head_unusable` | A pull request, or the list of them, could not be used | Run again. If it repeats, a person handles that pull request |
+| `commit_time_unusable`, `invalid_head`, `pull_number_unusable`, `repository_unusable` | A commit, number or name that the gate needs is missing or malformed | Run again. If it repeats, report a bug with the code |
+| `invalid_review`, `invalid_review_id`, `invalid_review_identity`, `invalid_review_commit`, `invalid_review_submitted_at`, `unknown_review_state`, `review_unusable`, `review_user_unusable`, `reviews_unusable` | A review record cannot be used | Run again. If it repeats, a person merges that pull request |
+| `invalid_check_run`, `invalid_check_snapshot`, `invalid_commit_status`, `check_head_mismatch` | A check or status record cannot be used | Run again. If it repeats, report a bug with the code |
+| `invalid_review_snapshot`, `invalid_maintainer_set`, `invalid_carried_set`, `invalid_pull_snapshot`, `invalid_pull_scope` | The verdict functions got input that they cannot use | From the action, report a bug. From your own code, check the arguments |
+| `maintainer_identity_unusable` | A reviewer's login cannot be used in an API path | A person merges that pull request |
+| `maintainer_permission_unproven` | The permission answer does not name the same user | Run again |
+| `forgejo_review_list_incomplete` | Forgejo counts a review that it does not return, usually a pending one of another account | See [the Forgejo limits](cli.md#forgejo) |
+| `forgejo_files_head_mismatch` | Forgejo has not yet listed the files of the new head | Run again |
+| `review_edit_state_unusable` | The body and edit time of the reviews could not be read | See [troubleshooting](troubleshooting.md#a-run-fails-with-review_edit_state_unusable) |
+| `review_publication_incomplete` | A status could not be written, so no success was published | Check `statuses: write`, then run again |
+| `merge_not_confirmed`, `merge_postcondition_unproven` | The forge did not prove that the pull request is merged at this head | Look at the pull request before you act |
+| `forgejo_status_not_confirmed`, `comment_not_confirmed`, `issue_close_unproven` | The forge did not confirm a write | Check the write in the forge and the scopes of the token |
+| `closing_issues_unreadable`, `closing_issues_unusable`, `closing_issues_incomplete` | The linked issues could not be read. The run does not fail; it sets `issues_unread` | Check the linked issues and close them by hand |
+| `write_disabled`, `merge_write_refused`, `comment_write_refused`, `issue_close_refused` | The adapter refused a write without `apply`, or with unusable arguments | From your own code, check `apply` and the arguments |
+
+## Explicit requests
+
+These apply only with `request_sender_id`, and exit 1. Do not run the workflow
+again. Read the run and the pull request first. A refused request can use up its
+pull request and head, so the next request needs a new head, or a person merges.
+See [explicit requests](trusted-relay.md#explicit-requests).
+
+| Code | Cause | Next action |
+| --- | --- | --- |
+| `request_context_required` | A `merge` run outside the trusted dispatch | Run it from the merge workflow on `repository_dispatch` |
+| `request_source_refused` | The sender, repository or event type is wrong, or the run was repeated | Send the dispatch with the token of the configured bot |
+| `request_event_unusable`, `request_payload_invalid` | The event cannot be read, or `client_payload` does not have exactly the four fields | Correct the service that sends the request |
+| `request_base_mismatch` | `expected_base` is not the commit of this run | Send the current tip of the base branch |
+| `request_target_not_unique`, `request_target_changed` | The pull request is not the only one with that head, has moved or cannot merge cleanly | Check the pull request. Send a request for its new head |
+| `request_expired` | The run is more than five minutes old | Find why the run started late |
+| `request_duplicate` | An earlier run had this pull request and head | Look at that run |
+| `request_history_unproven`, `request_run_unproven`, `request_time_unusable` | The run history does not prove that this is the first delivery | Keep the workflow name and history. A person merges this one |
+
+## Command line and policy
+
+Each exits 2. The policy codes name a field: change that field. A file that
+cannot be read or is not TOML gives the error text in place of a code.
+
+| Code | Cause | Next action |
+| --- | --- | --- |
+| `write_refused_outside_trusted_workflow` | `--apply` ran outside the trusted context. It has no `merge_guard_refused:` prefix | Run without `--apply`, or from the workflow that the policy names, on the protected base branch. See [writes](cli.md#writes-are-trusted-context-only) |
+| `status_is_read_only` | `status` got `--apply` | Remove `--apply`. To write statuses, use `review --apply` |
+| `forgejo_write_unsupported` | A write to Forgejo | Remove `--apply` |
+| `policy_not_utf8` | The policy file is not UTF-8 | Save it as UTF-8 |
+| `policy_not_a_table`, `policy_missing_field` | The file is not a table, or a required field is absent | Compare it with `examples/merge-guard.toml` |
+| `policy_unknown_field` | The release you pin does not know a field | Remove it, or pin a release that has it |
+| `policy_repository_invalid` | `name` is not `OWNER/REPO` | Correct `name` |
+| `policy_identity_invalid` | A branch, login, type, status context or workflow name is empty or not a string | Correct the field |
+| `policy_reviewer_id_invalid` | `reviewer_id` is not a positive integer | Use the numeric user ID |
+| `policy_required_checks_invalid` | `required_checks` is not a list of job names, or is empty | Name at least one job |
+| `policy_ordinary_paths_invalid` | An `ordinary` entry has an unsupported form | See [the policy schema](cli.md#policy-schema) |
+| `policy_dependency_exemption_invalid`, `policy_carry_unchanged_diff_invalid`, `policy_require_reviewed_head_invalid`, `policy_require_app_approval_invalid` | A switch is not `true` or `false` | Write a TOML boolean |
+| `policy_reviewed_head_requires_carry_off` | `require_reviewed_head` is on and `carry_unchanged_diff` is not `false` | Set `carry_unchanged_diff = false` |
+| `policy_reviewed_head_forge_unsupported` | `require_reviewed_head` is on for Forgejo | Turn it off for that policy |
+| `policy_app_approval_requires_github_bot` | `require_app_approval` needs `forge = "github"` and a reviewer App bot of your own | Correct the forge and the reviewer fields |
+| `policy_request_sender_invalid` | `request_sender_id` is not a positive integer, or is the reviewer or GitHub Actions | Use the ID of a separate bot |
+| `policy_request_requires_strict_github` | Explicit requests need stricter settings | See [explicit requests](trusted-relay.md#explicit-requests) |
+| `policy_forge_missing`, `policy_forge_invalid`, `policy_forge_conflict` | No forge, an unknown one, or the file and `--forge` differ | See [the forge](cli.md#the-forge) |
+| `forgejo_url_missing`, `forgejo_url_invalid`, `forgejo_token_missing` | `FORGEJO_URL` or `FORGEJO_TOKEN` is absent or unusable | See [Forgejo](cli.md#forgejo) |
+| `envelope_arguments`, `envelope_unreadable` | The action could not read the output of the run. `envelope_unreadable` exits 1 | Read the log of the step before. If the step before passed, report a bug |
+
+## Classifier
+
+`scripts/assurance.py` prints these as `merge_guard_refused:` and exits 2. The
+[refusal reasons](classifier-rules.md#refusal-reasons) give each condition in full.
+
+| Code | Cause | Next action |
+| --- | --- | --- |
+| `rules_required` | No rule set was given | Pass `--rules FILE`, or `rules=` in code |
+| `rules_unreadable`, `rules_not_toml` | The rule file cannot be read or parsed | Correct the path or the file |
+| `rules_wrong_type`, `rules_unknown_field`, `rules_missing_section`, `rules_missing_field`, `rules_class_invalid`, `rules_entry_invalid` | The rule file does not follow the format. The detail names the place | Correct that place |
+| `rules_rule_id_empty`, `rules_rule_id_invalid`, `rules_rule_id_duplicate` | A rule `id` is empty, has a character that is not allowed or is used twice | Give each rule its own plain `id` |
+| `path_quoted` | Git printed a changed path in quotes | List the paths as [the classifier rules](classifier-rules.md#listing-the-changed-paths) say |
+
+## Batch plan
+
+No command returns these codes yet. The functions in `merge_guard/batch.py` give
+them to code that calls them. `plan` gives one reason for each pull request that
+it leaves out: a code below, or the code of the gate. The other functions raise
+an error. See [batch design](design/batch.md).
+
+| Code | Where | Cause | Next action |
+| --- | --- | --- | --- |
+| `batch_alone` | Left out | Only one pull request could be in the batch | Merge it as usual |
+| `batch_head_shared` | Left out | Several pull requests have this head | Keep one of them open, or give each its own commit |
+| `batch_paths_unknown` | Left out | The list of changed paths is unknown or cut off | Handle this pull request alone |
+| `batch_sensitive` | Left out | The change needs a human decision | A person reviews and merges it alone |
+| `batch_path_shared` | Left out | It changes a path of an older member, or a file and a folder have one name | Let it land after the batch |
+| `batch_full` | Left out | The batch has the maximum number of members | Put it in a later batch |
+| `batch_conflict: pull request #<number>` | Error | This pull request conflicts with the base or with an older member | Leave it out, or resolve the conflict |
+| `batch_size_invalid` | Error | The maximum size is not an integer of 2 or more, or `split` got one member | Correct the argument |
+| `batch_candidate_invalid` | Error | A candidate or the base commit is malformed, a number repeats or there is no member | Correct the arguments |
+| `batch_clone_shallow` | Error | The clone is shallow | Fetch the full history |
+| `batch_git_failed` | Error | A git command did not run, timed out or failed | Use git 2.41 or later and a clone with every object |
+| `batch_tree_mismatch` | Error | The tree is not the tree that the members give | Do not merge it. Build the combined tree again |
+
+## Release actions
+
+The line starts with `release_<action>_refused:`. A refused release stays a
+draft, except for `not_immutable`. See [release actions](release-actions.md).
+
+| Code | Cause | Next action |
+| --- | --- | --- |
+| `not_a_release_tag` | The run is not on a `vMAJOR.MINOR.PATCH` tag | Run the release workflow on such a tag |
+| `main_missing` | The checkout has no `origin/main` | The default branch must be `main` |
+| `tag_missing`, `tags_unreadable` | The tag or the list of tags cannot be read | Check that the tag exists, then run the failed jobs again |
+| `tag_annotated`, `tag_not_on_main`, `version_mismatch` | The tag is annotated, is not on `main` or does not match the version files | Fix on `main` and release the next version. Never move a tag |
+| `commit_mismatch`, `tag_moved` | The tag does not name the commit of this run | Find out why the tag moved. Release the next version |
+| `github_failed` | A GitHub API call failed. The line has the answer | Fix that cause, then run the failed jobs again |
+| `files_invalid` | The `files` input is not `true` or `false` | Write `"true"` or `"false"` in the calling workflow |
+| `file_unusable`, `files_missing` | The build jobs gave no files, a `SHA256SUMS` of their own, or a file with an unsafe name | Correct the build job |
+| `pypi_mismatch` | PyPI does not serve the built wheel and sdist | Run the failed jobs again. If the bytes differ, release the next version |
+| `release_missing` | Not exactly one release has the tag | See [the failed release-please job](release-actions.md#the-release-please-job-failed) |
+| `assets_mismatch` | The release does not hold exactly the built files | For a draft, run the failed jobs again. For a published release, release the next version |
+| `prerelease` | The release of the tag is a pre-release | Clear the pre-release flag of the draft, then run the failed jobs again |
+| `not_immutable` | The release is public but can still change | Turn on immutable releases before the next release |
+| `release_python_refused` | The build did not give one wheel and one sdist | Correct the package build |
+| `release_image_refused` | The image could not be checked or tagged. The line says why | Follow that line, then run the failed jobs again |

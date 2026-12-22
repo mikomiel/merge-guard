@@ -213,16 +213,18 @@ class Raising:
 ])
 def test_a_transport_failure_is_a_named_refusal(error, code):
     api = forgejo.Forgejo(policy(), FORGEJO_URL, FORGEJO_TOKEN, opener=Raising(error))
-    with pytest.raises(ApiError, match=code):
+    with pytest.raises(ApiError, match=code) as caught:
         api.branch_head("main")
+    assert caught.value.status == getattr(error, "code", None)
 
 
 def test_an_oversized_or_unreadable_body_is_refused(monkeypatch):
     monkeypatch.setattr(forgejo, "MAX_RESPONSE_BYTES", 10)
     big = adapter([{"request": {"method": "GET", "path": "/repos/example/widgets/branches/main"},
                     "response": {"status": 200, "body": {"name": "main", "commit": {"id": HEAD}}}}])
-    with pytest.raises(ApiError, match="forgejo_api_failed"):
+    with pytest.raises(ApiError, match="forgejo_api_failed") as caught:
         big.branch_head("main")
+    assert caught.value.detail == {"error_class": "too_large"}
 
 
 @pytest.mark.parametrize("raw", [b"<html>maintenance</html>", b"[" * 100_000,
