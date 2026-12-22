@@ -414,3 +414,60 @@ def test_a_build_takes_its_time_from_the_commit(repo, tmp_path):
     )
     committed = repo.git("log", "-1", "--format=%ct")
     assert result.stdout == f"{committed} build --no-sources --out-dir out\n"
+
+
+WHEEL, SDIST = "x-1.0.0-py3-none-any.whl", "x-1.0.0.tar.gz"
+BUILT = {WHEEL: "built", SDIST: "built"}
+
+
+def _after_the_build(tmp_path, built=(WHEEL, SDIST), command_exit=0):
+    """Run the steps after the build in their order, and give the exit code and the upload.
+
+    The stub `uv` changes every file of the build, as an installed package could.
+    """
+    dist, stub = tmp_path / "release-python", tmp_path / "bin" / "uv"
+    dist.mkdir()
+    for name in built:
+        (dist / name).write_text("built")
+    stub.parent.mkdir()
+    stub.write_text(
+        "#!/bin/bash\n"
+        f'[ "$*" = "tool run --isolated --no-config --from {dist}/{WHEEL} -- x --help" ] || exit 9\n'
+        f'for file in "{dist}"/*; do printf changed > "$file"; done\n'
+        f"exit {command_exit}\n")
+    stub.chmod(0o755)
+    steps = _yaml(ACTIONS / "release-python" / "action.yml")["runs"]["steps"]
+    (build,) = [i for i, step in enumerate(steps) if step.get("name") == "Build the distribution"]
+    uploaded = None
+    for step in steps[build + 1:]:
+        assert "if" not in step
+        if "uses" in step:
+            assert step["uses"].startswith("actions/upload-artifact@")
+            assert (step["with"]["name"], step["with"]["overwrite"]) == ("release-python", True)
+            patterns = [Path(line).name for line in step["with"]["path"].split("\n") if line]
+            uploaded = {path.name: path.read_text()
+                        for pattern in patterns for path in dist.glob(pattern)}
+            continue
+        result = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+            cwd=tmp_path, capture_output=True, text=True, check=False,
+            env={"PATH": f"{stub.parent}:{os.environ['PATH']}", "DIST": str(dist),
+                 "COMMAND": "x --help"},
+        )
+        if result.returncode:
+            return result.returncode, uploaded
+    return 0, uploaded
+
+
+def test_the_installed_package_cannot_change_the_uploaded_files(tmp_path):
+    assert _after_the_build(tmp_path) == (0, BUILT)
+
+
+def test_a_package_that_does_not_start_fails_the_job(tmp_path):
+    assert _after_the_build(tmp_path, command_exit=3) == (3, BUILT)
+
+
+@pytest.mark.parametrize(
+    "built", [(), (SDIST,), (WHEEL,), (WHEEL, "x-1.0.0-cp312-none-any.whl", SDIST)])
+def test_an_incomplete_build_uploads_nothing(tmp_path, built):
+    assert _after_the_build(tmp_path, built) == (1, None)
