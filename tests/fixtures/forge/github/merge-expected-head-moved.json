@@ -341,6 +341,46 @@
           "documentation_url": "https://docs.github.com/rest/pulls/pulls#merge-a-pull-request"
         }
       }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/example/widgets/pulls/7"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "url": "https://api.github.com/repos/example/widgets/pulls/7",
+          "number": 7,
+          "state": "open",
+          "title": "docs: explain the widget limits",
+          "user": {
+            "login": "alice",
+            "id": 501,
+            "type": "User"
+          },
+          "draft": false,
+          "head": {
+            "label": "example:docs-widget-limits",
+            "ref": "docs-widget-limits",
+            "sha": "cccccccccccccccccccccccccccccccccccccccc"
+          },
+          "base": {
+            "label": "example:main",
+            "ref": "main",
+            "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "repo": {
+              "id": 1001,
+              "full_name": "example/widgets"
+            }
+          },
+          "merged": false,
+          "mergeable": true,
+          "mergeable_state": "clean",
+          "merge_commit_sha": null,
+          "changed_files": 1
+        }
+      }
     }
   ],
   "expect": {

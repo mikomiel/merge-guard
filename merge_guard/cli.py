@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import __version__
 from . import policy as mg
-from .engine import ApiError, run_merge, run_review, trusted_context
+from .engine import ApiError, MergeRunFailed, run_merge, run_review, trusted_context
 from .forgejo import Forgejo
 from .github import GitHub
 
@@ -84,6 +84,11 @@ def main(argv: list[str] | None = None) -> int:
     except mg.Unusable as exc:
         print(f"merge_guard_refused: {exc}", file=sys.stderr)
         return EXIT_UNUSABLE
+
+    def envelope(result: object, **extra: str) -> str:
+        return json.dumps({"mode": args.mode, "apply": args.apply, "result": result, **extra},
+                          sort_keys=True)
+
     try:
         if args.mode == "review":
             result = run_review(api, policy, args.apply, os.environ.get("EVENT_HEAD"))
@@ -92,10 +97,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             result = run_review(api, policy, False, None)
     except (ApiError, mg.Unusable) as exc:
+        if isinstance(exc, MergeRunFailed):
+            print(envelope(exc.decisions, error=str(exc)))
         print(f"merge_guard_refused: {exc}", file=sys.stderr)
         return EXIT_OPERATIONAL
-    print(json.dumps({"mode": args.mode, "apply": args.apply, "result": result},
-                     sort_keys=True))
+    print(envelope(result))
     return EXIT_OK
 
 

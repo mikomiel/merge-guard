@@ -241,6 +241,18 @@ def test_last_read_and_uncertain_write(job):
     assert job.merged == [(2, HEAD)]
 
 
+def test_a_request_reports_a_merge_that_landed_behind_a_lost_reply(job):
+    def lost(number, head):
+        job.merged.append((number, head))
+        job.prs[1].update(merged=True, state="closed")
+        raise ApiError("github_transport_unavailable")
+
+    job.merge = lost
+    assert run(job) == [{"number": 2, "head": HEAD, "eligible": True, "merged": True,
+                         "reason": "eligible", "merge_error": "github_transport_unavailable"}]
+    assert job.merged == [(2, HEAD)] and not job.closed
+
+
 def test_policy_and_workflow():
     data = {
         "repository": {"name": "o/r", "base_branch": "main", "forge": "github"},

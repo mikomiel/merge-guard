@@ -213,8 +213,9 @@ class Raising:
 ])
 def test_a_transport_failure_is_a_named_refusal(error, code):
     api = forgejo.Forgejo(policy(), FORGEJO_URL, FORGEJO_TOKEN, opener=Raising(error))
-    with pytest.raises(ApiError, match=code):
+    with pytest.raises(ApiError, match=code) as caught:
         api.branch_head("main")
+    assert caught.value.status == getattr(error, "code", None)
 
 
 def test_an_oversized_or_unreadable_body_is_refused(monkeypatch):
