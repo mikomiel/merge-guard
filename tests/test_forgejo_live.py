@@ -246,7 +246,7 @@ def _merge_when_checked(live: Live, writer: forgejo.Forgejo, number: int, head: 
     while True:
         live.wait_until_mergeable(number)
         try:
-            writer.merge(number, head)
+            writer.merge(number, head, "title", "")
             return
         except ApiError as exc:
             if str(exc) != "forgejo_api_failed" or time.monotonic() >= deadline:
@@ -327,7 +327,7 @@ def test_the_adapter_reads_writes_and_merges_on_a_live_forgejo(live, tmp_path):
     # The expected-head merge: a commit that is not the head is refused, and
     # the pull request stays open; the head itself merges.
     with pytest.raises(ApiError, match="forgejo_api_failed"):
-        writer.merge(number, base)
+        writer.merge(number, base, "title", "")
     assert api.pull(number)["state"] == "open"
     _merge_when_checked(live, writer, number, head)
     merged = api.pull(number)

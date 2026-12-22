@@ -30,18 +30,52 @@ file, which release it came from. The copy is generated, never authored.
 ## Updating the action
 
 1. Get the commit of the new release:
-   `gh api repos/mikomiel/merge-guard/commits/v0.6.0 --jq .sha`.
+   `gh api repos/mikomiel/merge-guard/commits/<new tag> --jq .sha`.
 2. See what changed in the examples. In a clone of merge-guard, run
-   `git diff <your tag> v0.6.0 -- examples action.yml`.
+   `git diff <your tag> <new tag> -- examples action.yml`.
 3. Do the checks below.
 4. In one pull request, change every pin, and your workflows and policy as needed.
    A person merges it.
 5. If you run the gate,
    [open a test pull request](../README.md#5-open-a-test-pull-request).
 
-### From 0.4.0 or 0.5.0 to 0.6.0
+Each item below says who it concerns, how to check and what to change. Coming from an
+older release, read every section from yours to the new one.
 
-Each item says who it concerns, how to check and what to change.
+### From 0.6.0 or 0.7.0 to 0.8.0
+
+**The gate writes the text of the squash commit.** The title is the title of the pull
+request with its number, and the message is its description
+([the exact rules](cli.md#the-squash-commit)). Before, GitHub made the text from your
+repository settings, often from the messages of the commits on the branch.
+
+- Who: you have a workflow with `mode: merge`. There is no setting to keep the old text.
+- Check: does something read the commits on your base branch, such as a release tool, a
+  changelog, or a rule that needs `Signed-off-by:`? Do you use a pull request template?
+- Change:
+  - Write each footer that the commit needs in the description of the pull request. A
+    footer that is only in a commit on the branch does not reach the base branch.
+  - The credit of co-authors is gone: no `Co-authored-by` line reaches the commit.
+  - Text in a template, HTML comments included, becomes part of the commit.
+- Your own code that calls `merge` of a forge adapter now also passes the title and the
+  message.
+
+**Release Please now reads the description.** This was checked with the parser of
+Release Please 17.13.1. Another release tool can read the text differently.
+
+| You want | Write in the description |
+| --- | --- |
+| A footer that works | `BREAKING CHANGE: <text>` or `Release-As: <version>` at the start of a line. `feat: <text>` as a paragraph of its own adds a changelog entry |
+| To mention a footer without effect | Use inline code. A line that starts with a bare `BREAKING CHANGE:` works in a fenced code block too. Never write the form with a hyphen, `BREAKING-CHANGE:`. It works anywhere, inline code included |
+| To repair a merged pull request | Before the release pull request merges, add the block below to the description of the merged one. At its next run Release Please reads the block instead of the commit, unless you set `ignore-pull-request-overrides` |
+
+```text
+BEGIN_COMMIT_OVERRIDE
+fix: the title that the changelog needs
+END_COMMIT_OVERRIDE
+```
+
+### From 0.4.0 or 0.5.0 to 0.6.0
 
 **The merge workflow needs `actions: read`.** The changelog does not list this.
 
@@ -68,7 +102,7 @@ before it.
 
 - Who: an entry has `**` elsewhere, or a `*` before a trailing `/**`, as in
   `DIR/*/**`.
-- Check: in a clone of merge-guard at `v0.6.0`, run
+- Check: in a clone of merge-guard at the new tag, run
   `python3 scripts/merge_guard.py status --policy <path to your policy>`. A refused
   policy prints `policy_ordinary_paths_invalid` and exits 2 before any forge call.
   An accepted policy makes the command read your repository; it writes nothing.
@@ -126,8 +160,10 @@ before it.
 ### Roll back
 
 Restore the old pins and workflows in one pull request. The policy depends on the
-release that you return to. A policy with the new `ordinary` forms can stay for both.
+release that you return to. A policy with the new `ordinary` forms can stay for each.
 
+- **0.7.0 or 0.6.0:** change nothing in the policy. GitHub makes the text of the squash
+  commit again.
 - **0.5.0:** remove no policy key. It knows each key that 0.6.0 knows.
 - **0.4.0:** remove `require_app_approval` and `request_sender_id` in the same pull
   request. 0.4.0 refuses the whole policy with `policy_unknown_field` when one is
@@ -390,7 +426,8 @@ that ships it:
 This repository runs its own gate, and the release is pinned in one line:
 `uses: mikomiel/merge-guard@<sha>  # <tag>: <text>` in
 `.github/workflows/merge-guard-review.yml`. A bump is one edit of that line: the
-40-hex SHA and the tag in the trailing comment.
+40-hex SHA and the tag in the trailing comment. Change the same SHA in
+`tests/test_policy.py`, which names the release that the review workflow must run.
 
 The merge workflow runs the checked-out tree (`uses: ./`) and carries no pin.
 The files under `examples/` keep the all-zero placeholder by design: a consumer

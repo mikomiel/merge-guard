@@ -166,6 +166,7 @@ def test_an_unusable_listing_still_holds_every_known_head(listing):
     *UNREADABLE[:-2], (("reviews", 2, ERROR), "github_api_failed"),
     (("reviews", 2, [{**review(), "user": None}]), "review_user_unusable"),
     (("pull", 2, pull(1, "9" * 40)), "refs_changed"),
+    (("pull", 2, pull(9, HEAD)), "refs_changed"),
     (("pull", 2, pull(1, HEAD, mergeable=False)), "mergeability_not_clean")])
 def test_a_merge_run_names_a_pull_request_it_refuses_and_decides_the_others(broken, error, apply):
     fake = Several({1: HEAD, 2: OTHER}, {1: broken})

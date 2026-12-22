@@ -238,7 +238,7 @@ def test_last_read_and_uncertain_write(job):
     assert not job.merged
     job.branch_head = lambda branch: BASE
 
-    def lost(number, head):
+    def lost(number, head, title, message):
         job.merged.append((number, head))
         raise ApiError("github_transport_unavailable")
 
@@ -248,8 +248,29 @@ def test_last_read_and_uncertain_write(job):
     assert job.merged == [(2, HEAD)]
 
 
+def test_a_request_sends_the_text_that_its_decision_read(job):
+    title, seen = "docs: explain the limits", []
+    read = job.pull
+
+    def edited_after_the_decision(number):
+        seen.append(number)
+        # Collected, decided, and then confirmed just before the write.
+        body = "Decided.\nCo-authored-by: A <a@example.com>" if len(seen) < 3 else "Edited."
+        return {**read(number), "title": title, "body": body}
+
+    job.pull = edited_after_the_decision
+    assert run(job)[0]["merged"] is True
+    assert (len(seen), job.texts) == (3, [(f"{title} (#2)", "Decided.")])
+
+
+def test_a_request_with_an_unusable_text_writes_nothing(job):
+    job.prs[1]["title"] = " "
+    assert run(job)[0]["reason"] == "pull_text_unusable"
+    assert not job.merged
+
+
 def test_a_request_reports_a_merge_that_landed_behind_a_lost_reply(job):
-    def lost(number, head):
+    def lost(number, head, title, message):
         job.merged.append((number, head))
         job.prs[1].update(merged=True, state="closed")
         raise ApiError("github_transport_unavailable")

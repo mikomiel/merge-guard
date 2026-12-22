@@ -734,6 +734,10 @@ def merge_blockers(pr: Any, reviews: Any, runs: Any, statuses: Any, comparison: 
     # Nothing is left of them here when a blocked head already named them.
     yield from checks
     yield from _until_unusable(_path_blockers(pr, comparison, policy))
+    try:
+        squash_message(pr)
+    except Unusable as exc:
+        yield str(exc)
 
 
 def _until_unusable(codes: Iterator[str]) -> Iterator[str]:
@@ -762,6 +766,26 @@ def _path_blockers(pr: Any, comparison: Any, policy: Policy) -> Iterator[str]:
     paths = changed_paths(comparison, pr.get("changed_files"), pr["base"]["sha"])
     if not dependency_update_only(paths, policy) and any(not ordinary(path, policy) for path in paths):
         yield "sensitive_paths"
+
+
+_CO_AUTHOR = re.compile(r"\s*co-authored-by\s*:", re.IGNORECASE)
+_LEADING_BLANK_LINES = re.compile(r"\A(?:[^\S\n]*\n)+")
+
+
+def squash_message(pr: dict[str, Any]) -> tuple[str, str]:
+    """The title and the message of the squash commit, from the pull request alone.
+
+    The title gets the number, as GitHub adds it. The message is the description
+    without its ``Co-authored-by`` lines, and an empty one gives an empty message.
+    """
+    title, body = pr.get("title"), pr.get("body")
+    if (not isinstance(title, str) or not title.strip()
+            or "body" not in pr or not isinstance(body, str | None)):
+        raise Unusable("pull_text_unusable")
+    lines = (body or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    message = "\n".join(line for line in lines if not _CO_AUTHOR.match(line))
+    return (f"{' '.join(title.split())} (#{pr['number']})",
+            _LEADING_BLANK_LINES.sub("", message).rstrip())
 
 
 def same_refs(before: Any, after: Any, policy: Policy) -> bool:

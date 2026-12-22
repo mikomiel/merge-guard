@@ -191,7 +191,7 @@ def test_an_https_request_keeps_the_proxy_of_the_environment(monkeypatch):
 def test_writes_need_apply():
     api = adapter([])
     with pytest.raises(ApiError, match="merge_write_refused"):
-        api.merge(7, HEAD)
+        api.merge(7, HEAD, "title", "")
     with pytest.raises(ApiError, match="comment_write_refused"):
         api.comment(7, "parked")
     with pytest.raises(ApiError, match="write_disabled"):
