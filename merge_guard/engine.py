@@ -196,8 +196,9 @@ MAX_SILENCE_SECONDS = 120.0
 class Silence:
     """Refuses further reads once the forge left too many of them without an answer.
 
-    Only the time of reads that ended without an answer counts, so a slow forge or
-    a long list of pull requests does not use it up.
+    A call that ended without an answer counts with its whole time, so also with the
+    answered requests before the failed one. A call that ended in any other way does
+    not count, so a long list of pull requests alone does not use the time up.
     """
 
     def __init__(self) -> None:
