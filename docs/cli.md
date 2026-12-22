@@ -93,6 +93,7 @@ fails in `doctor` is part of its result, so that run exits 0.
 - `status` and `review` return `result.heads`: a map from head SHA to a
   `[state, reason]` pair.
 - `merge` returns a list of `{number, head, eligible, merged, reason?, merge_error?, merge_unproven?, error_class?, http_status?, mergeability?, issues_closed?, issues_unclosed?, issues_unread?}`.
+  [The squash commit](#the-squash-commit) says what the merge writes.
   Explicit requests never issue separate writes to close issues. In queue mode,
   after a proven merge the engine asks the forge which issues the pull request
   closes (`closingIssuesReferences`, the forge's own parse of the body) and closes
@@ -143,6 +144,27 @@ A failure that belongs to one pull request does not stop the others:
 | --- | --- | --- |
 | `review_snapshot_unavailable` | `pending` reason | A pull request with this head, or the list of pull requests, could not be read. The run exits 1 |
 | `review_snapshot_refs_changed` | `pending` reason | The head, the base, the draft state or the open state of a pull request with this head changed during the run. This is a normal race: it does not fail the run, and the next run decides the head |
+
+## The squash commit
+
+On GitHub, `merge` writes the text of the commit itself. Your repository settings for
+the default squash message have no effect on it.
+
+- The title is the title of the pull request on one line, and its number: `fix: a typo (#12)`.
+- The message is the description of the pull request, with LF line ends and without
+  blank lines at the start and the end.
+- A line that starts with `Co-authored-by:` is left out, in any letter case and also in
+  a code block. All other text stays, for example `Closes #3`, a footer such as
+  `BREAKING CHANGE:`, and an HTML comment. The messages of the commits on the branch
+  are not used.
+- For an empty description the gate sends an empty message. What GitHub writes then was
+  not tested.
+- A long description is sent whole. When GitHub refuses it, that is
+  [a merge call that fails](#a-merge-call-that-fails). The output never holds the text.
+- The text comes from the read that the decision used. A later edit has no effect.
+
+[Explicit requests](trusted-relay.md#explicit-requests) get the same text. The proof
+after a merge covers the head and the merge commit, not the text.
 
 ## A merge call that fails
 

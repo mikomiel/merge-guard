@@ -61,7 +61,7 @@ def pull(**over):
         "number": 1, "state": "open", "draft": False, "mergeable": True,
         "mergeable_state": "clean", "changed_files": 1,
         "base": {"ref": "main", "sha": BASE, "repo": {"full_name": "o/r"}},
-        "head": {"sha": HEAD},
+        "head": {"sha": HEAD}, "title": "docs: explain the limits", "body": None,
         "user": {"login": "author"},
     }
     data.update(over)

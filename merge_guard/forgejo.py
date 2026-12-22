@@ -332,6 +332,8 @@ class Forgejo:
             "number": data.get("number"),
             "state": data.get("state"),
             "draft": data.get("draft"),
+            "title": data.get("title"),
+            "body": data.get("body"),
             "mergeable": mergeable,
             "mergeable_state": ("clean" if mergeable else "dirty")
             if type(mergeable) is bool else None,
@@ -601,8 +603,11 @@ class Forgejo:
                 or created.get("status") != state):
             raise ApiError("forgejo_status_not_confirmed")
 
-    def merge(self, number: int, sha: str) -> None:
-        """Merge exactly ``sha``: Forgejo refuses a moved head (``head_commit_id``)."""
+    def merge(self, number: int, sha: str, title: str, message: str) -> None:
+        """Merge exactly ``sha``: Forgejo refuses a moved head (``head_commit_id``).
+
+        The title and the message are not sent: Forgejo writes its own text.
+        """
         if not self.apply or type(number) is not int or not mg.valid_sha(sha):
             raise ApiError("merge_write_refused")
         self._send("POST", self._repo(f"pulls/{number}/merge"),

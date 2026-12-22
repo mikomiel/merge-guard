@@ -81,6 +81,7 @@
           "number": 7,
           "state": "open",
           "title": "docs: explain the widget limits",
+          "body": "Explain the limits.\n\nCo-authored-by: Bob <bob@example.com>\n\nCloses #3\n",
           "user": {
             "login": "alice",
             "id": 501,
@@ -170,6 +171,7 @@
           "number": 7,
           "state": "open",
           "title": "docs: explain the widget limits",
+          "body": "Explain the limits.\n\nCo-authored-by: Bob <bob@example.com>\n\nCloses #3\n",
           "user": {
             "login": "alice",
             "id": 501,
@@ -331,7 +333,9 @@
         "path": "/repos/example/widgets/pulls/7/merge",
         "body": {
           "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-          "merge_method": "squash"
+          "merge_method": "squash",
+          "commit_title": "docs: explain the widget limits (#7)",
+          "commit_message": "Explain the limits.\n\n\nCloses #3"
         }
       },
       "response": {
@@ -355,6 +359,7 @@
           "number": 7,
           "state": "closed",
           "title": "docs: explain the widget limits",
+          "body": "Explain the limits.\n\nCo-authored-by: Bob <bob@example.com>\n\nCloses #3\n",
           "user": {
             "login": "alice",
             "id": 501,

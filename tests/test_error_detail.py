@@ -138,7 +138,7 @@ def test_a_landed_merge_keeps_the_detail_of_the_read_that_failed(forge):
     api = adapter(forge)
     api.pull = read
     with pytest.raises(MergeLanded) as caught:
-        api.merge(1, HEAD)
+        api.merge(1, HEAD, "title", "")
     assert caught.value.detail == {"error_class": "http_error", "http_status": 502}
 
 
