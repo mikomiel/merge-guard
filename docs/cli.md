@@ -107,8 +107,10 @@ A failure that belongs to one pull request does not stop the others:
   explicit request exits 1.
 - A head that several listed pull requests carry gets no success while one of them
   cannot be read, and `merge` still refuses it with `shared_head`. That includes
-  a head that a pull request moved to during the run, when `merge` decided that
-  pull request first.
+  a head that a pull request moved to during the run, when `merge` read that pull
+  request again first. It does that only when the review verdict is a success.
+- When the base branch cannot be read, the `merge` run stops. The error code is the
+  `reason` of the pull request that it was deciding.
 - When the list of pull requests cannot be read, or an entry has no usable head,
   `review --apply` sets every head it knows to `pending` and the run exits 1.
 
@@ -271,7 +273,7 @@ The codes of this rule:
 | `reviewed_head_malformed` | `pending` reason | The line breaks the grammar or the position rule, or there is more than one candidate |
 | `reviewed_head_mismatch` | `pending` reason | The line is valid and names another commit |
 | `reviewed_head_edited` | `pending` reason | The review was edited after submission |
-| `review_edit_state_unusable` | operation failure, exit 1 | The response that holds the bodies and the edit state is unreadable, is incomplete, or lacks a counted review. `review --apply` then publishes `review_snapshot_unavailable` for the head of that pull request. In a `merge` run the code is the `reason` of that pull request, and the run exits 1 only when no pull request is eligible |
+| `review_edit_state_unusable` | operation failure, exit 1 | The response that holds the bodies and the edit state is unreadable, is incomplete, or lacks a counted review. `review --apply` then publishes `review_snapshot_unavailable` for the head of that pull request. In a `merge` run the code is the `reason` of that pull request. The run exits 1 only when it merged nothing, or, without `--apply`, when no pull request is eligible |
 | `policy_require_reviewed_head_invalid` | unusable input, exit 2 | The switch is not a boolean |
 | `policy_reviewed_head_requires_carry_off` | unusable input, exit 2 | The switch is on and `carry_unchanged_diff` is absent or `true`. An approval binds to the one head that its line names, so it never carries. This code is retired when the schema drops `carry_unchanged_diff` |
 | `policy_reviewed_head_forge_unsupported` | unusable input, exit 2 | The switch is on and the forge is `forgejo`: this release reads a review's edit state on GitHub only |
@@ -336,7 +338,8 @@ environment:
 The account of the token needs admin permission on the repository. Forgejo
 shows the permission of another account only to an administrator, and the gate
 reads it for each person whose review is decisive. Without it, that read fails
-and the run is refused with `forgejo_api_failed`, exit 1.
+with `forgejo_api_failed`, and the pull request is [a pull request that cannot be
+read](#a-pull-request-that-cannot-be-read).
 
 The adapter was checked against the source of Forgejo 17.0.1. On an instance
 without the endpoints for Actions runs and jobs, the read of the CI evidence
@@ -406,7 +409,9 @@ as follows:
   counts the pending reviews of other accounts but returns them only to a site
   administrator, and no response tells such a review from a review that the
   list left out, for example a change request. A review list that does not
-  hold its count is refused with `forgejo_review_list_incomplete`, exit 1.
+  hold its count is refused with `forgejo_review_list_incomplete`, and the pull
+  request is [a pull request that cannot be
+  read](#a-pull-request-that-cannot-be-read).
 - **Maintainers.** The rules for a maintainer's review are the same. Forgejo
   reports a maintainer's permission as `write`, `admin` or `owner`. A Forgejo
   login can hold `_` and `.`. A login that starts with `.` or holds `..` is
@@ -468,4 +473,6 @@ Limits of this release:
   keeps the check red although a newer run passed: re-run the failed job.
 - `mergeable` shows a conflict, but not a block by Forgejo's own branch
   protection. When branch protection blocks a pull request that the gate finds
-  eligible, the merge fails with `forgejo_api_failed`, exit 1.
+  eligible, Forgejo refuses the merge: `forgejo_api_failed` is the `reason` of that
+  pull request, and the run tries the next one ([A merge call that
+  fails](#a-merge-call-that-fails)).

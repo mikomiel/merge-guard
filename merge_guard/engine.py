@@ -489,7 +489,8 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
 
     A pull request that cannot be read, or whose merge the forge refused, gets the
     error code as its reason, and the run goes on. A merge that may have landed
-    stops it, because the base may have moved. When nothing landed (in a dry run:
+    stops it, because the base may have moved, and so does a base branch that
+    cannot be read. When nothing landed (in a dry run:
     when nothing is eligible), the first such error ends the run. An explicit
     request has one target, so there every error ends the run.
     """
@@ -530,8 +531,14 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
             unreadable(decision, exc)
             continue
         _count_move(counts, current, head, policy)
-        if (not mg.same_refs(pr, current, policy) or (request and not request.matches(current, policy))
-                or api.branch_head(policy.base_branch) != base):
+        try:
+            changed = (not mg.same_refs(pr, current, policy)
+                       or (request and not request.matches(current, policy))
+                       or api.branch_head(policy.base_branch) != base)
+        except (ApiError, mg.Unusable) as exc:
+            unreadable(decision, exc)
+            break  # Every pull request needs the base branch.
+        if changed:
             decision["reason"] = "refs_changed"
             continue
         try:

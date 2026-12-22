@@ -62,7 +62,7 @@ def test_a_listing_entry_without_a_number_is_tried_last():
     assert fake.merged == [(3, HEAD)]
 
 
-@pytest.mark.parametrize("status", [409, 422])
+@pytest.mark.parametrize("status", [400, 403, 404, 405, 409, 422, 499])
 def test_a_refused_merge_is_recorded_and_the_next_pull_request_merges(status):
     refused = runner.ApiError("github_api_failed", status)
     fake = Merging({1: HEAD, 2: OTHER}, {1: (refused, not_merged(1, HEAD))})
@@ -102,8 +102,11 @@ def test_a_merge_that_landed_behind_an_error_is_reported_and_is_the_only_one(err
 @pytest.mark.parametrize(("error", "after"), [
     (LOST, not_merged(1, HEAD)),
     (runner.ApiError("github_api_failed"), not_merged(1, HEAD)),
-    (runner.ApiError("github_api_failed", 500), not_merged(1, HEAD)),
-    (runner.ApiError("github_api_failed", 408), not_merged(1, HEAD)),
+    *((runner.ApiError("github_api_failed", status), not_merged(1, HEAD))
+      for status in (399, 408, 500, 502, 504)),
+    (REFUSED, pull(1, HEAD)),  # no ``merged`` at all
+    (REFUSED, {**pull(1, HEAD), "merged": None}),
+    (REFUSED, {**merged_pull(1, HEAD), "state": "open"}),
     (REFUSED, runner.ApiError("github_api_failed")),
     (REFUSED, None),
     (REFUSED, merged_pull(1, "9" * 40)),
@@ -115,6 +118,24 @@ def test_a_merge_that_may_have_landed_stops_the_run(error, after):
     assert caught.value.decisions == [
         {"number": 1, "head": HEAD, "eligible": True, "merged": False, "reason": str(error),
          "merge_unproven": True}]
+    assert fake.merged == [(1, HEAD)]
+
+
+def test_an_unreadable_base_branch_keeps_the_first_error_and_every_decision():
+    fake = Merging({1: HEAD, 2: OTHER, 3: THIRD}, {1: (REFUSED, not_merged(1, HEAD))})
+    answers = iter([fake.branch_head("main"), runner.ApiError("base_unreadable")])
+
+    def branch_head(branch):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    fake.branch_head = branch_head
+    with pytest.raises(runner.MergeRunFailed, match="^github_api_failed$") as caught:
+        run(fake)
+    assert [(item["number"], item["eligible"], item["reason"]) for item in caught.value.decisions] == [
+        (1, True, "github_api_failed"), (2, False, "base_unreadable")]
     assert fake.merged == [(1, HEAD)]
 
 
@@ -143,6 +164,40 @@ def test_a_confirmed_merge_is_reported_when_every_later_read_fails():
 # The adapters ----------------------------------------------------------------------
 
 
+def adapter(forge, answer=None):
+    """An adapter whose forge confirms every merge, or gives this answer on GitHub."""
+    if forge == "github":
+        api = runner.GitHub(policy(), apply=True)
+        api.request = lambda path, method="GET", body=None: answer or {"merged": True, "sha": MERGE}
+    else:
+        api = forgejo.Forgejo(replace(policy(), forge="forgejo"), FORGEJO_URL, FORGEJO_TOKEN, apply=True)
+        api._send = lambda method, url, body=None: ({}, None)
+    api.pull = lambda number: merged_pull(number, HEAD)
+    return api
+
+
+@pytest.mark.parametrize(("forge", "change"), [
+    *((forge, change) for forge in ("github", "forgejo") for change in (
+        {"state": "open"}, {"merged": False}, {"merged": None}, {"head": {"sha": OTHER}},
+        {"merge_commit_sha": None})),
+    ("github", {"merge_commit_sha": "8" * 40})])
+def test_a_read_that_contradicts_the_merge_is_not_reported_as_landed(forge, change):
+    api = adapter(forge)
+    api.merge(1, HEAD)  # the unchanged answer proves the merge
+    api.pull = lambda number: {**merged_pull(number, HEAD), **change}
+    with pytest.raises(runner.ApiError, match="^merge_postcondition_unproven$") as caught:
+        api.merge(1, HEAD)
+    assert type(caught.value) is runner.ApiError
+
+
+@pytest.mark.parametrize("answer", [
+    {"merged": False, "sha": MERGE}, {"sha": MERGE}, {"merged": True}, ["merged"]])
+def test_an_answer_that_does_not_confirm_the_merge_is_not_reported_as_landed(answer):
+    with pytest.raises(runner.ApiError, match="^merge_not_confirmed$") as caught:
+        adapter("github", answer).merge(1, HEAD)
+    assert type(caught.value) is runner.ApiError
+
+
 @pytest.mark.parametrize("after", [runner.ApiError("read_failed"), None])
 @pytest.mark.parametrize("forge", ["github", "forgejo"])
 def test_an_adapter_says_when_only_the_read_after_a_merge_failed(forge, after):
@@ -150,12 +205,7 @@ def test_an_adapter_says_when_only_the_read_after_a_merge_failed(forge, after):
         if after is not None:
             raise after
 
-    if forge == "github":
-        api = runner.GitHub(policy(), apply=True)
-        api.request = lambda path, method="GET", body=None: {"merged": True, "sha": MERGE}
-    else:
-        api = forgejo.Forgejo(replace(policy(), forge="forgejo"), FORGEJO_URL, FORGEJO_TOKEN, apply=True)
-        api._send = lambda method, url, body=None: ({}, None)
+    api = adapter(forge)
     api.pull = read
     with pytest.raises(MergeLanded, match="merge_postcondition_unproven" if after is None
                        else "read_failed"):
