@@ -150,6 +150,13 @@ def load_policy(data: Any) -> Policy:
     if not isinstance(ordinary, (list, tuple)) or not all(
             isinstance(x, str) and bool(x) for x in ordinary):
         raise Unusable("policy_ordinary_paths_invalid")
+    for pattern in ordinary:
+        # `ordinary` reads `**` only as a trailing `/**`. Anywhere else it would
+        # act like `*`, so the rule that runs is not the rule that was written.
+        if "**" in pattern.removesuffix("/**"):
+            raise Unusable(f"policy_ordinary_paths_invalid: {pattern!r} uses `**` in an unsupported "
+                           "place; write `DIR/**` for everything under DIR, or `*` for a part of "
+                           "one path segment")
     if not isinstance(data.get("paths", {}).get("dependency_update_exemption", False), bool):
         raise Unusable("policy_dependency_exemption_invalid")
     if type(carry) is not bool:
