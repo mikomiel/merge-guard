@@ -54,12 +54,13 @@ def verdicts(fake):
 
 
 ERROR = runner.ApiError("github_api_failed")
+UNUSABLE = [{**review(), "state": "NEW"}]
 UNREADABLE = [
     (("pull", 1, ERROR), "github_api_failed"),
     (("pull", 1, None), "github_pull_unreadable"),
     (("pull", 1, {"state": "open"}), "github_pull_scope_unusable"),
     (("reviews", 1, ERROR), "github_api_failed"),
-    (("reviews", 1, [{**review(), "state": "NEW"}]), "unknown_review_state"),
+    (("reviews", 1, UNUSABLE), "unknown_review_state"),
     (("pull", 2, ERROR), "github_api_failed"),
     (("pull", 2, None), "github_pull_unreadable"),
 ]
@@ -90,12 +91,25 @@ def test_a_pull_request_that_moves_to_the_head_of_another_one_holds_that_head(ca
     # Read at its new head and then unreadable, or moved after it was read.
     fake = Several({1: HEAD, 2: OTHER}, {2: ("pull", call, pull(2, HEAD))})
     if call == 1:
-        fake.reviews_by = {2: [{**review(), "submitted_at": None}]}
+        fake.reviews_by = {2: UNUSABLE}
         with pytest.raises(runner.mg.Unusable):
             run_review(fake)
     else:
         run_review(fake)
     assert verdicts(fake) == dict.fromkeys((HEAD, OTHER), UNAVAILABLE if call == 1 else REFS_CHANGED)
+
+
+@pytest.mark.parametrize(("moved", "expected"), [
+    ({**pull(2, HEAD), "user": None}, {HEAD: UNAVAILABLE}),
+    ({**pull(2, HEAD), "base": None}, {HEAD: UNAVAILABLE}),
+    ({**pull(2, HEAD), "base": {"ref": "next"}}, {HEAD: SUCCESS}),
+    (pull(2, THIRD), {HEAD: SUCCESS, THIRD: UNAVAILABLE}),
+])
+def test_an_unusable_answer_still_holds_the_head_that_it_names(moved, expected):
+    fake = Several({1: HEAD, 2: OTHER}, {2: ("pull", 1, moved)}, reviews={2: UNUSABLE})
+    with pytest.raises((runner.ApiError, runner.mg.Unusable)):
+        run_review(fake)
+    assert verdicts(fake) == {OTHER: UNAVAILABLE, **expected}
 
 
 @pytest.mark.parametrize("broken", [1, 2])
@@ -145,14 +159,25 @@ def test_an_unusable_listing_still_holds_every_known_head(listing):
 
 @pytest.mark.parametrize("apply", [True, False])
 @pytest.mark.parametrize(("broken", "error"), [
-    *UNREADABLE[:-1], (("reviews", 2, ERROR), "github_api_failed")])
-def test_a_merge_run_names_an_unreadable_pull_request_and_decides_the_others(broken, error, apply):
+    *UNREADABLE[:-1], (("reviews", 2, ERROR), "github_api_failed"),
+    (("reviews", 2, [{**review(), "user": None}]), "review_user_unusable"),
+    (("pull", 2, pull(1, "9" * 40)), "refs_changed"),
+    (("pull", 2, pull(1, HEAD, mergeable=False)), "mergeability_not_clean")])
+def test_a_merge_run_names_a_pull_request_it_refuses_and_decides_the_others(broken, error, apply):
     fake = Several({1: HEAD, 2: OTHER}, {1: broken})
     decisions = runner.run_merge(fake, policy(), apply=apply)
     assert decisions == [
         {"number": 1, "head": HEAD, "eligible": False, "merged": False, "reason": error},
         {"number": 2, "head": OTHER, "eligible": True, "merged": apply, "reason": "eligible"}]
     assert fake.merged == ([(2, OTHER)] if apply else [])
+
+
+@pytest.mark.parametrize("apply", [True, False])
+def test_a_merge_run_decides_nothing_after_the_first_eligible_pull_request(apply):
+    fake = Several({1: HEAD, 2: OTHER})
+    assert runner.run_merge(fake, policy(), apply=apply) == [
+        {"number": 1, "head": HEAD, "eligible": True, "merged": apply, "reason": "eligible"}]
+    assert fake.merged == ([(1, HEAD)] if apply else [])
 
 
 def test_a_merge_run_with_nothing_eligible_ends_with_the_first_error():
@@ -172,12 +197,15 @@ def test_a_merge_run_counts_a_shared_head_from_the_listing(broken):
     assert fake.merged == [(3, THIRD)]
 
 
-def test_a_merge_run_counts_a_head_that_an_unreadable_pull_request_moved_to():
-    fake = Several({1: HEAD, 2: OTHER, 3: THIRD}, {2: ("pull", 1, pull(2, HEAD))},
-                   reviews={2: [{**review(), "submitted_at": None}]})
+@pytest.mark.parametrize(("moved", "reviews", "reason"), [
+    (pull(2, HEAD), UNUSABLE, "unknown_review_state"),
+    ({**pull(2, HEAD), "user": None}, [review()], "github_pull_scope_unusable"),
+    (pull(2, HEAD), [review()], "shared_head")])
+def test_a_merge_run_counts_a_head_that_another_pull_request_moved_to(moved, reviews, reason):
+    fake = Several({1: HEAD, 2: OTHER, 3: THIRD}, {2: ("pull", 1, moved)}, reviews={2: reviews})
     decisions = {item["number"]: item for item in runner.run_merge(fake, policy(), apply=True)}
     assert decisions[1]["reason"] == "shared_head"
-    assert decisions[2]["head"] == HEAD
+    assert (decisions[2]["head"], decisions[2]["reason"]) == (HEAD, reason)
     assert fake.merged == [(3, THIRD)]
 
 

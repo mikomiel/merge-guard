@@ -214,9 +214,15 @@ def _deep_read(api: Forge, number: Any, heads: list[str], policy: mg.Policy,
         raise ApiError("request_target_changed")
     if pr.get("state") == "closed":
         return None
+    now, base = pr.get("head"), pr.get("base")
+    head = now.get("sha") if isinstance(now, dict) else None
+    ref = base.get("ref") if isinstance(base, dict) else None
+    # Before the scope check: an answer that fails it can still name a head that
+    # another pull request carries. A readable other base branch left the scope.
+    if mg.valid_sha(head) and (not isinstance(ref, str) or ref == policy.base_branch):
+        heads.append(head)
     if not mg.pull_scope(pr, policy):
         raise ApiError(f"{_forge_name(api)}_pull_scope_unusable")
-    heads.append(pr["head"]["sha"])
     pr["reviews"] = api.reviews(pr["number"])
     pr["head_committed_at"] = api.commit_time(pr["head"]["sha"])
     pr["maintainers"] = sorted(maintainer_ids(api, pr["reviews"], pr["user"]["login"]))

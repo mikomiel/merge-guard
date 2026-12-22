@@ -247,7 +247,7 @@ The codes of this rule:
 | `reviewed_head_malformed` | `pending` reason | The line breaks the grammar or the position rule, or there is more than one candidate |
 | `reviewed_head_mismatch` | `pending` reason | The line is valid and names another commit |
 | `reviewed_head_edited` | `pending` reason | The review was edited after submission |
-| `review_edit_state_unusable` | operation failure, exit 1 | The response that holds the bodies and the edit state is unreadable, is incomplete, or lacks a counted review. `review --apply` then publishes `review_snapshot_unavailable` for the head of that pull request |
+| `review_edit_state_unusable` | operation failure, exit 1 | The response that holds the bodies and the edit state is unreadable, is incomplete, or lacks a counted review. `review --apply` then publishes `review_snapshot_unavailable` for the head of that pull request. In a `merge` run the code is the `reason` of that pull request, and the run exits 1 only when no pull request is eligible |
 | `policy_require_reviewed_head_invalid` | unusable input, exit 2 | The switch is not a boolean |
 | `policy_reviewed_head_requires_carry_off` | unusable input, exit 2 | The switch is on and `carry_unchanged_diff` is absent or `true`. An approval binds to the one head that its line names, so it never carries. This code is retired when the schema drops `carry_unchanged_diff` |
 | `policy_reviewed_head_forge_unsupported` | unusable input, exit 2 | The switch is on and the forge is `forgejo`: this release reads a review's edit state on GitHub only |
@@ -424,11 +424,13 @@ Limits of this release:
   `policy_reviewed_head_forge_unsupported`, exit 2, because this release reads
   the edit state of a review on GitHub only: see [The reviewed
   head](#the-reviewed-head).
-- While another account has a pending review on an open pull request, every run
-  is refused with `forgejo_review_list_incomplete`, exit 1, for all pull
-  requests, unless the account of `FORGEJO_TOKEN` is a site administrator:
-  Forgejo counts that review but does not return it. Any account that can
-  submit a review on the repository can start such a halt. The runs work again
+- While another account has a pending review on an open pull request, that pull
+  request cannot be read (`forgejo_review_list_incomplete`), unless the account
+  of `FORGEJO_TOKEN` is a site administrator: Forgejo counts that review but does
+  not return it. Its head gets no success, each `review` run exits 1, and `merge`
+  does not merge it ([A pull request that cannot be
+  read](#a-pull-request-that-cannot-be-read)). Any account that can submit a
+  review on the repository can cause this. The pull request can be read again
   when the author of the pending review submits or deletes it, when a site
   administrator deletes it, or when that pull request is closed.
 - A result that only a commit status reports, for example a result of another
