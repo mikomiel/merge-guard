@@ -19,9 +19,9 @@ here changes it.
 - **Several pull requests**: one merge run merges at most one, the oldest eligible
   one first. A failure that belongs to one pull request does not stop the others,
   and a landed merge is reported: [cli.md](cli.md#a-pull-request-that-cannot-be-read).
-- **Batch rules**: functions choose which pull requests could land together and
-  prove the combined tree. No command uses them yet:
-  [design/batch.md](design/batch.md).
+- **Batch preview**: the read-only command `batch` shows which pull requests could
+  land together: [cli.md](cli.md#the-batch-preview). Functions that prove the combined
+  tree exist, but no command uses them yet: [design/batch.md](design/batch.md).
 - **Two forges**: one engine behind a forge port, with a GitHub adapter and a
   Forgejo adapter
   ([#34](https://github.com/mikomiel/merge-guard/issues/34)). The command line
@@ -35,9 +35,8 @@ here changes it.
 - **Command line help for one pull request**: why it does not merge, and what is
   wrong in the setup of its repository
   ([#101](https://github.com/mikomiel/merge-guard/issues/101)).
-- **A read-only batch preview command**: it prints which approved and green pull
-  requests could merge together. It writes nothing. Whether a later mode writes is
-  not decided
+- **Landing a batch**: whether a later mode merges several pull requests in one step
+  is not decided. It needs a trial first
   ([#102](https://github.com/mikomiel/merge-guard/issues/102)).
 
 ## Target layers
