@@ -7,6 +7,8 @@
   "packages": {
     ".": {
       "package-name": "merge-guard",
+      "draft": true,
+      "force-tag-creation": true,
       "changelog-sections": [
         { "type": "feat", "section": "Features" },
         { "type": "fix", "section": "Bug Fixes" },

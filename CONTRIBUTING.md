@@ -81,9 +81,11 @@ records the version in `.release-please-manifest.json`. That update is observed
 after both a maintainer merge and a merge by the repository's own automation.
 
 Merging the release pull request is the release decision; release-please then
-creates the tag and the GitHub Release. It creates a lightweight tag: never tag
-by hand and never move a published tag. A `docs`, `chore` or `test` commit does
-not by itself open a release pull request.
+creates the tag and a draft GitHub Release. The tag starts
+`.github/workflows/release.yml`, which checks the tag and publishes the draft
+([docs/release-actions.md](docs/release-actions.md)). The tag is lightweight:
+never tag by hand and never move a published tag. A `docs`, `chore` or `test`
+commit does not by itself open a release pull request.
 
 The workflow authenticates with a fine-grained personal access token stored as
 `RELEASE_PLEASE_TOKEN`, with Contents and pull-request write on this repository.
