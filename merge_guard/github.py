@@ -136,8 +136,9 @@ class GitHub:
         unsettled: set[str] = set()
         for run in runs:
             try:
+                run.pop("workflow_id", None)  # Only the read below may name a workflow.
                 name, app, suite = run["name"], run["app"]["id"], run["check_suite"]["id"]
-            except (KeyError, TypeError):
+            except (AttributeError, KeyError, TypeError):
                 continue  # The policy judges a record without these fields.
             if app != mg.ACTIONS_APP_ID or type(name) is not str or type(suite) is not int:
                 continue

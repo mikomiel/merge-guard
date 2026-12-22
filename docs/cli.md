@@ -196,9 +196,11 @@ The refusals are `required_check_not_success` and `additional_check_not_green`.
 A check run does not name its workflow. When runs of one name from GitHub
 Actions are in more than one check suite and one of them is not `success`, the
 gate also reads the workflow runs of the head (`actions/runs?head_sha=`). That
-read is why `examples/review.yml` and `examples/merge.yml` grant
-`actions: read`. A public repository answers this read even without a login. A
-private repository is expected to need the grant; this was not tested. When the
+read is why `examples/merge.yml` grants `actions: read`. Only the workflow that
+merges needs the grant: a review only asks whether a required check has a run at
+all, and the workflow does not change that answer. A public repository answers
+this read even without a login. A private repository is expected to need the
+grant; this was not tested. When the
 read fails, the workflow is unknown and the gate fails closed for that head: a
 newer green run does not replace an older red or cancelled one, so recovery by a
 reopen or a dispatch does not work. A re-run of the failed jobs still does.

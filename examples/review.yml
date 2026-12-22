@@ -15,8 +15,6 @@ permissions:
   contents: read
   pull-requests: read
   checks: read
-  # Names the workflow of a check run: see "Check runs with one name" in docs/cli.md.
-  actions: read
   statuses: write
 
 concurrency:
