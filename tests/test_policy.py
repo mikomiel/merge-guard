@@ -425,3 +425,4 @@ def test_the_example_policy_loads():
     policy = mg.load_policy(data)
     assert policy.repository == "OWNER/REPO"
     assert policy.dependency_update_exemption is False
+    assert policy.carry_unchanged_diff is False
