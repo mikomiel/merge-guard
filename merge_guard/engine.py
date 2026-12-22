@@ -19,11 +19,12 @@ from __future__ import annotations
 import os
 import time
 from collections import Counter
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from itertools import combinations
 from typing import Any
 
-from . import dispatch
+from . import batch, dispatch
 from . import policy as mg
 from .forge import ApiError, Forge, MergeLanded
 from .github import GitHub  # noqa: F401 -- importable from here, as before the port
@@ -454,13 +455,14 @@ def close_referenced_issues(api: Forge, pull_number: int) -> tuple[list[int], li
     return closed, refused, unread
 
 
-def _decide(api: Forge, current: dict[str, Any], policy: mg.Policy) -> tuple[bool, str]:
+def _decide(api: Forge, current: dict[str, Any], policy: mg.Policy,
+            comparison: Any = None) -> tuple[bool, str]:
     """The merge decision for one pull request, from evidence read now."""
     head = current["head"]["sha"]
     reviews = api.reviews(current["number"])
     maintainers = maintainer_ids(api, reviews, current["user"]["login"])
     reviews = with_edit_state(api, current, reviews, maintainers, policy)
-    comparison = api.compare(current["base"]["sha"], head)
+    comparison = comparison or api.compare(current["base"]["sha"], head)
     carried = carried_heads(api, current, reviews, policy)
     return mg.merge_decision(
         current, reviews, api.check_runs(head), api.statuses(head), comparison,
@@ -468,9 +470,12 @@ def _decide(api: Forge, current: dict[str, Any], policy: mg.Policy) -> tuple[boo
 
 
 class MergeRunFailed(ApiError):
-    """The first error of a merge run that landed nothing, with every decision."""
+    """The first error of a merge run that landed nothing, or of a batch preview.
 
-    def __init__(self, error: ApiError | mg.Unusable, decisions: list[dict[str, Any]]) -> None:
+    ``decisions`` is what the run would have returned: every decision, or the preview.
+    """
+
+    def __init__(self, error: ApiError | mg.Unusable, decisions: Any) -> None:
         super().__init__(str(error), getattr(error, "status", None),
                          getattr(error, "error_class", None))
         self.decisions = decisions
@@ -541,6 +546,80 @@ def _merge(api: Forge, decision: dict[str, Any], policy: mg.Policy,
     return None
 
 
+@dataclass
+class _Queue:
+    """The open pull requests that one run decides, oldest first, and what it found."""
+
+    api: Forge
+    policy: mg.Policy
+    request: dispatch.Request | None = None
+    #: Also hand out a pull request whose base branch moved on, with the new base.
+    stale: bool = False
+    silence: Silence = field(default_factory=Silence)
+    counts: Counter[str] = field(default_factory=Counter)
+    errors: list[ApiError | mg.Unusable] = field(default_factory=list)
+    decisions: list[dict[str, Any]] = field(default_factory=list)
+
+    def unreadable(self, decision: dict[str, Any], exc: ApiError | mg.Unusable) -> None:
+        if self.request:
+            raise exc
+        self.errors.append(exc)
+        decision.update(_detail(exc), reason=str(exc))
+
+    def undecided(self) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+        """Each pull request that needs the merge decision: its record, and the pull read now.
+
+        Any other one already has its reason in ``decisions``. The caller can act on
+        one before the next is read, so each read sees what that changed.
+        """
+        api, policy, request, silence = self.api, self.policy, self.request, self.silence
+        counts, waits = self.counts, MAX_MERGEABILITY_WAITS
+        unread: list[Unread] = []
+        snapshot = collect_reviews(api, counts, policy, request, None if request else unread, silence)
+        plan = mg.review_plan(snapshot, policy)
+        for item in unread:
+            self.errors.append(item.error)
+            self.decisions.append(
+                {"number": item.number, "head": item.heads[-1], "eligible": False, "merged": False,
+                 "reason": str(item.error), **_detail(item.error)})
+        for pr in snapshot:
+            head, base, number = pr["head"]["sha"], pr["base"]["sha"], pr["number"]
+            decision = {"number": number, "head": head, "eligible": False, "merged": False}
+            self.decisions.append(decision)
+            if counts[head] > 1:
+                decision["reason"] = "shared_head"
+                continue
+            if plan[head][0] != "success":
+                decision["reason"] = plan[head][1]
+                continue
+            # The list view carries no mergeable/changed_files: re-read the PR.
+            try:
+                current = silence.read(api.pull, number)
+                _count_move(counts, current, head, policy)
+                if (waits and mg.same_refs(pr, current, policy)
+                        and _mergeability(current) == "not_computed"):
+                    waits -= 1
+                    time.sleep(MERGEABILITY_WAIT_SECONDS)
+                    current = silence.read(api.pull, number)
+                    _count_move(counts, current, head, policy)
+            except (ApiError, mg.Unusable) as exc:
+                self.unreadable(decision, exc)
+                continue
+            try:
+                # GitHub names the base as it was at the last update of the pull request.
+                tip = api.branch_head(policy.base_branch)
+                changed = (not mg.same_refs(pr, current, policy)
+                           or (request and not request.matches(current, policy))
+                           or (tip != base and not (self.stale and mg.valid_sha(tip))))
+            except (ApiError, mg.Unusable) as exc:
+                self.unreadable(decision, exc)
+                return  # Every pull request needs the base branch.
+            if changed:
+                decision["reason"] = "refs_changed"
+                continue
+            yield decision, {**current, "base": {**current["base"], "sha": tip}}
+
+
 def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]]:
     """Merge the oldest eligible pull request, and say why each other one was not.
 
@@ -556,59 +635,13 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
         if not trusted_context(policy, "merge"):
             raise ApiError("request_context_required")
         request = dispatch.receive(api, policy)
-    counts: Counter[str] = Counter()
-    unread: list[Unread] = []
-    silence, waits = Silence(), MAX_MERGEABILITY_WAITS
-    snapshot = collect_reviews(api, counts, policy, request, None if request else unread, silence)
-    plan = mg.review_plan(snapshot, policy)
-    errors = [item.error for item in unread]
-    decisions: list[dict[str, Any]] = [
-        {"number": item.number, "head": item.heads[-1], "eligible": False, "merged": False,
-         "reason": str(item.error), **_detail(item.error)} for item in unread]
-
-    def unreadable(decision: dict[str, Any], exc: ApiError | mg.Unusable) -> None:
-        if request:
-            raise exc
-        errors.append(exc)
-        decision.update(_detail(exc), reason=str(exc))
-
-    for pr in snapshot:
-        head, base, number = pr["head"]["sha"], pr["base"]["sha"], pr["number"]
-        decision = {"number": number, "head": head, "eligible": False, "merged": False}
-        decisions.append(decision)
-        if counts[head] > 1:
-            decision["reason"] = "shared_head"
-            continue
-        if plan[head][0] != "success":
-            decision["reason"] = plan[head][1]
-            continue
-        # The list view carries no mergeable/changed_files: re-read the PR.
+    queue = _Queue(api, policy, request)
+    errors, decisions = queue.errors, queue.decisions
+    for decision, current in queue.undecided():
         try:
-            current = silence.read(api.pull, number)
-            _count_move(counts, current, head, policy)
-            if (waits and mg.same_refs(pr, current, policy)
-                    and _mergeability(current) == "not_computed"):
-                waits -= 1
-                time.sleep(MERGEABILITY_WAIT_SECONDS)
-                current = silence.read(api.pull, number)
-                _count_move(counts, current, head, policy)
+            eligible, reason = queue.silence.read(_decide, api, current, policy)
         except (ApiError, mg.Unusable) as exc:
-            unreadable(decision, exc)
-            continue
-        try:
-            changed = (not mg.same_refs(pr, current, policy)
-                       or (request and not request.matches(current, policy))
-                       or api.branch_head(policy.base_branch) != base)
-        except (ApiError, mg.Unusable) as exc:
-            unreadable(decision, exc)
-            break  # Every pull request needs the base branch.
-        if changed:
-            decision["reason"] = "refs_changed"
-            continue
-        try:
-            eligible, reason = silence.read(_decide, api, current, policy)
-        except (ApiError, mg.Unusable) as exc:
-            unreadable(decision, exc)
+            queue.unreadable(decision, exc)
             continue
         decision.update(eligible=eligible, reason=reason)
         if reason == "mergeability_not_clean":
@@ -616,7 +649,7 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
         if eligible and apply:
             if request:
                 request.confirm(api, policy)
-            error = _merge(api, decision, policy, counts)
+            error = _merge(api, decision, policy, queue.counts)
             if error is not None:
                 errors.append(error)
                 if request or decision.get("merge_unproven"):
@@ -624,7 +657,7 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
                 continue
             if request:
                 break  # Only the requested squash. No separate issue writes.
-            closed, refused, unread = close_referenced_issues(api, number)
+            closed, refused, unread = close_referenced_issues(api, decision["number"])
             # Present only when there is something to report, so an ordinary merge
             # keeps the envelope the fixture cases and consumers already know.
             if closed:
@@ -639,6 +672,70 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
     if errors and not any(item["merged" if apply else "eligible"] for item in decisions):
         raise MergeRunFailed(errors[0], decisions) from errors[0]
     return decisions
+
+
+#: The most members of a previewed batch.
+MAX_BATCH_SIZE = 8
+
+
+def _batch_candidate(api: Forge, current: dict[str, Any],
+                     policy: mg.Policy) -> tuple[batch.Candidate | None, str]:
+    """The pull request as a member, or the reason of the gate that keeps it out.
+
+    A batch saves the base update. A pull request that is behind the base is therefore
+    decided against the commit it started from, by the same decision as any other.
+    """
+    base, head = current["base"]["sha"], current["head"]["sha"]
+    comparison = api.compare(base, head)
+    ancestor = comparison.get("merge_base_commit") if isinstance(comparison, dict) else None
+    start = ancestor.get("sha") if isinstance(ancestor, dict) else None
+    if (mg.valid_sha(start) and start != base
+            and current.get("mergeable_state") in ("clean", "behind")):
+        current = {**current, "mergeable_state": "clean", "base": {**current["base"], "sha": start}}
+        comparison = api.compare(start, head)
+    eligible, reason = _decide(api, current, policy, comparison)
+    if not eligible and reason != "sensitive_paths":
+        return None, reason
+    paths = mg.changed_paths(comparison, current["changed_files"], current["base"]["sha"])
+    return batch.Candidate(current["number"], head, tuple(paths), not eligible), reason
+
+
+def run_batch(api: Forge, policy: mg.Policy) -> dict[str, Any]:
+    """Show which pull requests could land together, and why each other one could not.
+
+    Nothing is written. A read that fails ends the run with an error after all the
+    others, because the counts are then not complete.
+    """
+    queue = _Queue(api, policy, stale=True)
+    ready: list[tuple[dict[str, Any], batch.Candidate]] = []
+    for decision, current in queue.undecided():
+        try:
+            candidate, reason = queue.silence.read(_batch_candidate, api, current, policy)
+        except (ApiError, mg.Unusable) as exc:
+            queue.unreadable(decision, exc)
+            continue
+        decision["reason"] = reason
+        if reason == "mergeability_not_clean":
+            decision["mergeability"] = _mergeability(current)
+        if candidate is not None:
+            ready.append((decision, candidate))
+    candidates = [candidate for _, candidate in ready]
+    planned = batch.plan(candidates, MAX_BATCH_SIZE)
+    for decision, candidate in ready:
+        decision["reason"] = planned.left_out.get(candidate.number)  # None: a member.
+    left_out = [{name: value for name, value in item.items() if name not in ("eligible", "merged")}
+                for item in queue.decisions if item["reason"] is not None]
+    result = {
+        "batch": [{"number": item.number, "head": item.head} for item in planned.members],
+        "left_out": left_out,
+        "ready": len(ready),
+        "reasons": dict(Counter(item["reason"] for item in left_out)),
+        "empty_by_order": not planned.members and any(
+            batch.plan(pair, 2).members for pair in combinations(candidates, 2)),
+    }
+    if queue.errors:
+        raise MergeRunFailed(queue.errors[0], result) from queue.errors[0]
+    return result
 
 
 def trusted_context(policy: mg.Policy, mode: str) -> bool:

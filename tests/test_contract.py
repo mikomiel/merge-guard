@@ -67,7 +67,7 @@ def test_this_repository_policy_uses_only_known_fields():
 
 def test_exit_codes_and_modes_are_pinned():
     assert (cli.EXIT_OK, cli.EXIT_OPERATIONAL, cli.EXIT_UNUSABLE) == (0, 1, 2)
-    assert cli.MODES == ("status", "review", "merge")
+    assert cli.MODES == ("status", "review", "merge", "batch")
 
 
 def test_the_document_covers_every_mode_and_exit_code():

@@ -15,7 +15,7 @@ envelope below, so it adds no command-line flag:
 
 | Input | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `mode` | yes | — | `review` publishes the gate status; `merge` lands one eligible pull request. `status` is CLI-only (see below) |
+| `mode` | yes | — | `review` publishes the gate status; `merge` lands one eligible pull request. `status` and `batch` are CLI-only (see below) |
 | `policy` | no | `.github/merge-guard.toml` | Path to the consumer policy file, relative to the repository root |
 | `token` | no | the workflow token | Token used by `gh` |
 
@@ -42,6 +42,9 @@ python3 scripts/merge_guard.py <mode> [--policy PATH] [--forge FORGE] [--apply] 
   (the lowest number) first. Without `--apply` it lists what it would decide.
   With `request_sender_id` both forms require a trusted dispatch and consider only
   its target.
+- `batch` — read-only, **CLI only**. It shows which open pull requests could land
+  together, and why each other one could not: see [The batch preview](#the-batch-preview).
+  `--apply` with `batch` is an unusable input: exit 2, `batch_is_read_only`.
 - A head whose review verdict is a success is still reported `pending` with
   `required_check_missing: <name>` when a required check has no run for that
   head; the merge then refuses `required_check_run_missing`. A run that exists
@@ -87,7 +90,8 @@ the merge call failed: after a failed read it prints the refusal alone.
   names what a refusal left open, `issues_unread` records that the forge's list
   could not be read at all (so nothing was evaluated), and the merge is never
   retried for either.
-- `apply` is the flag the run used. `status` always reports `false`.
+- `batch` returns one object: see [The batch preview](#the-batch-preview).
+- `apply` is the flag the run used. `status` and `batch` always report `false`.
 
 Refusals go to stderr, one line each: `merge_guard_refused: <code>` for an
 unusable input or a failed operation (a failed request adds [a second
@@ -186,6 +190,43 @@ With the reason `mergeability_not_clean`, the decision has one more field:
 GitHub computes the mergeability in the background. When it is not ready, the run waits
 5 seconds and reads that pull request once more. It does so for at most three
 pull requests in one run.
+
+## The batch preview
+
+`batch` answers one question: if several pull requests could land in one step, which
+ones would it be now? It lands nothing, and no other mode uses the answer.
+[The design note](design/batch.md) has the rules and their reasons. The `result`:
+
+```json
+{"batch": [{"number": 4, "head": "<sha>"}, {"number": 6, "head": "<sha>"}],
+ "left_out": [{"number": 5, "head": "<sha>", "reason": "batch_path_shared"}],
+ "ready": 3, "reasons": {"batch_path_shared": 1}, "empty_by_order": false}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `batch` | The members, oldest first: none, or two to eight |
+| `left_out` | Every other open pull request with its `reason`. The fields of [a failed request](#detail-of-a-failed-request) and `mergeability` are added as in a `merge` decision |
+| `ready` | How many pull requests the gate would let through, members included. One that only needs a base update counts, because a batch saves that update. So does one that only a person may approve |
+| `reasons` | How many pull requests each reason keeps out |
+| `empty_by_order` | `true` when the batch is empty only because the oldest pull request goes first: some of the younger ones could land together |
+
+A pull request that is not ready keeps the reason that `merge` gives it, because the
+same code decides both. When it is also behind its base, `batch` gives the reason that
+would remain after a base update. These reasons keep a ready one out:
+
+| Reason | Meaning |
+| --- | --- |
+| `batch_sensitive` | It changes a path that only a person may approve, so it lands alone |
+| `batch_path_shared` | It changes a path that an older member also changes |
+| `batch_full` | The batch already has eight members |
+| `batch_alone` | No other pull request can join it, so an ordinary merge is enough |
+
+- A member can still fail together with the others. Only CI on the combined tree shows that.
+- When a pull request or the base branch cannot be read, the run exits 1 and prints the
+  object with `error`. The numbers are then not complete.
+- `request_sender_id` has no effect: `batch` always reads every open pull request.
+- On Forgejo a pull request that is behind its base stays out with `head_is_behind_base`.
 
 ## Writes are trusted-context only
 
