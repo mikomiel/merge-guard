@@ -164,12 +164,10 @@ one alone, against the base branch as it is now, so several can have `eligible: 
 `merge --apply` takes the first of them. That moves the base branch, so the next run
 decides the others again.
 
-On GitHub, a pull request whose review verdict is a success costs six more reads than one
-that waits for a review, or seven with `require_reviewed_head`. These cases add to that:
-one read for each person with a decisive review, two for an approval of an older head, one
-when a check name is in several suites, and one when GitHub still computes the
-mergeability. A list over 100 entries takes more pages, also for a pull request that waits
-for a review.
+On GitHub, a pull request that waits for its first review costs about three requests, and
+one whose review verdict is a success costs about ten. The number grows with
+`require_reviewed_head`, with each person who reviewed, with an approval that carries over
+from an older head, and with lists over 100 entries.
 
 ## The squash commit
 
