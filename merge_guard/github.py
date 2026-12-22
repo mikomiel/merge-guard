@@ -119,7 +119,47 @@ class GitHub:
                 break
         if total is None or len(latest) != total:
             raise ApiError("github_check_runs_incomplete")
+        self._name_workflows(sha, latest)
         return latest
+
+    def _name_workflows(self, sha: str, runs: list[Any]) -> None:
+        """Add ``workflow_id`` to the Actions runs where the policy needs it.
+
+        A check run names its suite but not its workflow. The workflow matters
+        only when runs of one name are in more than one suite and one of them is
+        not a success, so any other head costs no extra read. A workflow that
+        cannot be read stays absent: the policy then lets no run of another
+        suite replace that run, so a failed read can refuse but never admit.
+        """
+        actions: list[tuple[dict[str, Any], int]] = []
+        suites: dict[str, set[int]] = {}
+        unsettled: set[str] = set()
+        for run in runs:
+            try:
+                name, app, suite = run["name"], run["app"]["id"], run["check_suite"]["id"]
+            except (KeyError, TypeError):
+                continue  # The policy judges a record without these fields.
+            if app != mg.ACTIONS_APP_ID or type(name) is not str or type(suite) is not int:
+                continue
+            actions.append((run, suite))
+            suites.setdefault(name, set()).add(suite)
+            if run.get("conclusion") != "success":
+                unsettled.add(name)
+        if not any(len(suites[name]) > 1 for name in unsettled):
+            return
+        workflows: dict[int, int] = {}
+        try:
+            for page in range(1, MAX_PAGES + 1):
+                chunk = self.request(
+                    f"actions/runs?head_sha={sha}&per_page=100&page={page}")["workflow_runs"]
+                workflows.update((item["check_suite_id"], item["workflow_id"]) for item in chunk)
+                if len(chunk) < 100:
+                    break
+        except (ApiError, KeyError, TypeError):
+            pass
+        for run, suite in actions:
+            if suite in workflows:
+                run["workflow_id"] = workflows[suite]
 
     def statuses(self, sha: str) -> list[dict[str, Any]]:
         return self.pages(f"commits/{sha}/statuses")
