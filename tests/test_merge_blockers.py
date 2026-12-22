@@ -3,7 +3,17 @@
 from itertools import chain, combinations
 
 import pytest
-from test_policy import BASE, HEAD, OLD, comparison, gate_status, make_policy, pull, review, run
+from test_policy import (
+    BASE,
+    HEAD,
+    OLD,
+    comparison,
+    gate_status,
+    make_policy,
+    pull,
+    review,
+    run,
+)
 
 from merge_guard import policy as mg
 
@@ -128,11 +138,12 @@ def test_a_pull_request_out_of_scope_has_no_other_blocker():
 ])
 def test_the_decision_evaluates_no_rule_after_its_reason(monkeypatch, code, read):
     seen = []
+
+    def spy(name, rule):
+        monkeypatch.setattr(mg, name, lambda *args: (seen.append(name), rule(*args))[1])
+
     for name in ("review_verdict", "latest_check_runs", "changed_paths"):
-        def spy(*args, _name=name, _rule=getattr(mg, name)):
-            seen.append(_name)
-            return _rule(*args)
-        monkeypatch.setattr(mg, name, spy)
+        spy(name, getattr(mg, name))
     assert first(broken(code)) == (False, code)
     assert seen == read
 
