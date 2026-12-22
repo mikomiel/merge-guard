@@ -15,7 +15,7 @@ envelope below, so it adds no command-line flag:
 
 | Input | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `mode` | yes | — | `review` publishes the gate status; `merge` lands one eligible pull request. `status` and `batch` are CLI-only (see below) |
+| `mode` | yes | — | `review` publishes the gate status; `merge` lands one eligible pull request. `status`, `batch` and `explain` are CLI-only (see below) |
 | `policy` | no | `.github/merge-guard.toml` | Path to the consumer policy file, relative to the repository root |
 | `token` | no | the workflow token | Token used by `gh` |
 
@@ -30,6 +30,7 @@ with `policy_forge_conflict`. See [The forge](#the-forge).
 
 ```
 python3 scripts/merge_guard.py <mode> [--policy PATH] [--forge FORGE] [--apply] [--json] [--version]
+python3 scripts/merge_guard.py explain --pr N [--text] [--policy PATH] [--forge FORGE]
 ```
 
 - `status` — read-only, **CLI only**. It computes the review verdict and writes
@@ -45,12 +46,16 @@ python3 scripts/merge_guard.py <mode> [--policy PATH] [--forge FORGE] [--apply] 
 - `batch` — read-only, **CLI only**. It shows which open pull requests could land
   together, and why each other one could not: see [The batch preview](#the-batch-preview).
   `--apply` with `batch` is an unusable input: exit 2, `batch_is_read_only`.
+- `explain` — read-only, **CLI only**. It says whether the gate would merge one pull
+  request, and names every blocker with its cause and the next action: see
+  [Why a pull request does not merge](#why-a-pull-request-does-not-merge).
+  `--apply` with `explain` is an unusable input: exit 2, `explain_is_read_only`.
 - A head whose review verdict is a success is still reported `pending` with
   `required_check_missing: <name>` when a required check has no run for that
   head; the merge then refuses `required_check_run_missing`. A run that exists
   but is red or still running stays the `checks` context's signal.
 - `--json` is accepted explicitly for scripted callers. It changes nothing:
-  JSON is the only stdout format on a completed run.
+  JSON is the only stdout format on a completed run, except for `explain --text`.
 - `--forge github` or `--forge forgejo` names the forge when the policy file
   does not. A run that names no forge is refused with `policy_forge_missing`,
   exit 2. See [The forge](#the-forge).
@@ -91,7 +96,8 @@ the merge call failed: after a failed read it prints the refusal alone.
   could not be read at all (so nothing was evaluated), and the merge is never
   retried for either.
 - `batch` returns one object: see [The batch preview](#the-batch-preview).
-- `apply` is the flag the run used. `status` and `batch` always report `false`.
+- `explain` returns one object: see [Why a pull request does not merge](#why-a-pull-request-does-not-merge).
+- `apply` is the flag the run used. `status`, `batch` and `explain` always report `false`.
 
 Refusals go to stderr, one line each: `merge_guard_refused: <code>` for an
 unusable input or a failed operation (a failed request adds [a second
@@ -193,6 +199,37 @@ With the reason `mergeability_not_clean`, the decision has one more field:
 A forge computes the mergeability in the background. With `not_computed`, on GitHub and
 on Forgejo, the run waits 5 seconds and reads that pull request once more. It does so
 for at most three pull requests in one run.
+
+## Why a pull request does not merge
+
+`explain --pr 7` answers for one pull request, with the code that decides a `merge`:
+
+```json
+{"number": 7, "head": "<sha>", "eligible": false, "reason": "changes_requested",
+ "blockers": [
+   {"code": "changes_requested", "cause": "<text>", "next_action": "<text>"},
+   {"code": "mergeability_not_clean", "mergeability": "behind", "cause": "<text>", "next_action": "<text>"}]}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `reason` | What a `merge` run would report: the first blocker, or `eligible` or `eligible_dependency_update` |
+| `blockers` | Every blocker that is visible now, each code once. The fields of [a failed request](#detail-of-a-failed-request) and `mergeability` are added as in a `merge` decision |
+| `cause`, `next_action` | The texts of [the reason table](reasons.md), their only source. Both are `null` when an installation has no copy of `docs/reasons.md`, which is not in the release manifest, or when the table cannot be read. Nothing else changes then |
+
+`--text` prints the same answer as a short text for a person.
+
+- One cause can give two codes. A branch behind its base can give `refs_changed`,
+  `mergeability_not_clean` and `head_is_behind_base`.
+- The review gives one blocker at a time: a change request hides a missing approval.
+- When a read fails, the run exits 1 and prints the object with `error`. Blockers
+  behind that read are then not visible. If the list of pull requests cannot be
+  read, there is only the refusal line.
+- `eligible` does not promise that the next run merges it: the oldest eligible pull
+  request goes first. `request_sender_id` has no effect here, but a merge then needs
+  a request.
+- A number that is not an open pull request into the base branch gives `pull_not_ready`,
+  with `head` as `null`.
 
 ## The batch preview
 
