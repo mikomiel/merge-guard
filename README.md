@@ -38,6 +38,8 @@ get merge.yml .github/workflows/merge-guard-merge.yml
 Replace every placeholder in `.github/merge-guard.toml`
 ([all fields](docs/cli.md#policy-schema)).
 
+- `base_branch` in `[repository]` is your default branch. Change `main` if it has
+  another name.
 - `reviewer_type` is `Bot` for a GitHub App and `User` for a person.
 - `required_checks` are the names of your CI jobs.
 - `ordinary` lists what the gate may merge. Keep workflows and the policy out of it.
@@ -58,9 +60,11 @@ access can turn `review` green, but only the configured reviewer's approval merg
 
 - Replace the 40 zeros in the review and merge workflows with the SHA from step 1.
 - In `merge-guard-review.yml`, replace `CI` with the `name:` of your CI workflow.
-- In `review-relay.yml`, replace `main` if your base branch has another name.
+- In `review-relay.yml`, replace `main` with the same name as `base_branch`.
 - In `merge-guard-merge.yml`, keep an active `release` job only if you have
-  `.github/workflows/release-please.yml`. Otherwise delete it or comment it out.
+  `.github/workflows/release-please.yml` and it declares `on: workflow_call`.
+  Otherwise delete the job or comment it out: GitHub rejects the whole workflow
+  before any job starts. The file of the latest release can have this job active.
 
 Keep each `permissions` block: the review workflow writes statuses, the merge
 workflow writes contents, pull requests and issues. You need no secret.

@@ -26,7 +26,8 @@ merge_workflow = "merge-guard-merge.yml"
 # Deprecated: keep it off. An approval then counts only for the commit it was
 # given for. A policy without this key turns it on.
 carry_unchanged_diff = false
-# To set true, the reviewer must end each approval with the line
+# Set require_reviewed_head = true only together with carry_unchanged_diff = false.
+# The reviewer must then end each approval with the line
 # "Reviewed-Head: <40-character head SHA>" and must not edit it afterwards.
 # It needs GitHub: see "The reviewed head" in docs/cli.md.
 require_reviewed_head = false

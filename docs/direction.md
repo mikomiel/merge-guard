@@ -14,8 +14,14 @@ here changes it.
 ## Today
 
 - **Evidence gate**: a merge needs an approving review and a green CI verdict that
-  both belong to the exact head. Every refusal has a stable code. One merge run
-  merges at most one pull request. A person merges a change to a sensitive path.
+  both belong to the exact head. Every refusal has a stable code. A person merges a
+  change to a sensitive path.
+- **Several pull requests**: one merge run merges at most one, the oldest eligible
+  one first. A failure that belongs to one pull request does not stop the others,
+  and a landed merge is reported: [cli.md](cli.md#a-pull-request-that-cannot-be-read).
+- **Batch rules**: functions choose which pull requests could land together and
+  prove the combined tree. No command uses them yet:
+  [design/batch.md](design/batch.md).
 - **Two forges**: one engine behind a forge port, with a GitHub adapter and a
   Forgejo adapter
   ([#34](https://github.com/mikomiel/merge-guard/issues/34)). The command line
@@ -23,17 +29,15 @@ here changes it.
 
 ## Planned
 
-- **Several pull requests**: a failure on one does not stop the others, the oldest
-  goes first and a landed merge is always reported
-  ([#100](https://github.com/mikomiel/merge-guard/issues/100)).
 - **One CI evidence rule**, with its reason codes and tests. It is the first part
   of the merge executor import
   ([#99](https://github.com/mikomiel/merge-guard/issues/99)).
 - **Command line help for one pull request**: why it does not merge, and what is
   wrong in the setup of its repository
   ([#101](https://github.com/mikomiel/merge-guard/issues/101)).
-- **A read-only batch preview**: which approved and green pull requests could merge
-  together. It writes nothing. Whether a later mode writes is not decided
+- **A read-only batch preview command**: it prints which approved and green pull
+  requests could merge together. It writes nothing. Whether a later mode writes is
+  not decided
   ([#102](https://github.com/mikomiel/merge-guard/issues/102)).
 
 ## Target layers
