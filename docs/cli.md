@@ -72,7 +72,8 @@ Two exceptions: `--version` and `--help` print text, and a refusal prints no
 stdout object — the refusal line goes to stderr. A `merge` run that fails after it
 made its decisions exits 1 and prints both: the refusal, and the object with every
 decision and one more key, `error`, which holds the code of the refusal, with its
-[detail](#detail-of-a-failed-request).
+[detail](#detail-of-a-failed-request). An explicit request prints that object only when
+the merge call failed: after a failed read it prints the refusal alone.
 
 - `status` and `review` return `result.heads`: a map from head SHA to a
   `[state, reason]` pair.
@@ -105,14 +106,15 @@ A failure that belongs to one pull request does not stop the others:
 - `merge` gives that pull request a decision with `eligible: false` and the error
   code as its `reason`, and decides the others. A run that merged one of them, or a
   dry run that found one eligible, exits 0, and its JSON also names each unreadable
-  pull request. Otherwise the run exits 1 with the first error. Every error of an
-  explicit request exits 1.
+  pull request. Otherwise the run exits 1 with the first error. An explicit request
+  exits 1 when any read before the merge call fails.
 - A head that several listed pull requests carry gets no success while one of them
   cannot be read, and `merge` still refuses it with `shared_head`. That includes
   a head that a pull request moved to during the run, when `merge` read that pull
   request again first. It does that only when the review verdict is a success.
 - When the base branch cannot be read, the `merge` run stops. The error code is the
-  `reason` of the pull request that it was deciding.
+  `reason` of the pull request that it was deciding. An explicit request prints no
+  decision then.
 - When the list of pull requests cannot be read, or an entry has no usable head,
   `review --apply` sets every head it knows to `pending` and the run exits 1.
 
@@ -127,7 +129,8 @@ When the forge confirmed the merge and only the read after it failed, the merge
 landed, and the run reports it. After any other error of the merge call the engine
 reads the pull request again:
 
-- It is merged at the expected head: the merge landed, and the run reports it.
+- It is merged at the expected head: the merge landed, and the run reports it with
+  `merged: true` and `merge_error`, and exits 0. This also holds for an explicit request.
 - The forge refused the call (an HTTP 4xx status other than 408) and the pull request
   is not merged: the error code is the `reason`, and the run tries the next one.
 - Anything else, such as a lost answer or a server error, proves nothing: the merge

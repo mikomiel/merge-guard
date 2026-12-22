@@ -59,6 +59,7 @@ def test_a_listing_entry_without_a_number_is_tried_last():
     fake.broken = {None: ("pull", 1, runner.ApiError("pull_number_unusable"))}
     fake.prs.append(pull(None, OTHER))
     assert run(fake)[0]["reason"] == "pull_number_unusable"
+    assert [number for method, number in fake.calls if method == "pull"] == [3, None]
     assert fake.merged == [(3, HEAD)]
 
 
