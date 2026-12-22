@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.8.0](https://github.com/mikomiel/merge-guard/compare/v0.7.0...v0.8.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** a refusal now prints a JSON object on stdout, so a caller that takes an empty stdout as a refusal must read the exit code.
+* **engine:** the text of a squash commit no longer comes from the repository settings or from the messages of the commits on the branch. Write each footer that the commit needs in the description of the pull request. Co-author lines are left out.
+
+### Features
+
+* **cli:** check the repository settings that the gate needs ([#128](https://github.com/mikomiel/merge-guard/issues/128)) ([59a3bc4](https://github.com/mikomiel/merge-guard/commit/59a3bc425b8817059324b1de86a9f5bf3102619d)), refs [#101](https://github.com/mikomiel/merge-guard/issues/101)
+* **cli:** print a JSON object for each refusal ([#134](https://github.com/mikomiel/merge-guard/issues/134)) ([e1326be](https://github.com/mikomiel/merge-guard/commit/e1326be5c810dbaa4eaff0ad995ebc960b308ec3)), refs [#101](https://github.com/mikomiel/merge-guard/issues/101)
+* **doctor:** check the workflows and the pins of the action ([#132](https://github.com/mikomiel/merge-guard/issues/132)) ([c3c94c8](https://github.com/mikomiel/merge-guard/commit/c3c94c84115046de70f455fac18ae725b315775b)), refs [#101](https://github.com/mikomiel/merge-guard/issues/101)
+* **engine:** write the squash commit from the pull request ([#133](https://github.com/mikomiel/merge-guard/issues/133)) ([04c63de](https://github.com/mikomiel/merge-guard/commit/04c63de8b5eabc047683037c0e512c7b789beeb8)), refs [#130](https://github.com/mikomiel/merge-guard/issues/130)
+* **merge:** decide every open pull request in a dry run ([#135](https://github.com/mikomiel/merge-guard/issues/135)) ([9f42740](https://github.com/mikomiel/merge-guard/commit/9f42740c7889f4392d4d8dccb022c0966999839c)), refs [#101](https://github.com/mikomiel/merge-guard/issues/101)
+
+
+### Bug Fixes
+
+* **engine:** check the number in a pull request answer ([#129](https://github.com/mikomiel/merge-guard/issues/129)) ([c8719e7](https://github.com/mikomiel/merge-guard/commit/c8719e7906ee72088e9d4bb5483601a702425ff8))
+
 ## [0.7.0](https://github.com/mikomiel/merge-guard/compare/v0.6.0...v0.7.0) (2026-12-22)
 
 
