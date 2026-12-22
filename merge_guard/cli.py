@@ -108,45 +108,6 @@ def explanation(result: dict[str, Any], error: str | None) -> str:
 def main(argv: list[str] | None = None) -> int:
     known = parser()
     args = known.parse_args(argv)
-    if args.apply and args.mode in READ_ONLY:
-        print(f"merge_guard_refused: {READ_ONLY[args.mode]}", file=sys.stderr)
-        return EXIT_UNUSABLE
-    if args.mode == "explain":
-        if args.pr is None or args.pr < 1:
-            known.error("explain needs --pr with the number of a pull request")
-    elif args.pr is not None or (args.text and args.mode != "doctor"):
-        known.error("--pr belongs to explain, and --text to explain and doctor")
-    try:
-        policy = read_policy(args.policy)
-    except UnicodeDecodeError:
-        print("merge_guard_refused: policy_not_utf8", file=sys.stderr)
-        return EXIT_UNUSABLE
-    except (OSError, tomllib.TOMLDecodeError, mg.Unusable) as exc:
-        print(f"merge_guard_refused: {exc}", file=sys.stderr)
-        return EXIT_UNUSABLE
-    try:
-        policy = mg.require_forge(policy, args.forge)
-    except mg.Unusable as exc:
-        print(f"merge_guard_refused: {exc}", file=sys.stderr)
-        return EXIT_UNUSABLE
-    # The trusted context is a GitHub workflow context. A Forgejo write needs a
-    # trust argument of its own, which this release does not define, so no
-    # context makes one: that is its own code, not the trusted-context refusal.
-    if args.apply and policy.forge == "forgejo":
-        print("merge_guard_refused: forgejo_write_unsupported", file=sys.stderr)
-        return EXIT_UNUSABLE
-    if args.mode == "doctor" and policy.forge != "github":
-        print("merge_guard_refused: doctor_forge_unsupported", file=sys.stderr)
-        return EXIT_UNUSABLE
-    if args.apply and not trusted_context(policy, args.mode):
-        print("write_refused_outside_trusted_workflow", file=sys.stderr)
-        return EXIT_UNUSABLE
-    try:
-        api = (GitHub(policy, apply=args.apply) if policy.forge == "github"
-               else Forgejo.from_environment(policy, apply=args.apply))
-    except mg.Unusable as exc:
-        print(f"merge_guard_refused: {exc}", file=sys.stderr)
-        return EXIT_UNUSABLE
 
     def envelope(result: Any, **extra: Any) -> str:
         if args.text:
@@ -155,6 +116,45 @@ def main(argv: list[str] | None = None) -> int:
         return json.dumps({"mode": args.mode, "apply": args.apply, "result": result, **extra},
                           sort_keys=True)
 
+    def refuse(error: object, code: int = EXIT_UNUSABLE, *, prefix: str = "merge_guard_refused: ",
+               result: Any = None, **detail: Any) -> int:
+        """Print the refusal for a program and for a person. Text needs a result."""
+        if result is not None or not args.text:
+            print(envelope(result, error=str(error), **detail))
+        print(f"{prefix}{error}", file=sys.stderr)
+        return code
+
+    if args.apply and args.mode in READ_ONLY:
+        return refuse(READ_ONLY[args.mode])
+    if args.mode == "explain":
+        if args.pr is None or args.pr < 1:
+            known.error("explain needs --pr with the number of a pull request")
+    elif args.pr is not None or (args.text and args.mode != "doctor"):
+        known.error("--pr belongs to explain, and --text to explain and doctor")
+    try:
+        policy = read_policy(args.policy)
+    except UnicodeDecodeError:
+        return refuse("policy_not_utf8")
+    except (OSError, tomllib.TOMLDecodeError, mg.Unusable) as exc:
+        return refuse(exc)
+    try:
+        policy = mg.require_forge(policy, args.forge)
+    except mg.Unusable as exc:
+        return refuse(exc)
+    # The trusted context is a GitHub workflow context. A Forgejo write needs a
+    # trust argument of its own, which this release does not define, so no
+    # context makes one: that is its own code, not the trusted-context refusal.
+    if args.apply and policy.forge == "forgejo":
+        return refuse("forgejo_write_unsupported")
+    if args.mode == "doctor" and policy.forge != "github":
+        return refuse("doctor_forge_unsupported")
+    if args.apply and not trusted_context(policy, args.mode):
+        return refuse("write_refused_outside_trusted_workflow", prefix="")
+    try:
+        api = (GitHub(policy, apply=args.apply) if policy.forge == "github"
+               else Forgejo.from_environment(policy, apply=args.apply))
+    except mg.Unusable as exc:
+        return refuse(exc)
     try:
         if args.mode == "review":
             result = run_review(api, policy, args.apply, os.environ.get("EVENT_HEAD"))
@@ -169,13 +169,13 @@ def main(argv: list[str] | None = None) -> int:
         else:
             result = run_review(api, policy, False, None)
     except (ApiError, mg.Unusable) as exc:
-        if isinstance(exc, MergeRunFailed):
-            print(envelope(exc.decisions, error=str(exc), **exc.detail))
-        print(f"merge_guard_refused: {exc}", file=sys.stderr)
-        if isinstance(exc, ApiError) and exc.detail:
+        detail = exc.detail if isinstance(exc, ApiError) else {}
+        decided = exc.decisions if isinstance(exc, MergeRunFailed) else None
+        code = refuse(exc, EXIT_OPERATIONAL, result=decided, **detail)
+        if detail:
             print("merge_guard_detail:", *(f"{name}={value}" for name, value
-                                           in exc.detail.items()), file=sys.stderr)
-        return EXIT_OPERATIONAL
+                                           in detail.items()), file=sys.stderr)
+        return code
     print(envelope(result))
     return EXIT_OK
 

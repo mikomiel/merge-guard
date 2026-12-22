@@ -75,6 +75,14 @@ fix: the title that the changelog needs
 END_COMMIT_OVERRIDE
 ```
 
+**A refusal also prints a JSON object on stdout.** Before, most refusals left stdout empty.
+
+- Who: your own script runs the command line, and it takes an empty stdout as a refusal
+  or any JSON as a success. A workflow that only uses the action needs no change.
+- Check: search your scripts for `merge_guard.py`.
+- Change: read the exit code. The object of a refusal has the key `error`, and its
+  `result` can be `null` ([the output](cli.md#output)).
+
 ### From 0.4.0 or 0.5.0 to 0.6.0
 
 **The merge workflow needs `actions: read`.** The changelog does not list this.

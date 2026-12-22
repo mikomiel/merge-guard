@@ -11,7 +11,7 @@ example `merge_error` and `merge_unproven`.
 | --- | --- |
 | Status | The description of the `review` status, and `result.heads` of a `status` or `review` run |
 | Decision | `reason` of a pull request in the output of a `merge` or `batch` run, and each blocker of `explain`. A review verdict other than success is also the reason there |
-| Refusal | `merge_guard_refused: <code>` on stderr. Exit 1 is a failed operation, exit 2 is an unusable input |
+| Refusal | `merge_guard_refused: <code>` on stderr, and `error` in the JSON output. Exit 1 is a failed operation, exit 2 is an unusable input |
 
 A refusal of a failed request has a second line, `merge_guard_detail:`, with the
 [detail of the failure](cli.md#detail-of-a-failed-request).

@@ -233,5 +233,8 @@ Not checked, strict: github_api_failed (HTTP 403)
     (["--apply"], "github", "doctor_is_read_only"), ([], "forgejo", "doctor_forge_unsupported")])
 def test_a_run_that_cannot_answer_is_refused_before_a_read(doctor, flags, forge, code):
     policy = POLICY.replace('"github"', f'"{forge}"')
-    assert doctor(None, *flags, policy=policy) == (
-        cli.EXIT_UNUSABLE, "", f"merge_guard_refused: {code}\n")
+    refusal = f"merge_guard_refused: {code}\n"
+    status, out, err = doctor(None, *flags, policy=policy)
+    assert (status, json.loads(out), err) == (cli.EXIT_UNUSABLE, {
+        "mode": "doctor", "apply": bool(flags), "result": None, "error": code}, refusal)
+    assert doctor(None, *flags, "--text", policy=policy) == (cli.EXIT_UNUSABLE, "", refusal)
