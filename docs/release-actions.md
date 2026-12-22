@@ -9,8 +9,8 @@ Release becomes visible only when every other channel already works.
 |---|---|---|
 | `actions/release-verify` | Checks the tag and gives its `version` | A tag that is not on `main`, does not match the version files, or moved |
 | `actions/release-python` | Builds the wheel and the sdist, installs the wheel in a clean environment and runs its command | A build that does not install or start |
-| `actions/release-image` | Builds amd64 and arm64 with an SBOM and an attestation, then tags the image | An image that has no attestation or that nobody can pull without an account, or a version tag that already names another image |
-| `actions/release-finalize` | Replaces the files of the draft with the files of this run and `SHA256SUMS`, attests them and publishes the release | A moved tag, files that differ from PyPI, a published release with other files, or a `files` value other than `true` and `false` |
+| `actions/release-image` | Builds amd64 and arm64 with an SBOM and an attestation, then tags the image | An image that has no attestation or that nobody can pull without an account |
+| `actions/release-finalize` | Replaces the files of the draft with the files of this run and `SHA256SUMS`, attests them and publishes the release | A moved tag, files that differ from PyPI, or a published release with other files |
 
 Every refusal prints `release_<action>_refused:` and a reason. A refused image gets no
 version tag, and a refused release stays a draft. One check can only run after the
@@ -23,7 +23,7 @@ The workflow token cannot read that setting earlier, so do step 3 first.
    `.github/workflows/release.yml`. Keep the jobs that your product needs, remove the
    others from every `needs`, and pin the actions to the 40-hex commit SHA of a
    merge-guard release. Without a `pypi` job, remove `pypi-project`. Without any
-   files, set `files: "false"`.
+   files, set `files: "false"`. Every value other than `true` and `false` is refused.
 2. Let Release Please create the tag and a draft. Set `draft` and
    `force-tag-creation` to `true` in `release-please-config.json`, and keep
    `include-component-in-tag` at `false`. Give it a personal access token: a tag
@@ -59,7 +59,8 @@ gh attestation verify my_tool-1.2.3-py3-none-any.whl --repo owner/name
 `file` names another Dockerfile, and `target` a build stage. The version tag has no
 `v`: `ghcr.io/owner/name:1.2.3`. `latest` moves only for the highest release of
 `main`. The action decides that after the build, so a slow or repeated run of an older
-release does not move `latest` back.
+release does not move `latest` back. A version tag never moves: when it already names
+another image, or the registry cannot say what it names, the action refuses.
 
 GitHub creates a new package as private. The first `image` job therefore stops before
 it tags the image. Make the package public in its settings, then run the failed jobs
