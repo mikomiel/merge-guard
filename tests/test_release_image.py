@@ -90,3 +90,11 @@ def test_an_image_that_fails_a_check_gets_no_tag(tmp_path, docker, gh, digest):
     result, _, calls = _run(tmp_path, "publish", docker, gh, **env)
     assert result.returncode == 1
     assert not [call for call in calls if "create" in call]
+
+
+@pytest.mark.parametrize("command", ["create", "inspect"])
+def test_a_tag_that_the_registry_does_not_confirm_is_refused(tmp_path, command):
+    docker = f'if [ "$3" = {command} ]; then exit 1; fi'
+    result, _, _ = _run(tmp_path, "publish", docker, LATEST="true", **IMAGE)
+    assert result.returncode == 1
+    assert "::error::release_image_refused: the registry" in result.stdout
