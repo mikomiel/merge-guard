@@ -130,6 +130,18 @@ warning: a typo would otherwise silently change which rule runs.
 | `[paths]` | `ordinary` | Allowlist of paths an authorised merge may touch; anything else is human-only |
 | | `dependency_update_exemption` | Whether a dependency update is ordinary, off by default |
 
+An `ordinary` entry has one of these forms:
+
+- An exact path, for example `README.md`.
+- A path with `*` in one or more segments, for example `docs/*.md`. `*` never
+  crosses a `/`.
+- `DIR/**` for everything under `DIR`, where `DIR` is an exact path without `*`.
+
+`**` has a meaning only as that trailing `/**`. An entry with `**` in any other
+place, for example `docs/**/guide.md` or `**`, is an unusable input, exit 2:
+`policy_ordinary_paths_invalid: <entry> ...`. Earlier releases accepted such an
+entry and read each `**` like `*`. To keep that meaning, write `*`.
+
 A renamed file is judged on its old path and on its new path. When the forge
 returns a rename without its old path, `merge` reports that pull request as not
 eligible, with the reason `invalid_changed_path`. So it does for a changed file
