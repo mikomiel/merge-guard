@@ -23,7 +23,12 @@ runs:
       shell: bash
       env:
         DIST: ${{ runner.temp }}/release-python
-      run: uv build --no-sources --out-dir "$DIST"
+      # The time of the commit, not of the run: a second run must give the same bytes,
+      # because `release-finalize` compares them with the files that PyPI has.
+      run: |
+        SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+        export SOURCE_DATE_EPOCH
+        uv build --no-sources --out-dir "$DIST"
     # The same way a user installs it: from the built wheel, without the checkout.
     - name: Install the wheel and run its command
       shell: bash

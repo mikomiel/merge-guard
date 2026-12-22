@@ -399,6 +399,24 @@ def test_the_build_jobs_must_give_usable_files(tmp_path):
 # -- release-image -----------------------------------------------------------
 
 
+def test_a_build_takes_its_time_from_the_commit(repo, tmp_path):
+    """A second run must give the bytes that PyPI already has."""
+    repo.release("1.0.0")
+    (step,) = [s for s in _yaml(ACTIONS / "release-python" / "action.yml")["runs"]["steps"]
+               if s.get("name") == "Build the distribution"]
+    stub = tmp_path / "bin" / "uv"
+    stub.parent.mkdir()
+    stub.write_text('#!/bin/bash\necho "$SOURCE_DATE_EPOCH $*"\n')
+    stub.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        cwd=repo.path, capture_output=True, text=True, check=True,
+        env={"PATH": f"{stub.parent}:{os.environ['PATH']}", "DIST": "out"},
+    )
+    committed = repo.git("log", "-1", "--format=%ct")
+    assert result.stdout == f"{committed} build --no-sources --out-dir out\n"
+
+
 def _run_image_step(tmp_path, step_id, docker, gh="exit 0", **env):
     """Run one shell step as GitHub does, with stubs that log every call."""
     step = next(s for s in _yaml(ACTIONS / "release-image" / "action.yml")["runs"]["steps"]

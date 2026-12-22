@@ -10,16 +10,18 @@ Release becomes visible only when every other channel already works.
 | `actions/release-verify` | Checks the tag and gives `version` and `latest` | A tag that is not on `main`, does not match the version files, or moved |
 | `actions/release-python` | Builds the wheel and the sdist, installs the wheel in a clean environment and runs its command | A build that does not install or start |
 | `actions/release-image` | Builds amd64 and arm64 with an SBOM and an attestation, then tags the image | An image that has no attestation or that nobody can pull without an account |
-| `actions/release-finalize` | Attaches the files and `SHA256SUMS` to the draft, attests them and publishes the release | A draft with other files, a moved tag, or files that differ from PyPI |
+| `actions/release-finalize` | Replaces the files of the draft with the files of this run and `SHA256SUMS`, attests them and publishes the release | A moved tag, files that differ from PyPI, or a published release with other files |
 
-Every refusal prints `release_<action>_refused:` and a reason. A refused release
-stays a draft, and a refused image gets no tag.
+Every refusal prints `release_<action>_refused:` and a reason. A refused image gets
+no version tag, and a refused release stays a draft. One check can only run after
+the publication: `not_immutable` means that the release is public but can still
+change. The workflow token cannot read that setting earlier, so do step 3 first.
 
 ## Set up a repository
 
 1. Copy [`examples/release.yml`](../examples/release.yml) to
-   `.github/workflows/release.yml`. Keep the jobs that your product needs, and
-   pin the actions to the 40-hex commit SHA of a merge-guard release.
+   `.github/workflows/release.yml`. Keep the jobs that your product needs, remove
+   the others from `needs` of `finalize` too, and pin the actions to the 40-hex commit SHA of a merge-guard release.
 2. Let Release Please create the tag and a draft. Set `draft` and
    `force-tag-creation` to `true` in `release-please-config.json`, and keep
    `include-component-in-tag` at `false`. Give it a personal access token: a tag
@@ -53,7 +55,13 @@ failed jobs again.
 
 ## Continue a failed release
 
-Run the failed jobs again, or start the workflow on the same tag:
+Run the failed jobs again. This keeps the files that the run already built:
+
+```bash
+gh run rerun <run-id> --failed
+```
+
+When that run is gone, start a new one on the same tag:
 
 ```bash
 gh workflow run release.yml --ref v1.2.3
@@ -61,7 +69,11 @@ gh workflow run release.yml --ref v1.2.3
 
 A second run does not build a version that the registry already has, does not
 upload a file that PyPI already has, and only checks a release that is already
-published. When the code is wrong, release the next version. Never move a tag.
+published. A new run builds the files again, so it can finish only when the build
+gives the same bytes. `release-python` sets `SOURCE_DATE_EPOCH` to the time of the
+commit; pin the build backend in `pyproject.toml` to one version, for example
+`hatchling==1.33.0`. Different bytes are refused with `pypi_mismatch` or
+`assets_mismatch`, and nothing is replaced. When the code is wrong, release the next version. Never move a tag.
 
 ## Verify a release
 
