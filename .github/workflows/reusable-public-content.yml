@@ -150,10 +150,13 @@ jobs:
           config="$tools/default.toml"
           blob_config="$config"
           if [[ -n "$BLOB_CONFIG" ]]; then blob_config="$tools/blobs.toml"; fi
+          # Start every stream with the same text, so that its shape does not affect the scan.
+          # The text is longer than one Gitleaks read (100 kB) and ends in a blank line.
+          lead_text() { printf 'text%.0s\n\n' {1..25000}; cat; }
           "$tools/gitleaks" dir "${flags[@]}" --config "$config" .
           "$tools/gitleaks" git "${flags[@]}" --config "$config" --log-opts='--all --diff-merges=first-parent HEAD' .
-          emit_blobs "$ALLOW_GO_SUM_BLOB_GRAMMAR" | "$tools/gitleaks" stdin "${flags[@]}" --config "$blob_config"
-          git log --all HEAD --format='%an %ae %cn %ce%n%B' | "$tools/gitleaks" stdin "${flags[@]}" --config "$config"
+          emit_blobs "$ALLOW_GO_SUM_BLOB_GRAMMAR" | lead_text | "$tools/gitleaks" stdin "${flags[@]}" --config "$blob_config"
+          git log --all HEAD --format='%an %ae %cn %ce%n%B' | lead_text | "$tools/gitleaks" stdin "${flags[@]}" --config "$config"
           if [[ -n "$IDENTIFIER_SCRIPT" ]]; then
             python3 -I -- "$tools/check.py"
             emit_blobs false | python3 -I -- "$tools/check.py" --stdin

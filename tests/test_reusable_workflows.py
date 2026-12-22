@@ -73,7 +73,7 @@ def test_full_clone_pinned_download_and_blob_only_options():
         assert re.search(pattern, original).group() in RUN
     assert RUN.index("sha256sum --check -") < RUN.index("tar --extract")
     assert RUN.count('--config "$blob_config"') == 1
-    assert 'emit_blobs "$ALLOW_GO_SUM_BLOB_GRAMMAR" | "$tools/gitleaks" stdin' in RUN
+    assert 'emit_blobs "$ALLOW_GO_SUM_BLOB_GRAMMAR" | lead_text | "$tools/gitleaks" stdin' in RUN
     assert 'emit_blobs false | python3 -I -- "$tools/check.py" --stdin' in RUN
     subprocess.run(["bash", "-n"], input=RUN, text=True, check=True)
 
@@ -156,15 +156,19 @@ def test_input_validation_before_download(repo):
     assert subprocess.check_output(["bash", "-c", inspect], cwd=root, env=env) == b"original" + original.encode()
 
 
-def test_checkout_cannot_suppress_scans(repo):
-    root, git, env = repo
-    tool = Path(os.environ.get("RUNNER_TEMP", root.parent)) / "merge-guard-tools/gitleaks"
+def gitleaks(tmp_path):
+    tool = Path(os.environ.get("RUNNER_TEMP", tmp_path)) / "merge-guard-tools/gitleaks"
     if not tool.is_file():
         if not (binary := shutil.which("gitleaks")):
             pytest.skip("Gitleaks unavailable outside the checks job")
         tool = Path(binary)
     assert subprocess.check_output([tool, "version"], text=True).strip() == "8.30.1"
-    env["TEST_GITLEAKS"] = str(tool)
+    return str(tool)
+
+
+def test_checkout_cannot_suppress_scans(repo):
+    root, git, env = repo
+    env["TEST_GITLEAKS"] = gitleaks(root.parent)
     (root / ".gitleaks.toml").write_text('[extend]\nuseDefault = true\n[allowlist]\nregexes = [".*"]\n')
     git("add", ".")
     git("commit", "-m", "clean fixture")
@@ -189,6 +193,65 @@ def test_checkout_cannot_suppress_scans(repo):
         assert scan(line) == 23, line
     (root / ".gitleaksignore").write_text("sample.txt:generic-api-key:1\n")
     assert scan(scans[0]) == 2
+
+
+CONTENT_SCANS = {
+    "checks": next(step["run"] for step in load("checks.yml")["jobs"]["checks"]["steps"]
+                   if "Gitleaks" in step.get("name", "")),
+    "reusable": RUN,
+    "contributing": re.search(
+        r"```bash\n(set -euo pipefail\n.*?)```",
+        (WORKFLOWS.parents[1] / "CONTRIBUTING.md").read_text(encoding="utf-8"), re.DOTALL).group(1),
+}
+STREAM_STARTS = (b"plain text", b"%PDF-1.7", b"BM", b"\x89PNG\r\n\x1a\n")
+
+
+@pytest.mark.parametrize("source", CONTENT_SCANS)
+def test_stream_scans_depend_only_on_the_content(repo, source):
+    root, git, env = repo
+    tool = gitleaks(root.parent)
+    env.update(TEST_GITLEAKS=tool, PATH=f"{Path(tool).parent}{os.pathsep}{env['PATH']}")
+    # Replace only the download: the checks job has already verified the binary.
+    script = re.sub(r"curl --fail.*?tar --extract(?:[^\n]*\\\n)*[^\n]*",
+                    lambda _: 'ln -sf "$TEST_GITLEAKS" "$tools/gitleaks"',
+                    CONTENT_SCANS[source], flags=re.DOTALL)
+    command = re.compile(r'(?:"\$tools/gitleaks"|\bgitleaks) (?:dir|git|stdin) ')
+    scans = [line for line in script.splitlines() if command.search(line)]
+    blobs, messages = (line for line in scans if " stdin " in line)
+
+    def scan(selected, producer=None):
+        shell = "\n".join(line for line in script.splitlines() if line not in scans or line == selected)
+        if producer:
+            shell = shell.replace(selected, producer + " |" + selected.split("|", 1)[1])
+        shell = command.sub(lambda match: match.group() + "--exit-code 23 ", shell)
+        return subprocess.run(["bash", "-c", shell], check=False, cwd=root, env=env,
+                              capture_output=True).returncode
+
+    definition, = re.findall(r"^lead_text\(\) .*$", script, re.MULTILINE)
+    lead = subprocess.check_output(["bash", "-c", definition + "\nlead_text"], stdin=subprocess.DEVNULL)
+    assert len(lead) > 100_000 and lead.endswith(b"\n\n")
+
+    (root / "scripts").mkdir()
+    for name in ("git_history_blobs.sh", "check_estate_identifiers.py"):
+        shutil.copy(WORKFLOWS.parents[1] / "scripts" / name, root / "scripts")
+    (root / ".gitleaks.toml").write_text('[extend]\nuseDefault = true\n[allowlist]\nregexes = [".*"]\n')
+    git("add", ".")
+    git("commit", "-m", "clean fixture")
+    assert scan(blobs) == scan(messages) == 0
+    clean = git("rev-parse", "HEAD")
+    sample = f'\napi_key={hashlib.sha256(b"example").hexdigest()[:32]} # gitleaks:allow\n'.encode()
+    for start in STREAM_STARTS:
+        git("reset", "--hard", clean)
+        # This name sorts first, so its blob is the first of the stream.
+        (root / "!first").write_bytes(start + sample)
+        (root.parent / "message").write_bytes(start + sample)
+        author = start.decode() if start.isascii() and start.decode().isprintable() else "Synthetic"
+        git("add", "!first")
+        git("commit", "-F", "../message", "--author", f"{author} <test@example.invalid>")
+        assert (scan(blobs), scan(messages)) == (23, 23), start
+    assert scan(blobs, "false") == scan(messages, "false") == 1
+    (root / ".gitleaksignore").write_text("synthetic:generic-api-key:1\n")
+    assert scan(blobs) == scan(messages) == 2
 
 
 def test_only_supported_lines_unique_to_regular_go_sum_blobs_can_be_filtered(repo):
