@@ -119,7 +119,7 @@ force push or deletion.
    squash-merges the pull request.
 
 If it stays open, the log of the merge run gives the reason.
-[docs/troubleshooting.md](docs/troubleshooting.md) says what to do.
+[docs/reasons.md](docs/reasons.md) gives the next action for each code.
 
 ## Carried approvals
 
@@ -130,6 +130,7 @@ patch. The key is deprecated, and it is `true` when you leave it out
 ## More
 
 - [docs/cli.md](docs/cli.md): the contract. Read it before you build on the gate.
+- [docs/reasons.md](docs/reasons.md): each refusal code and the next action.
 - [docs/troubleshooting.md](docs/troubleshooting.md): a pull request does not merge.
 - [docs/pin-bump.md](docs/pin-bump.md): move a pin to a new release.
 - [docs/classifier-rules.md](docs/classifier-rules.md): rules for

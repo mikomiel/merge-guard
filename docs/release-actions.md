@@ -64,8 +64,12 @@ gh attestation verify my_tool-1.2.3-py3-none-any.whl --repo owner/name
 `file` names another Dockerfile, and `target` a build stage. The version tag has no
 `v`: `ghcr.io/owner/name:1.2.3`. `latest` moves only for the highest release of
 `main`. The action decides that after the build, so a slow or repeated run of an older
-release does not move `latest` back. A version tag never moves: when it already names
-another image, or the registry cannot say what it names, the action refuses.
+release does not move `latest` back.
+
+The action does not move a version tag: when the tag already names another image, or the
+registry cannot say what it names, the action refuses. The registry cannot set a tag only
+if it is free. Another client can still set the tag between the last check and the write,
+and the action then replaces it.
 
 GitHub creates a new package as private. The first `image` job therefore stops before
 it tags the image. Make the package public in its settings, then run the failed jobs

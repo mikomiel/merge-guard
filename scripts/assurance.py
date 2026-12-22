@@ -514,8 +514,9 @@ def assurance_route_for(
     """``tests``, ``review`` or ``tests_and_review`` for one class.
 
     C1 is ``tests_and_review`` and C3 is ``tests``. C2 is ``review`` when every path
-    is documentation and ``tests_and_review`` otherwise. Raises for missing *rules*
-    or a quoted path as :func:`classify_change` does, whatever the class.
+    is documentation and ``tests_and_review`` otherwise, also with no paths or
+    ``None``. Raises for missing *rules* or a quoted path as :func:`classify_change`
+    does, whatever the class.
     """
 
     rules = _require(rules)
