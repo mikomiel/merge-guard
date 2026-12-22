@@ -10,7 +10,7 @@ example `merge_error` and `merge_unproven`.
 | Place | What you see |
 | --- | --- |
 | Status | The description of the `review` status, and `result.heads` of a `status` or `review` run |
-| Decision | `reason` of a pull request in the output of a `merge` run. A review verdict other than success is also the reason there |
+| Decision | `reason` of a pull request in the output of a `merge` or `batch` run. A review verdict other than success is also the reason there |
 | Refusal | `merge_guard_refused: <code>` on stderr. Exit 1 is a failed operation, exit 2 is an unusable input |
 
 A refusal of a failed request has a second line, `merge_guard_detail:`, with the
@@ -116,6 +116,7 @@ cannot be read or is not TOML gives the error text in place of a code.
 | --- | --- | --- |
 | `write_refused_outside_trusted_workflow` | `--apply` ran outside the trusted context. It has no `merge_guard_refused:` prefix | Run without `--apply`, or from the workflow that the policy names, on the protected base branch. See [writes](cli.md#writes-are-trusted-context-only) |
 | `status_is_read_only` | `status` got `--apply` | Remove `--apply`. To write statuses, use `review --apply` |
+| `batch_is_read_only` | `batch` got `--apply` | Remove `--apply`. To merge, use `merge --apply` |
 | `forgejo_write_unsupported` | A write to Forgejo | Remove `--apply` |
 | `policy_not_utf8` | The policy file is not UTF-8 | Save it as UTF-8 |
 | `policy_not_a_table`, `policy_missing_field` | The file is not a table, or a required field is absent | Compare it with `examples/merge-guard.toml` |
@@ -150,25 +151,27 @@ cannot be read or is not TOML gives the error text in place of a code.
 
 ## Batch plan
 
-No command returns these codes yet. The functions in `merge_guard/batch.py` give
-them to code that calls them. `plan` gives one reason for each pull request that
-it leaves out: a code below, or the code of the gate. The other functions raise
-an error. See [batch design](design/batch.md).
+The functions in `merge_guard/batch.py` give these codes. The read-only command
+[`batch`](cli.md#the-batch-preview) returns only those marked "Command": `plan` gives
+each pull request that is not in the batch one reason. "Function" means that only a
+caller of the functions sees the code: as a reason of `plan`, or as an error. The
+command finds a shared head and a cut-off file list earlier and reports them as
+`shared_head` and `incomplete_changed_files`. See [batch design](design/batch.md).
 
 | Code | Where | Cause | Next action |
 | --- | --- | --- | --- |
-| `batch_alone` | Left out | Only one pull request could be in the batch | Merge it as usual |
-| `batch_head_shared` | Left out | Several pull requests have this head | Keep one of them open, or give each its own commit |
-| `batch_paths_unknown` | Left out | The list of changed paths is unknown or cut off | Handle this pull request alone |
-| `batch_sensitive` | Left out | The change needs a human decision | A person reviews and merges it alone |
-| `batch_path_shared` | Left out | It changes a path of an older member, or a file and a folder have one name | Let it land after the batch |
-| `batch_full` | Left out | The batch has the maximum number of members | Put it in a later batch |
-| `batch_conflict: pull request #<number>` | Error | This pull request conflicts with the base or with an older member | Leave it out, or resolve the conflict |
-| `batch_size_invalid` | Error | The maximum size is not an integer of 2 or more, or `split` got one member | Correct the argument |
-| `batch_candidate_invalid` | Error | A candidate or the base commit is malformed, a number repeats or there is no member | Correct the arguments |
-| `batch_clone_shallow` | Error | The clone is shallow | Fetch the full history |
-| `batch_git_failed` | Error | A git command did not run, timed out or failed | Use git 2.41 or later and a clone with every object |
-| `batch_tree_mismatch` | Error | The tree is not the tree that the members give | Do not merge it. Build the combined tree again |
+| `batch_alone` | Command, left out | Only one pull request could be in the batch | Merge it as usual |
+| `batch_head_shared` | Function, left out | Several pull requests have this head | Keep one of them open, or give each its own commit |
+| `batch_paths_unknown` | Function, left out | The list of changed paths is unknown or cut off | Handle this pull request alone |
+| `batch_sensitive` | Command, left out | The change needs a human decision | A person reviews and merges it alone |
+| `batch_path_shared` | Command, left out | It changes a path of an older member, or a file and a folder have one name | Let it land after the batch |
+| `batch_full` | Command, left out | The batch has the maximum number of members | Put it in a later batch |
+| `batch_conflict: pull request #<number>` | Function, error | This pull request conflicts with the base or with an older member | Leave it out, or resolve the conflict |
+| `batch_size_invalid` | Function, error | The maximum size is not an integer of 2 or more, or `split` got one member | Correct the argument |
+| `batch_candidate_invalid` | Function, error | A candidate or the base commit is malformed, a number repeats or there is no member | Correct the arguments |
+| `batch_clone_shallow` | Function, error | The clone is shallow | Fetch the full history |
+| `batch_git_failed` | Function, error | A git command did not run, timed out or failed | Use git 2.41 or later and a clone with every object |
+| `batch_tree_mismatch` | Function, error | The tree is not the tree that the members give | Do not merge it. Build the combined tree again |
 
 ## Release actions
 

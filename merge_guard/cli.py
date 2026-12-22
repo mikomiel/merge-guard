@@ -16,11 +16,20 @@ from pathlib import Path
 
 from . import __version__
 from . import policy as mg
-from .engine import ApiError, MergeRunFailed, run_merge, run_review, trusted_context
+from .engine import (
+    ApiError,
+    MergeRunFailed,
+    run_batch,
+    run_merge,
+    run_review,
+    trusted_context,
+)
 from .forgejo import Forgejo
 from .github import GitHub
 
-MODES = ("status", "review", "merge")
+MODES = ("status", "review", "merge", "batch")
+#: The modes that never write, and how each one refuses ``--apply``.
+READ_ONLY = {"status": "status_is_read_only", "batch": "batch_is_read_only"}
 
 #: The run completed. It does NOT mean the verdict was positive: the verdict is
 #: in the JSON ``result`` and in the forge status. Never gate on this code.
@@ -53,8 +62,8 @@ def read_policy(path: str) -> mg.Policy:
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
-    if args.mode == "status" and args.apply:
-        print("merge_guard_refused: status_is_read_only", file=sys.stderr)
+    if args.apply and args.mode in READ_ONLY:
+        print(f"merge_guard_refused: {READ_ONLY[args.mode]}", file=sys.stderr)
         return EXIT_UNUSABLE
     try:
         policy = read_policy(args.policy)
@@ -72,10 +81,10 @@ def main(argv: list[str] | None = None) -> int:
     # The trusted context is a GitHub workflow context. A Forgejo write needs a
     # trust argument of its own, which this release does not define, so no
     # context makes one: that is its own code, not the trusted-context refusal.
-    if args.mode != "status" and args.apply and policy.forge == "forgejo":
+    if args.apply and policy.forge == "forgejo":
         print("merge_guard_refused: forgejo_write_unsupported", file=sys.stderr)
         return EXIT_UNUSABLE
-    if args.mode != "status" and args.apply and not trusted_context(policy, args.mode):
+    if args.apply and not trusted_context(policy, args.mode):
         print("write_refused_outside_trusted_workflow", file=sys.stderr)
         return EXIT_UNUSABLE
     try:
@@ -94,6 +103,8 @@ def main(argv: list[str] | None = None) -> int:
             result = run_review(api, policy, args.apply, os.environ.get("EVENT_HEAD"))
         elif args.mode == "merge":
             result = run_merge(api, policy, args.apply)
+        elif args.mode == "batch":
+            result = run_batch(api, policy)
         else:
             result = run_review(api, policy, False, None)
     except (ApiError, mg.Unusable) as exc:

@@ -1,7 +1,7 @@
 # Landing several pull requests as one batch
 
-**Status:** Proposed. The functions in `merge_guard/batch.py` calculate a batch.
-No command uses them yet, and nothing writes.
+**Status:** Proposed. The functions in `merge_guard/batch.py` calculate a batch, and
+the read-only mode [`batch`](../cli.md#the-batch-preview) shows it. Nothing writes.
 
 **Issue:** #102.
 
@@ -38,7 +38,7 @@ generated `release-manifest.json`.
 - Oldest first, by number. The input order has no effect.
 - A pull request that the gate refuses stays out, with the gate's own code. The
   gate refuses one that is behind the base (`head_is_behind_base`), so the caller
-  of `plan` decides about stale ones. The preview will count a pull request that
+  of `plan` decides about stale ones. The preview counts a pull request that
   needs only a base update as ready, because that is the round a batch saves.
 - Two members never change the same path. A rename counts with both names, and
   a file never goes together with a path below a folder of the same name.
@@ -111,7 +111,7 @@ that both forges have; stacks are a GitHub function.
 ## What only a trial can answer
 
 1. How often are two or more pull requests ready at the same time, and how many
-   of them does each rule keep out? The preview command must count this first.
+   of them does each rule keep out? The preview command counts this.
 2. Staging: does an indirect merge close the issues that a member links?
 3. Staging: can a reviewer judge several unrelated changes in one diff as well
    as one by one?
