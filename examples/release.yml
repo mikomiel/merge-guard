@@ -1,0 +1,89 @@
+# Copy to `.github/workflows/release.yml` and keep the jobs that your product needs:
+# `python` and `pypi` for a package, `image` for a service. `verify` and `finalize`
+# stay. Replace the placeholder values: the 40-hex SHA of a merge-guard release and
+# `my-tool`. docs/release-actions.md has the setup and the recovery.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  # Continues a release that failed halfway: run it on the tag.
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+      latest: ${{ steps.verify.outputs.latest }}
+    steps:
+      - id: verify
+        uses: mikomiel/merge-guard/actions/release-verify@0000000000000000000000000000000000000000
+
+  python:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: mikomiel/merge-guard/actions/release-python@0000000000000000000000000000000000000000
+        with:
+          command: my-tool --help
+
+  image:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: mikomiel/merge-guard/actions/release-image@0000000000000000000000000000000000000000
+        with:
+          version: ${{ needs.verify.outputs.version }}
+          latest: ${{ needs.verify.outputs.latest }}
+
+  # PyPI trusts this file name, so this job cannot move to a shared workflow or
+  # action. It runs no code of the repository.
+  pypi:
+    needs: python
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release-python
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          # A second run is allowed. `finalize` proves that PyPI has the same files.
+          skip-existing: true
+
+  finalize:
+    needs: [verify, image, pypi]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: mikomiel/merge-guard/actions/release-finalize@0000000000000000000000000000000000000000
+        with:
+          latest: ${{ needs.verify.outputs.latest }}
+          pypi-project: my-tool

@@ -1,0 +1,116 @@
+name: release-image
+description: Build a multi-platform image, attest it, prove that anyone can pull it, and only then tag it.
+inputs:
+  version:
+    description: The version output of release-verify. It is the image tag.
+    required: true
+  latest:
+    description: The latest output of release-verify. 'true' also moves the latest tag.
+    required: true
+  image:
+    description: The image name without a tag.
+    required: false
+    default: ghcr.io/${{ github.repository }}
+  file:
+    description: Path to the Dockerfile.
+    required: false
+    default: Dockerfile
+  target:
+    description: The build stage. Empty builds the last stage.
+    required: false
+    default: ""
+outputs:
+  digest:
+    description: The digest of the multi-platform image index.
+    value: ${{ steps.publish.outputs.digest }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        ref: ${{ github.sha }}
+        persist-credentials: false
+    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    # A version tag exists only after every check below passed, so a second run must
+    # not build it again: it would move the tag to other bytes. A registry that
+    # cannot be read is a refusal. `denied` counts as absent, because GHCR gives it
+    # for a package that does not exist, and a push without access fails anyway.
+    - name: Find an image that this release already published
+      id: existing
+      shell: bash
+      env:
+        REFERENCE: ${{ inputs.image }}:${{ inputs.version }}
+        ERRORS: ${{ runner.temp }}/release-image-errors
+      run: |
+        if digest="$(docker buildx imagetools inspect "$REFERENCE" --format '{{.Manifest.Digest}}' 2>"$ERRORS")"; then
+          echo "$REFERENCE exists: $digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+        elif grep -qiE 'not found|name unknown|manifest unknown|denied|403 forbidden' "$ERRORS"; then
+          echo "$REFERENCE does not exist yet"
+        else
+          cat "$ERRORS" >&2
+          echo "::error::release_image_refused: the registry cannot say whether $REFERENCE exists"
+          exit 1
+        fi
+    - if: steps.existing.outputs.digest == ''
+      uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4
+    - if: steps.existing.outputs.digest == ''
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
+    - name: Build and push by digest, without a tag
+      id: build
+      if: steps.existing.outputs.digest == ''
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7
+      env:
+        DOCKER_BUILD_RECORD_UPLOAD: "false"
+      with:
+        # The verified checkout. The default context would read the repository again.
+        context: .
+        file: ${{ inputs.file }}
+        target: ${{ inputs.target }}
+        platforms: linux/amd64,linux/arm64
+        outputs: type=image,name=${{ inputs.image }},push-by-digest=true,name-canonical=true,push=true
+        provenance: true
+        sbom: true
+        labels: |
+          org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          org.opencontainers.image.version=${{ inputs.version }}
+          org.opencontainers.image.revision=${{ github.sha }}
+    - name: Attest the build provenance
+      if: steps.existing.outputs.digest == ''
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+      with:
+        subject-name: ${{ inputs.image }}
+        subject-digest: ${{ steps.build.outputs.digest }}
+        push-to-registry: true
+    - name: Check the image as a user without an account, then tag it
+      id: publish
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        IMAGE: ${{ inputs.image }}
+        VERSION: ${{ inputs.version }}
+        LATEST: ${{ inputs.latest }}
+        DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+      run: |
+        refuse() { echo "::error::release_image_refused: $1"; exit 1; }
+        [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || refuse "the build gave no image digest"
+        gh attestation verify "oci://$IMAGE@$DIGEST" --repo "$GITHUB_REPOSITORY" \
+          --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" ||
+          refuse "$IMAGE@$DIGEST has no attestation from this tag and commit"
+        anonymous="$(mktemp -d)"
+        for platform in linux/amd64 linux/arm64; do
+          DOCKER_CONFIG="$anonymous" docker pull --quiet --platform "$platform" "$IMAGE@$DIGEST" ||
+            refuse "$platform cannot be pulled without an account. Make the package public in its settings and run the failed jobs again"
+        done
+        tags=(--tag "$IMAGE:$VERSION")
+        if [ "$LATEST" = true ]; then tags+=(--tag "$IMAGE:latest"); fi
+        # One source keeps its digest, so the tags name exactly the attested image.
+        docker buildx imagetools create "${tags[@]}" "$IMAGE@$DIGEST"
+        tagged="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{.Manifest.Digest}}')"
+        [ "$tagged" = "$DIGEST" ] || refuse "$IMAGE:$VERSION names $tagged, not $DIGEST"
+        echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+        echo "\`$IMAGE:$VERSION\` is \`$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"

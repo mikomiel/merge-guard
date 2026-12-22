@@ -45,7 +45,9 @@ These stay outside the closure:
   the commit a tag names. GitHub resolves that tree directly, so `action.yml` and
   the helper it runs for its `merged` output, `scripts/merge_guard_envelope.py`,
   are consumed by ref. That is deliberate rather than an omission. Add them to
-  the closure only as a new release decision, never as a manifest refresh.
+  the closure only as a new release decision, never as a manifest refresh. The
+  release actions under `actions/` are consumed in the same way
+  ([release-actions.md](release-actions.md)).
 - **The development tools** `scripts/check_estate_identifiers.py` and
   `scripts/release_manifest.py`. No entrypoint imports or runs either.
 - `tests/`, the workflows, the policy file `.github/merge-guard.toml`,

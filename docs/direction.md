@@ -40,6 +40,10 @@ in `merge_guard/forge.py`, and `merge_guard/github.py` and
 | Forge adapters | GitHub and Forgejo transport behind one port | The caller's |
 | Surfaces | The composite Action; the command line installed from a release tag; later an executor container | The surface's own |
 
+The release actions in `actions/` are a separate surface that uses no engine code.
+They carry the same idea past the merge: the published bytes belong to the exact
+tagged commit ([release-actions.md](release-actions.md)).
+
 The rules exist once, in the engine. A consumer that cannot depend on this
 repository at run time vendors a pinned, digest-checked copy of a release, as
 [pin-bump.md](pin-bump.md) describes. A vendored copy keeps working when this

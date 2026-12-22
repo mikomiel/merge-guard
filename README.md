@@ -87,6 +87,15 @@ file ([docs/pin-bump.md](docs/pin-bump.md#bumping) has the steps).
 [docs/classifier-rules.md](docs/classifier-rules.md) documents the format and
 every refusal reason, with a worked example in `examples/classifier-rules.toml`.
 
+## Publish a release
+
+The repository also ships four composite actions that publish a release from a
+tag: a Python package, a container image and the files of the GitHub Release.
+They bind the published bytes to the tagged commit, as the gate binds a merge to
+the reviewed one. Start from [`examples/release.yml`](examples/release.yml);
+[docs/release-actions.md](docs/release-actions.md) has the setup, the refusals
+and the recovery.
+
 ## Carried approvals
 
 Required branches-up-to-date stays on, so a base advance normally invalidates

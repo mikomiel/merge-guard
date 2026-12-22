@@ -83,6 +83,9 @@ python -m pytest -q
   may hold it. `tests/test_release_please_workflow.py` pins both rules and the
   exact steps, so a new step is a reviewed change to that test.
 - A source change does not authorize a tag or a release.
+- `actions/` holds the shared release actions. Other repositories publish with
+  them, so they run no code of the released commit in a job that can publish,
+  and `docs/release-actions.md` changes with them.
 
 ## Content boundary
 

@@ -1,0 +1,22 @@
+name: release-verify
+description: Check that the tag of this run is a release of main, and give its version.
+outputs:
+  version:
+    description: The version without the leading v.
+    value: ${{ steps.verify.outputs.version }}
+  latest:
+    description: "'true' when this is the highest release of main; otherwise 'false'."
+    value: ${{ steps.verify.outputs.latest }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        # The commit that started the run, never a ref that is resolved again by name.
+        ref: ${{ github.sha }}
+        # The ancestry check needs origin/main, and `latest` needs every tag.
+        fetch-depth: 0
+        persist-credentials: false
+    - id: verify
+      shell: bash
+      run: python3 -I "$GITHUB_ACTION_PATH/release_verify.py"
