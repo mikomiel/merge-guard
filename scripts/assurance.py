@@ -580,7 +580,7 @@ def _diff_shape_is_contradictory(
         if not line:
             continue
         fields = line.split("\t", 2)
-        if len(fields) < 3:
+        if len(fields) < 3 or not fields[2]:
             return True  # unparseable -- conservative: treat as contradictory
         added, deleted, _path = fields
         if added == "-" or deleted == "-":
@@ -646,7 +646,7 @@ def classify_change(
     rules = _require(rules)
     if changed_paths is None:
         return ClassificationResult("C1", (_C1_UNKNOWN_CONTRADICTORY,))
-    _unquoted(changed_paths)
+    changed_paths = frozenset(_unquoted(changed_paths))
 
     matched = _matched_path_rules(changed_paths, rules)
     if _diff_shape_is_contradictory(raw_diff_lines, numstat_lines):
@@ -688,14 +688,14 @@ def assurance_route_for(
     """
 
     rules = _require(rules)
-    _unquoted(changed_paths or ())
+    paths = _unquoted(changed_paths or ())
     if change_class == "C1":
         return "tests_and_review"
     if change_class == "C3":
         return "tests"
-    if changed_paths and all(
+    if paths and all(
         path.endswith(rules.doc_only_suffixes) or path.startswith(rules.doc_only_prefixes)
-        for path in changed_paths
+        for path in paths
     ):
         return "review"
     return "tests_and_review"

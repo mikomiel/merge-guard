@@ -308,6 +308,10 @@ class ClassifyChangeDiffShapeTests(unittest.TestCase):
         self.assertEqual(result.gate_class, "C1")
         self.assertIn("C1-UNKNOWN-CONTRADICTORY", result.matched_rule_ids)
 
+    def test_numstat_record_with_an_empty_path_is_conservative_c1(self):
+        raw = [":100644 100644 abc1234 def5678 M\tREADME.md"]
+        self._assert_unparseable(raw, ["1\t2\t"])
+
     def test_numstat_count_that_is_not_a_number_is_conservative_c1(self):
         """Only ``-`` stands in for a count. Any other count that is not a plain
         non-negative integer is a malformed record, in either column. The last
@@ -453,6 +457,24 @@ class AssuranceRouteTests(unittest.TestCase):
         self.assertEqual(
             assurance.assurance_route_for("C2", None, rules=REFERENCE), "tests_and_review"
         )
+
+    def test_one_shot_iterable_is_routed_like_a_set(self):
+        """The quoted-path check reads the paths, so what follows it must read
+        its result: a generator is empty the second time."""
+        for path, route in (
+            ("README.md", "review"),
+            ("tools-config/scripts/foo.py", "tests_and_review"),
+        ):
+            with self.subTest(path=path):
+                paths = (item for item in [path])
+                self.assertEqual(
+                    assurance.assurance_route_for("C2", paths, rules=REFERENCE), route
+                )
+
+    def test_one_shot_iterable_is_classified_like_a_set(self):
+        paths = (item for item in ["repos.yaml"])
+        result = assurance.classify_change(paths, [], rules=REFERENCE)
+        self.assertEqual(result.matched_rule_ids, ("C1-REPOSITORY-AUTHORITY",))
 
 
 class RequiredCheckProfileTests(unittest.TestCase):
