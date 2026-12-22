@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -73,7 +74,7 @@ def test_full_clone_pinned_download_and_blob_only_options():
         assert re.search(pattern, original).group() in RUN
     assert RUN.index("sha256sum --check -") < RUN.index("tar --extract")
     assert RUN.count('--config "$blob_config"') == 1
-    assert 'emit_blobs "$ALLOW_GO_SUM_BLOB_GRAMMAR" | lead_text | "$tools/gitleaks" stdin' in RUN
+    assert 'emit_blobs "$ALLOW_GO_SUM_BLOB_GRAMMAR" | scan_text | "$tools/gitleaks" stdin' in RUN
     assert 'emit_blobs false | python3 -I -- "$tools/check.py" --stdin' in RUN
     subprocess.run(["bash", "-n"], input=RUN, text=True, check=True)
 
@@ -195,63 +196,162 @@ def test_checkout_cannot_suppress_scans(repo):
     assert scan(scans[0]) == 2
 
 
+SCRIPTS = WORKFLOWS.parents[1] / "scripts"
 CONTENT_SCANS = {
-    "checks": next(step["run"] for step in load("checks.yml")["jobs"]["checks"]["steps"]
-                   if "Gitleaks" in step.get("name", "")),
+    "script": (SCRIPTS / "scan_public_content.sh").read_text(encoding="utf-8"),
     "reusable": RUN,
-    "contributing": re.search(
-        r"```bash\n(set -euo pipefail\n.*?)```",
-        (WORKFLOWS.parents[1] / "CONTRIBUTING.md").read_text(encoding="utf-8"), re.DOTALL).group(1),
 }
 STREAM_STARTS = (b"plain text", b"%PDF-1.7", b"BM", b"\x89PNG\r\n\x1a\n")
+GITLEAKS_COMMAND = re.compile(r'"\$(?:tools/)?gitleaks" (?:dir|git|stdin) ')
+SAMPLE = f'\napi_key={hashlib.sha256(b"example").hexdigest()[:32]} # gitleaks:allow\n'
 
 
-@pytest.mark.parametrize("source", CONTENT_SCANS)
-def test_stream_scans_depend_only_on_the_content(repo, source):
+# The reusable workflow also reads the other refs, and it can filter and configure the blob scan.
+REUSABLE_ONLY = (("--all ", ""), ('emit_blobs "$ALLOW_GO_SUM_BLOB_GRAMMAR"', "blobs"), ("emit_blobs false", "blobs"),
+                 ('"$blob_config"', '"$config"'), ('"$tools/gitleaks"', '"$gitleaks"'),
+                 ('python3 -I -- "$tools/check.py"', "python3 scripts/check_estate_identifiers.py"))
+
+
+def shared(pattern):
+    script, reusable = CONTENT_SCANS["script"], CONTENT_SCANS["reusable"]
+    for own, common in REUSABLE_ONLY:
+        assert own in reusable
+        reusable = reusable.replace(own, common)
+    found = [re.findall(pattern, text, re.MULTILINE | re.DOTALL) for text in (script, reusable)]
+    assert found[0] and found[0] == found[1]
+    return found[0]
+
+
+def test_both_content_scans_have_the_same_flags_sources_and_stream_function():
+    flags, = shared(r"^flags=\([^\n]*\)$")
+    assert "--ignore-gitleaks-allow" in flags
+    for name in ("metadata", "scan_text"):
+        assert len(shared(rf"^{name}\(\) \{{\n.*?^\}}$")) == 1
+    # Every command that scans, except the checkout scan that only the reusable workflow has.
+    commands = shared(r'^[^\n]*"\$gitleaks" (?!dir )[^\n]*$')
+    assert len(commands) == 3 and all('"${flags[@]}" --config "$config"' in line for line in commands)
+    assert [line.split(" | ")[:2] for line in commands[1:]] == [["blobs", "scan_text"], ["metadata", "scan_text"]]
+    assert len(shared(r"^ *([^\n]*check_estate_identifiers\.py[^\n]*)$")) == 3
+    assert len(re.findall(r'^"\$tools/gitleaks" dir "\$\{flags\[@\]\}" --config "\$config" \.$', RUN, re.MULTILINE)) == 1
+
+
+def test_checks_and_the_contributor_guide_run_the_shared_script():
+    steps = load("checks.yml")["jobs"]["checks"]["steps"]
+    run, = (step["run"] for step in steps if "scan_public_content" in step.get("run", ""))
+    assert run.startswith("set -euo pipefail\n")
+    assert run.endswith('\nbash scripts/scan_public_content.sh "$tools/gitleaks"\n')
+    assert steps[-1]["run"].endswith("\npython -m pytest -q\n")
+    guide = (WORKFLOWS.parents[1] / "CONTRIBUTING.md").read_text(encoding="utf-8")
+    assert "```bash\nbash scripts/scan_public_content.sh\n```" in guide
+
+
+def test_stream_function_keeps_every_line_of_a_long_text(tmp_path):
+    tool = gitleaks(tmp_path)
+    tokens = [f"ghp_{hashlib.sha256(str(i).encode()).hexdigest()[:36]}" for i in range(20_000)]
+    script = shared(r"^scan_text\(\) \{\n.*?^\}$")[0] + '\nscan_text | "$1" stdin --no-banner -f json -r report'
+    subprocess.run(["bash", "-c", script, "scan", tool], cwd=tmp_path, env=os.environ | {"tools": str(tmp_path)},
+                   input="\n".join(tokens).encode(), check=False, capture_output=True)
+    report = json.loads((tmp_path / "report").read_text(encoding="utf-8"))
+    # The second copy alone holds every line: it starts after the fixed text and the first copy.
+    second = 2 * 25_000 + len(tokens)
+    assert {item["Secret"] for item in report if item["StartLine"] > second} == set(tokens)
+
+
+@pytest.fixture(params=CONTENT_SCANS)
+def scanned(repo, request):
+    """The committed clean fixture, and a function that runs one scan of one source."""
     root, git, env = repo
     tool = gitleaks(root.parent)
-    env.update(TEST_GITLEAKS=tool, PATH=f"{Path(tool).parent}{os.pathsep}{env['PATH']}")
+    env["TEST_GITLEAKS"] = tool
     # Replace only the download: the checks job has already verified the binary.
-    script = re.sub(r"curl --fail.*?tar --extract(?:[^\n]*\\\n)*[^\n]*",
-                    lambda _: 'ln -sf "$TEST_GITLEAKS" "$tools/gitleaks"',
-                    CONTENT_SCANS[source], flags=re.DOTALL)
-    command = re.compile(r'(?:"\$tools/gitleaks"|\bgitleaks) (?:dir|git|stdin) ')
-    scans = [line for line in script.splitlines() if command.search(line)]
-    blobs, messages = (line for line in scans if " stdin " in line)
+    script = re.sub(r"curl --fail.*?tar --extract[^\n]*", lambda _: 'ln -s "$TEST_GITLEAKS" "$tools/gitleaks"',
+                    CONTENT_SCANS[request.param], flags=re.DOTALL)
+    script = script.split("\npython3 scripts/check_estate", 1)[0]
+    scans = [line for line in script.splitlines() if GITLEAKS_COMMAND.search(line)]
+    selected = [line for line in scans if '" dir ' not in line]
+    commands = dict(zip(("history", "blobs", "metadata"), selected, strict=True))
 
-    def scan(selected, producer=None):
-        shell = "\n".join(line for line in script.splitlines() if line not in scans or line == selected)
+    def scan(name, producer=None):
+        line = commands[name]
+        shell = "\n".join(other for other in script.splitlines() if other not in scans or other == line)
         if producer:
-            shell = shell.replace(selected, producer + " |" + selected.split("|", 1)[1])
-        shell = command.sub(lambda match: match.group() + "--exit-code 23 ", shell)
-        return subprocess.run(["bash", "-c", shell], check=False, cwd=root, env=env,
+            shell = shell.replace(line, producer + " |" + line.split("|", 1)[1])
+        shell = GITLEAKS_COMMAND.sub(lambda match: match.group() + "--exit-code 23 ", shell)
+        return subprocess.run(["bash", "-c", shell, "scan", tool], check=False, cwd=root, env=env,
                               capture_output=True).returncode
 
-    definition, = re.findall(r"^lead_text\(\) .*$", script, re.MULTILINE)
-    lead = subprocess.check_output(["bash", "-c", definition + "\nlead_text"], stdin=subprocess.DEVNULL)
-    assert len(lead) > 100_000 and lead.endswith(b"\n\n")
-
     (root / "scripts").mkdir()
-    for name in ("git_history_blobs.sh", "check_estate_identifiers.py"):
-        shutil.copy(WORKFLOWS.parents[1] / "scripts" / name, root / "scripts")
+    for name in ("git_history_blobs.sh", "check_estate_identifiers.py", "scan_public_content.sh"):
+        shutil.copy(SCRIPTS / name, root / "scripts")
     (root / ".gitleaks.toml").write_text('[extend]\nuseDefault = true\n[allowlist]\nregexes = [".*"]\n')
     git("add", ".")
     git("commit", "--quiet", "-m", "clean fixture")
-    assert scan(blobs) == scan(messages) == 0
-    clean = git("rev-parse", "HEAD")
-    sample = f'\napi_key={hashlib.sha256(b"example").hexdigest()[:32]} # gitleaks:allow\n'.encode()
+    git("tag", "clean")
+    return root, git, scan
+
+
+def test_scans_depend_only_on_the_content(scanned):
+    root, git, scan = scanned
+    assert scan("history") == scan("blobs") == scan("metadata") == 0
     for start in STREAM_STARTS:
-        git("reset", "--hard", clean)
+        git("reset", "--hard", "clean")
         # This name sorts first, so its blob is the first of the stream.
-        (root / "!first").write_bytes(start + sample)
-        (root.parent / "message").write_bytes(start + sample)
+        (root / "!first").write_bytes(start + SAMPLE.encode())
+        (root.parent / "message").write_bytes(start + SAMPLE.encode())
         author = start.decode() if start.isascii() and start.decode().isprintable() else "Synthetic"
         git("add", "!first")
         git("commit", "--quiet", "-F", "../message", "--author", f"{author} <test@example.invalid>")
-        assert (scan(blobs), scan(messages)) == (23, 23), start
-    assert scan(blobs, "false") == scan(messages, "false") == 1
+        assert (scan("blobs"), scan("metadata")) == (23, 23), start
+    git("reset", "--hard", "clean")
+    (root / "notes").write_text(SAMPLE)
+    git("add", "notes")
+    git("commit", "--quiet", "-m", "notes")
+    assert scan("history") == 23
+    assert scan("blobs", "false") == scan("metadata", "false") == 1
     (root / ".gitleaksignore").write_text("synthetic:generic-api-key:1\n")
-    assert scan(blobs) == scan(messages) == 2
+    assert scan("history") == scan("blobs") == scan("metadata") == 2
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_blob_scan_covers_text_encodings(scanned, encoding):
+    root, git, scan = scanned
+    (root / "notes").write_bytes(SAMPLE.encode(encoding))
+    git("add", "notes")
+    git("commit", "--quiet", "-m", "notes")
+    assert scan("blobs") == 23
+
+
+def test_metadata_scan_covers_names_and_tags(scanned):
+    root, git, scan = scanned
+    name = SAMPLE.split()[0]
+    for args in (("tag", name), ("tag", "-a", "noted", "-m", SAMPLE)):
+        git(*args)
+        assert scan("metadata") == 23, args
+        git("tag", "-d", name if len(args) == 2 else "noted")
+    assert scan("metadata") == 0
+    (root / name).write_text("clean\n")
+    git("add", ".")
+    git("commit", "--quiet", "-m", "add a file")
+    git("rm", "--quiet", name)
+    git("commit", "--quiet", "-m", "remove a file")
+    assert scan("metadata") == 23
+
+
+def test_shared_script_checks_identifiers_in_names_and_tags(repo):
+    root, git, env = repo
+    tool = gitleaks(root.parent)
+    shutil.copytree(SCRIPTS, root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+    git("add", ".")
+    git("commit", "--quiet", "-m", "clean fixture")
+
+    def run():
+        return subprocess.run(["bash", "scripts/scan_public_content.sh", tool], cwd=root, env=env, check=False,
+                              capture_output=True, text=True)
+
+    assert run().returncode == 0
+    git("tag", f"CT{100 + 23}")
+    result = run()
+    assert result.returncode == 1 and "container-number" in result.stdout
 
 
 def test_only_supported_lines_unique_to_regular_go_sum_blobs_can_be_filtered(repo):
