@@ -1,0 +1,58 @@
+name: release-python
+description: Build the wheel and the sdist, install the wheel in a clean environment and run its command.
+inputs:
+  command:
+    description: >-
+      A command of the installed package that must exit with 0, with its arguments
+      separated by spaces, for example `my-tool --help`.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        ref: ${{ github.sha }}
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+      with:
+        python-version: "3.12"
+    - name: Install the pinned uv
+      shell: bash
+      run: python -m pip install --disable-pip-version-check -r "$GITHUB_ACTION_PATH/requirements.txt"
+    - name: Build the distribution
+      shell: bash
+      env:
+        DIST: ${{ runner.temp }}/release-python
+      # The time of the commit, not of the run: a second run must give the same bytes,
+      # because `release-finalize` compares them with the files that PyPI has.
+      run: |
+        SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+        export SOURCE_DATE_EPOCH
+        uv build --no-sources --out-dir "$DIST"
+    # The same way a user installs it: from the built wheel, without the checkout.
+    - name: Install the wheel and run its command
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        DIST: ${{ runner.temp }}/release-python
+        COMMAND: ${{ inputs.command }}
+      run: |
+        rm -f "$DIST/.gitignore"
+        wheels=("$DIST"/*.whl)
+        sdists=("$DIST"/*.tar.gz)
+        if [ "${#wheels[@]}" -ne 1 ] || [ ! -f "${wheels[0]}" ] ||
+           [ "${#sdists[@]}" -ne 1 ] || [ ! -f "${sdists[0]}" ]; then
+          echo "::error::release_python_refused: the build must give one wheel and one sdist"
+          exit 1
+        fi
+        read -ra argv <<< "$COMMAND"
+        uv tool run --isolated --no-config --from "${wheels[0]}" -- "${argv[@]}"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: release-python
+        path: |
+          ${{ runner.temp }}/release-python/*.whl
+          ${{ runner.temp }}/release-python/*.tar.gz
+        if-no-files-found: error
+        # A failed attempt can leave its artifact behind, and a name is taken for the whole run.
+        overwrite: true

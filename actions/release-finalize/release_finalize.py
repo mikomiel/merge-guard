@@ -1,20 +1,28 @@
 """Publish the draft GitHub Release of one tag. This is the last step of a release.
 
 Every other channel is ready before this step, so a visible release means that each
-way to install it works. A published release is immutable, so a second run changes
-nothing and only checks it.
+way to install it works. A published release is immutable, so the draft must first hold
+exactly the files of this run. A second run changes nothing and only checks it.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
+CHECKSUMS = "SHA256SUMS"
+# GitHub replaces other characters in the name of an asset.
+FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
 ATTEMPTS = 12
 PAUSE_SECONDS = 10
 
@@ -31,7 +39,7 @@ def _api(*args: str) -> Any:
 
 
 def _wait(read: Callable[[], Any], ready: Callable[[Any], bool]) -> Any:
-    """Read until *ready*, because GitHub shows a write with a delay."""
+    """Read until *ready*, because GitHub and PyPI show a write with a delay."""
     for attempt in range(ATTEMPTS):
         if attempt:
             time.sleep(PAUSE_SECONDS)
@@ -39,6 +47,44 @@ def _wait(read: Callable[[], Any], ready: Callable[[Any], bool]) -> Any:
         if ready(value):
             break
     return value
+
+
+def digests(directory: Path) -> dict[str, str]:
+    """The SHA-256 of each file in *directory*, by name."""
+    found = {}
+    for path in sorted(directory.iterdir()):
+        if path.is_symlink() or not path.is_file() or not FILE_NAME.fullmatch(path.name):
+            raise Refused(f"file_unusable: {path.name} is not a plain file with a portable name")
+        found[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return found
+
+
+def write_checksums(directory: Path) -> None:
+    files = digests(directory) if directory.is_dir() else {}
+    if not files or CHECKSUMS in files:
+        raise Refused(f"files_missing: the build jobs gave no files, or their own {CHECKSUMS}")
+    text = "".join(f"{digest}  {name}\n" for name, digest in files.items())
+    (directory / CHECKSUMS).write_text(text, encoding="utf-8")
+    print(text, end="")
+
+
+def check_pypi(project: str, version: str, files: dict[str, str]) -> None:
+    """PyPI must serve one wheel and one sdist, and both must be files of this run."""
+
+    def read() -> dict[str, str]:
+        url = f"https://pypi.org/pypi/{project}/{version}/json"
+        try:
+            with urllib.request.urlopen(url, timeout=30) as response:
+                served = json.load(response)["urls"]
+        except (urllib.error.URLError, TimeoutError, ValueError):
+            return {}
+        return {item["filename"]: item["digests"]["sha256"] for item in served}
+
+    def same(served: dict[str, str]) -> bool:
+        return len(served) == 2 and served.items() <= files.items()
+
+    if not same(_wait(read, same)):
+        raise Refused(f"pypi_mismatch: PyPI does not serve the files of {project} {version}")
 
 
 class Release:
@@ -67,6 +113,26 @@ class Release:
         if (target["type"], target["sha"]) != ("commit", self.sha):
             raise Refused(f"tag_moved: {self.tag} does not name {self.sha}")
 
+    def check_assets(self, files: dict[str, str]) -> None:
+        expected = {name: f"sha256:{digest}" for name, digest in files.items()}
+
+        def read() -> dict[str, str | None]:
+            return {asset["name"]: asset.get("digest") for asset in self.read()["assets"]}
+
+        if _wait(read, lambda held: held == expected) != expected:
+            raise Refused(f"assets_mismatch: {self.tag} does not hold exactly the built files")
+
+    def replace_assets(self, directory: Path | None, files: dict[str, str]) -> None:
+        """Empty the draft first: a failed run can leave a broken upload behind."""
+        for asset in self.read()["assets"]:
+            _api("--method", "DELETE", f"{self.repo}/releases/assets/{asset['id']}")
+        for name in files:
+            _api(
+                "--method", "POST", "-H", "Content-Type: application/octet-stream",
+                "--input", str(directory / name),
+                f"https://uploads.github.com/{self.path}/assets?name={name}",
+            )
+
     def publish(self) -> None:
         # The edit names the tag, because the API drops the tag of a draft otherwise.
         # `legacy` lets GitHub keep the highest version as the latest release. The
@@ -77,30 +143,41 @@ class Release:
         )
 
 
-def finalize(repository: str, tag: str, sha: str) -> None:
+def finalize(repository: str, tag: str, sha: str, directory: Path | None, pypi: str) -> None:
+    files = digests(directory) if directory else {}
+    if pypi:
+        check_pypi(pypi, tag.removeprefix("v"), files)
     release = Release(repository, tag, sha)
     release.check_tag()
     state = release.read()
     if state["prerelease"]:
         raise Refused(f"prerelease: {tag} is a pre-release")
-    if state["assets"]:
-        raise Refused(f"assets_unexpected: {tag} holds files that this run did not build")
     if state["draft"]:
+        release.replace_assets(directory, files)
+        release.check_assets(files)
+        release.check_tag()
         release.publish()
     published = _wait(release.read, lambda now: not now["draft"] and now.get("immutable") is True)
     if published["draft"] or published.get("immutable") is not True:
         raise Refused(f"not_immutable: {tag} is not an immutable published release")
+    release.check_assets(files)
     release.check_tag()
-    print(f"{tag} is published")
+    print(f"{tag} is published with {len(files)} files")
 
 
-def main() -> int:
+def main(argv: list[str]) -> int:
+    directory = Path(os.environ["RELEASE_FILES"]) if os.environ["RELEASE_FILES"] else None
     try:
-        finalize(
-            os.environ["GITHUB_REPOSITORY"],
-            os.environ["GITHUB_REF"].removeprefix("refs/tags/"),
-            os.environ["GITHUB_SHA"],
-        )
+        if argv == ["checksums"]:
+            write_checksums(directory)
+        else:
+            finalize(
+                os.environ["GITHUB_REPOSITORY"],
+                os.environ["GITHUB_REF"].removeprefix("refs/tags/"),
+                os.environ["GITHUB_SHA"],
+                directory,
+                os.environ["PYPI_PROJECT"],
+            )
     except Refused as refusal:
         print(f"::error::release_finalize_refused: {refusal}")
         return 1
@@ -108,4 +185,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

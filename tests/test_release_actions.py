@@ -1,12 +1,14 @@
 """The shared release actions refuse a release that the evidence does not support.
 
-The scripts run against real local repositories and an in-memory GitHub. A real tag
-and release exist only when a release runs, so none of this proves them.
+The scripts run against real local repositories and an in-memory GitHub. A real tag,
+PyPI and release exist only when a release runs, so none of this proves them.
 """
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -19,6 +21,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 ACTIONS = ROOT / "actions"
 OWN = ROOT / ".github" / "workflows" / "release.yml"
+EXAMPLE = ROOT / "examples" / "release.yml"
 SHA = "a" * 40
 
 
@@ -44,7 +47,7 @@ finalize = _module("release-finalize")
 
 
 @pytest.mark.parametrize(
-    "path", [*sorted(ACTIONS.glob("*/action.yml")), OWN], ids=lambda path: path.parent.name)
+    "path", [*sorted(ACTIONS.glob("*/action.yml")), OWN, EXAMPLE], ids=lambda path: path.parent.name)
 def test_every_step_is_pinned_and_no_script_expands_an_expression(path):
     document = _yaml(path)
     assert "secrets." not in path.read_text(encoding="utf-8"), "the workflow token is enough"
@@ -69,6 +72,26 @@ def test_only_a_version_tag_starts_a_release_and_finalize_waits_for_verify():
         "verify": (None, {"contents": "read"}),
         "finalize": ("verify", {"contents": "write"}),
     }
+
+
+def test_the_example_uses_each_action_and_publishes_only_after_what_can_fail():
+    own, example = _yaml(OWN), _yaml(EXAMPLE)
+    for key in (True, "permissions", "concurrency"):
+        assert example[key] == own[key]
+    jobs = example["jobs"]
+    used = [step["uses"].partition("@")[0] for job in jobs.values() for step in job["steps"]]
+    assert {f"mikomiel/merge-guard/actions/{path.name}" for path in ACTIONS.iterdir()} <= set(used)
+    assert {name: job.get("needs") for name, job in jobs.items()} == {
+        "verify": None,
+        "python": "verify",
+        "image": "verify",
+        "pypi": ["python", "image"],
+        "finalize": ["verify", "python", "image", "pypi"],
+    }
+    # PyPI trusts this job, so it runs no script and holds no other grant.
+    assert jobs["pypi"]["permissions"] == {"id-token": "write"}
+    assert jobs["pypi"]["environment"] == "pypi"
+    assert not any("run" in step for step in jobs["pypi"]["steps"])
 
 
 def test_a_release_starts_as_a_draft_with_its_tag():
@@ -204,11 +227,12 @@ class GitHub:
         self.tag = {"type": "commit", "sha": SHA}
         self.releases = [
             {"id": 7, "tag_name": "v1.0.0", "draft": True, "prerelease": False,
-             "immutable": False, "assets": []},
+             "immutable": False, "assets": [{"id": 1, "name": "left-over", "digest": None}]},
             {"id": 6, "tag_name": "v0.9.0", "draft": False, "prerelease": False,
              "immutable": True, "assets": []},
         ]
         self.immutable = True
+        self.corrupt = False
         self.writes: list[tuple[str, ...]] = []
 
     @property
@@ -222,11 +246,23 @@ class GitHub:
             return {"object": self.tag}
         if args == ("repos/o/r/releases/7",):
             return self.release
-        assert args[:2] == ("--method", "PATCH") and args[-1] == "repos/o/r/releases/7", args
         assert self.release["draft"], "a published release is immutable"
-        self.writes.append(args[2:-1])
-        self.release.update(draft=False, immutable=self.immutable)
-        return self.release
+        _, method, *options, path = args
+        self.writes.append((method, *(options if method == "PATCH" else ())))
+        if (method, path) == ("DELETE", "repos/o/r/releases/assets/1"):
+            self.release["assets"] = []
+        elif method == "POST":
+            url, _, name = path.partition("?name=")
+            assert url == "https://uploads.github.com/repos/o/r/releases/7/assets"
+            data = b"changed" if self.corrupt else Path(options[-1]).read_bytes()
+            digest = "sha256:" + hashlib.sha256(data).hexdigest()
+            self.release["assets"].append({"id": 9, "name": name, "digest": digest})
+        else:
+            assert (method, path) == ("PATCH", "repos/o/r/releases/7")
+            self.release.update(draft=False, immutable=self.immutable)
+
+
+EDIT = ("PATCH", "-f", "tag_name=v1.0.0", "-F", "draft=false", "-f", "make_latest=legacy")
 
 
 @pytest.fixture
@@ -237,16 +273,96 @@ def github(monkeypatch):
     return fake
 
 
-def _publish():
-    finalize.finalize("o/r", "v1.0.0", SHA)
+@pytest.fixture
+def files(tmp_path):
+    """A package and one more archive that never goes to PyPI."""
+    directory = tmp_path / "files"
+    directory.mkdir()
+    for name in ("x-1.0.0-py3-none-any.whl", "x-1.0.0.tar.gz", "x-1.0.0-linux.tar.gz"):
+        (directory / name).write_text(name)
+    finalize.write_checksums(directory)
+    return directory
 
 
-def test_the_draft_is_published_once_and_github_chooses_the_latest(github):
+def _publish(directory=None, pypi=""):
+    finalize.finalize("o/r", "v1.0.0", SHA, directory, pypi)
+
+
+def test_the_draft_holds_exactly_the_files_before_it_is_published(github, files):
+    _publish(files)
+    writes = [("DELETE",), *[("POST",)] * 4, EDIT]
+    assert github.writes == writes
+    assert {asset["name"] for asset in github.release["assets"]} == {
+        path.name for path in files.iterdir()}
+    _publish(files)
+    assert github.writes == writes, "a second run only checks the published release"
+
+
+def test_a_release_without_files_is_published_empty(github):
     _publish()
-    edit = ("-f", "tag_name=v1.0.0", "-F", "draft=false", "-f", "make_latest=legacy")
-    assert github.writes == [edit]
-    _publish()
-    assert github.writes == [edit], "a second run only checks the published release"
+    assert github.writes == [("DELETE",), EDIT]
+
+
+def test_the_checksums_have_the_format_that_sha256sum_reads(files):
+    result = subprocess.run(
+        ["sha256sum", "--check", "--strict", "SHA256SUMS"], cwd=files, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+def test_the_build_jobs_must_give_usable_files(tmp_path):
+    with pytest.raises(finalize.Refused, match="files_missing"):
+        finalize.write_checksums(tmp_path / "absent")
+    (tmp_path / "SHA256SUMS").touch()
+    with pytest.raises(finalize.Refused, match="files_missing"):
+        finalize.write_checksums(tmp_path)
+    (tmp_path / "a b").touch()
+    with pytest.raises(finalize.Refused, match="file_unusable"):
+        finalize.write_checksums(tmp_path)
+
+
+def test_a_changed_asset_is_never_published(github, files):
+    github.corrupt = True
+    with pytest.raises(finalize.Refused, match="assets_mismatch"):
+        _publish(files)
+    assert EDIT not in github.writes
+
+
+def test_a_published_release_with_other_files_is_refused_and_left_alone(github, files):
+    github.release.update(draft=False, immutable=True, assets=[])
+    with pytest.raises(finalize.Refused, match="assets_mismatch"):
+        _publish(files)
+    assert github.writes == []
+
+
+@pytest.mark.parametrize(
+    ("served", "accepted"),
+    [
+        ({"x-1.0.0-py3-none-any.whl": True, "x-1.0.0.tar.gz": True}, True),
+        ({"x-1.0.0-py3-none-any.whl": True, "x-1.0.0.tar.gz": False}, False),
+        ({"x-1.0.0-py3-none-any.whl": True}, False),
+        (None, False),
+    ],
+    ids=["same", "other bytes", "no sdist", "not found"],
+)
+def test_pypi_must_serve_the_same_distributions_first(github, files, monkeypatch, served, accepted):
+    known = finalize.digests(files)
+
+    def urlopen(url, timeout):
+        assert url == "https://pypi.org/pypi/x/1.0.0/json"
+        if served is None:
+            raise finalize.urllib.error.URLError("404")
+        return io.StringIO(json.dumps({"urls": [
+            {"filename": name, "digests": {"sha256": known[name] if same else "0" * 64}}
+            for name, same in served.items()]}))
+
+    monkeypatch.setattr(finalize.urllib.request, "urlopen", urlopen)
+    if accepted:
+        _publish(files, pypi="x")
+        assert github.writes[-1] == EDIT
+    else:
+        with pytest.raises(finalize.Refused, match="pypi_mismatch"):
+            _publish(files, pypi="x")
+        assert github.writes == []
 
 
 @pytest.mark.parametrize(
@@ -258,12 +374,9 @@ def test_a_moved_or_annotated_tag_is_refused_before_any_write(github, tag):
     assert github.writes == []
 
 
-@pytest.mark.parametrize(
-    ("change", "code"),
-    [({"prerelease": True}, "prerelease"), ({"assets": [{"name": "x"}]}, "assets_unexpected")])
-def test_a_draft_of_another_kind_is_refused(github, change, code):
-    github.release.update(change)
-    with pytest.raises(finalize.Refused, match=code):
+def test_a_pre_release_is_refused(github):
+    github.release["prerelease"] = True
+    with pytest.raises(finalize.Refused, match="prerelease"):
         _publish()
     assert github.writes == []
 
@@ -280,3 +393,24 @@ def test_a_release_that_does_not_become_immutable_fails(github):
     github.immutable = False
     with pytest.raises(finalize.Refused, match="not_immutable"):
         _publish()
+
+
+# -- release-python ----------------------------------------------------------
+
+
+def test_a_build_takes_its_time_from_the_commit(repo, tmp_path):
+    """A second run must give the bytes that PyPI already has."""
+    repo.release("1.0.0")
+    steps = _yaml(ACTIONS / "release-python" / "action.yml")["runs"]["steps"]
+    (step,) = [step for step in steps if step.get("name") == "Build the distribution"]
+    stub = tmp_path / "bin" / "uv"
+    stub.parent.mkdir()
+    stub.write_text('#!/bin/bash\necho "$SOURCE_DATE_EPOCH $*"\n')
+    stub.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        cwd=repo.path, capture_output=True, text=True, check=True,
+        env={"PATH": f"{stub.parent}:{os.environ['PATH']}", "DIST": "out"},
+    )
+    committed = repo.git("log", "-1", "--format=%ct")
+    assert result.stdout == f"{committed} build --no-sources --out-dir out\n"
