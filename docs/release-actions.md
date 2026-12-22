@@ -74,8 +74,8 @@ gh attestation verify oci://ghcr.io/owner/name:1.2.3 --repo owner/name
 ## Continue a failed release
 
 Merge no change of `.github/workflows` between the release pull request and the public
-release. GitHub can then refuse the tag or the draft to a token that has no
-`workflows` permission.
+release. GitHub can then refuse the tag or the draft, with HTTP 404, to a token that
+has no `workflows` permission.
 
 Run the failed jobs again. This keeps the files that the run already built:
 
@@ -98,3 +98,13 @@ build backend in `pyproject.toml` to one version, for example `hatchling==1.33.0
 Bytes that differ from PyPI are refused with `pypi_mismatch`, and bytes that differ
 from a published release with `assets_mismatch`. When the code is wrong, release the
 next version. Never move a tag.
+
+### The release-please job failed
+
+- The tag has no draft release: run that job again. It keeps the tag and creates the
+  draft. Then run the failed jobs of the `release` run again.
+- The draft exists: do not run the job again, because it can create a second draft. On
+  the merged release pull request, replace the label `autorelease: pending` with
+  `autorelease: tagged`.
+- The tag has two drafts: delete one and replace the label in the same way. Then run the
+  failed jobs of the `release` run again.
