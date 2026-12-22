@@ -98,10 +98,10 @@ A failure that belongs to one pull request does not stop the others:
   the error of the pull request that it could not read. Without `--apply`, and
   for `status`, the run exits 1 and prints no verdict.
 - `merge` gives that pull request a decision with `eligible: false` and the error
-  code as its `reason`, and decides the others. When one of them is eligible, the
-  run exits 0, so a merge that landed is always in the JSON. When none is, the run
-  exits 1 with the first error. An explicit request has one target, so there every
-  error exits 1.
+  code as its `reason`, and decides the others. A run that merged one of them, or a
+  dry run that found one eligible, exits 0, and its JSON also names each unreadable
+  pull request. When none is eligible, the run exits 1 with the first error. An
+  error of the merge call itself, and every error of an explicit request, exits 1.
 - A head that several listed pull requests carry gets no success while one of them
   cannot be read, and `merge` still refuses it with `shared_head`.
 - When the list of pull requests cannot be read, or an entry has no usable head,
