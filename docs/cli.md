@@ -152,6 +152,22 @@ warning: a typo would otherwise silently change which rule runs.
 | `[paths]` | `ordinary` | Allowlist of paths an authorised merge may touch; anything else is human-only |
 | | `dependency_update_exemption` | Whether a dependency update is ordinary, off by default |
 
+An `ordinary` entry has one of these forms:
+
+- An exact path, for example `README.md`.
+- A path with `*` in one or more segments, for example `docs/*.md`. `*` never
+  crosses a `/`.
+- `DIR/**` for `DIR` itself and everything under it, where `DIR` is an exact path
+  without `*`.
+
+`**` has a meaning only as that trailing `/**`. An entry with `**` in any other
+place, for example `docs/**/guide.md` or `**`, is an unusable input, exit 2:
+`policy_ordinary_paths_invalid: <entry> ...`. Earlier releases accepted such an
+entry and read each `**` like `*`. To keep that meaning, write `*`. An entry with
+`*` before the trailing `/**`, for example `docs/*/**`, is refused in the same way.
+Earlier releases read that `*` as a plain character, so the entry matched no
+ordinary path.
+
 A renamed file is judged on its old path and on its new path. When the forge
 returns a rename without its old path, `merge` reports that pull request as not
 eligible, with the reason `invalid_changed_path`. So it does for a changed file
@@ -161,6 +177,37 @@ could be a rename that names no old path.
 
 Changing the policy file is a human decision in a consumer repository: it is a
 sensitive path, and so are the workflows that read it.
+
+## Check runs with one name
+
+This section is about GitHub. For Forgejo, see [Forgejo](#forgejo).
+
+Several workflows can have a job with the same name. The gate reads the runs of
+that name on the exact head as follows:
+
+- **One workflow.** Its newest run counts. A re-run of failed jobs, a new run
+  after a reopen and a run by `workflow_dispatch` each replace the older run.
+- **Different workflows.** Each workflow is separate evidence. A required name
+  needs `success` from every workflow that has a run of it: a run that was
+  skipped in one workflow is not enough, although another workflow passed. Any
+  other name must be `success`, `neutral` or `skipped` in every workflow.
+- **Unknown workflow.** No run of another check suite replaces such a run, so an
+  older red run still refuses.
+- **Another app**, for example code scanning. Its newest run of a name counts.
+
+The refusals are `required_check_not_success` and `additional_check_not_green`.
+
+A check run does not name its workflow. When runs of one name from GitHub
+Actions are in more than one check suite and one of them is not `success`, the
+gate also reads the workflow runs of the head (`actions/runs?head_sha=`). That
+read is why `examples/merge.yml` grants `actions: read`. Only the workflow that
+merges needs the grant: a review only asks whether a required check has a run at
+all, and the workflow does not change that answer. A public repository answers
+this read even without a login. A private repository is expected to need the
+grant; this was not tested. When the
+read fails, the workflow is unknown and the gate fails closed for that head: a
+newer green run does not replace an older red or cancelled one, so recovery by a
+reopen or a dispatch does not work. A re-run of the failed jobs still does.
 
 ## App approval
 
@@ -440,8 +487,9 @@ Limits of this release:
   head does is left out, also when a deleted account wrote it. The job decides
   that check.
 - Jobs of two runs for one head that have one name are one check. On GitHub the
-  newest check run of a name counts. On Forgejo a failed job of the older run
-  keeps the check red although a newer run passed: re-run the failed job.
+  newest run of a workflow replaces its older run. On Forgejo a failed job of
+  the older run keeps the check red although a newer run passed: re-run the
+  failed job.
 - `mergeable` shows a conflict, but not a block by Forgejo's own branch
   protection. When branch protection blocks a pull request that the gate finds
   eligible, the merge fails with `forgejo_api_failed`, exit 1.
