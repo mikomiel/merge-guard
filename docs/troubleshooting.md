@@ -1,5 +1,8 @@
 # Troubleshooting
 
+[Reason codes](reasons.md) lists every refusal code with its next action. This page
+explains the cases that need more.
+
 ## The pull request is `BLOCKED` and a required check never ran
 
 **Symptom.** The roll-up carries the gate's `review` status and no run of the
@@ -14,10 +17,9 @@ running keeps its own `checks` context and the `required_check_not_success`
 refusal; only a missing run produces this state.
 
 **Cause.** `pull_request` workflows fire on `opened`, `synchronize` and
-`reopened`. In the case reported in issue #14 a base merge left the new head with
-no `checks` run while the gate's own workflow did run for it. Why GitHub did not
-dispatch a run for that head is not established from the workflows alone; what is
-established is the consequence, and that a new event fixes it.
+`reopened`. A new head can still have no run of the required check, for example
+after a merge of the base branch, while the gate's own workflow did run for it. A
+new event fixes it.
 
 **Recovery.** Close the pull request and reopen it, or push any commit to the
 branch. Either makes GitHub dispatch a new event for the head, so both required
@@ -29,11 +31,10 @@ recover with a command instead:
 `gh workflow run <ci-workflow>.yml --ref <pr-branch>`
 
 A dispatch restores only the required checks that the dispatched workflow
-produces. In this repository that is not the full set: `dependency-review` runs
-only on `pull_request`, so a dispatch of `checks.yml` leaves it skipped and the
-gate still refuses. This repository therefore recovers by reopening or pushing.
-A dispatch also works only for a same-repository branch; close/reopen is the
-fork-safe fallback.
+produces. A required check that runs only on `pull_request`, for example a
+`dependency-review` job, stays without a run, and the gate still refuses: recover
+by reopening or pushing. A dispatch also works only for a same-repository branch;
+close/reopen is the fork-safe fallback.
 
 Re-running an older workflow run is **not** a recovery. A re-run acts on that
 run's own SHA, so it produces no evidence for the new head.
@@ -44,10 +45,11 @@ Read the status description. `approved_at_head` means a qualifying approval is a
 this head. `current_head_approval_required` means none is, and two causes are
 worth checking:
 
-- **The approval is at an earlier commit.** This repository sets
-  `carry_unchanged_diff = false` in `.github/merge-guard.toml`, so an approval of
-  an earlier head never carries — not after a base update, and not after a commit
-  that leaves the patch identical. Every head needs its own approval.
+- **The approval is at an earlier commit.** With
+  `carry_unchanged_diff = false` an approval of an earlier head never carries: not
+  after a base update, and not after a commit that leaves the patch identical.
+  When the key is `true` or absent, it carries only while the patch of the pull
+  request is identical.
 - **The approving identity does not qualify.** Only the configured reviewer, or a
   user the API reports as write, maintain or admin, counts by default. With
   `require_app_approval` enabled, only the configured App can approve. A
@@ -81,9 +83,7 @@ gets one of these reasons: it keeps `current_head_approval_required`.
 | `reviewed_head_edited` | The review was edited after it was submitted, by anyone, the reviewer included. The gate does not read the body of an edited review | Do not repair the old review. Submit a new approval of the head with the line |
 
 A new approval replaces the old one: only the latest decisive review of a person
-counts. Do not try to repair a submitted review. In the forge test that this rule
-rests on, the edit time stayed set after the old text was restored and after a
-revision was deleted.
+counts. Do not try to repair a submitted review: the edit time stays set.
 
 When a verified maintainer's approval counts, it needs the line too.
 The merger also needs the configured reviewer's own approval with the line.
@@ -135,10 +135,9 @@ Check, in this order:
    does not replace an older red one after you raise the pin, check that the workflow
    that merges grants `actions: read`.
 2. **The ordinary-path allowlist.** The automation merges only paths listed under
-   `[paths].ordinary` — here `README.md`, `CHANGELOG.md` and `docs/**`. Anything
-   else, including this repository's own `scripts/` and `tests/`, is refused by
-   the merge decision itself: a person reviews it and a person merges it. That is
-   the rule, not a stuck queue, and no amount of approval changes it.
+   `[paths].ordinary`. Anything else is refused by the merge decision itself, as
+   `sensitive_paths`: a person reviews it and a person merges it. That is the
+   rule, not a stuck queue, and no amount of approval changes it.
 3. **The base branch.** Protection is `strict`, so a head whose base has moved is
    refused until the branch is updated; the automation re-reads the exact head
    before merging.
