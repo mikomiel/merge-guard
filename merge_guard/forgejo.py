@@ -231,9 +231,13 @@ class Forgejo:
             exc.close()
             raise ApiError("forgejo_api_failed", exc.code) from exc
         except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
-            raise ApiError("forgejo_transport_unavailable") from exc
-        if not 200 <= status < 300 or len(raw) > MAX_RESPONSE_BYTES:
-            raise ApiError("forgejo_api_failed")
+            timeout = isinstance(getattr(exc, "reason", exc), TimeoutError)
+            raise ApiError("forgejo_transport_unavailable",
+                           error_class="timeout" if timeout else "no_status") from exc
+        if not 200 <= status < 300:
+            raise ApiError("forgejo_api_failed", status)
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise ApiError("forgejo_api_failed", error_class="too_large")
         if not raw.strip():
             return headers, None
         try:
@@ -606,7 +610,7 @@ class Forgejo:
         try:
             after = self.pull(number)
         except ApiError as exc:
-            raise MergeLanded(str(exc)) from exc
+            raise MergeLanded(str(exc), exc.status, exc.error_class) from exc
         if not isinstance(after, dict):
             raise MergeLanded("merge_postcondition_unproven")
         if (after.get("merged") is not True

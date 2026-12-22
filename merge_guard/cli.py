@@ -85,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"merge_guard_refused: {exc}", file=sys.stderr)
         return EXIT_UNUSABLE
 
-    def envelope(result: object, **extra: str) -> str:
+    def envelope(result: object, **extra: object) -> str:
         return json.dumps({"mode": args.mode, "apply": args.apply, "result": result, **extra},
                           sort_keys=True)
 
@@ -98,8 +98,11 @@ def main(argv: list[str] | None = None) -> int:
             result = run_review(api, policy, False, None)
     except (ApiError, mg.Unusable) as exc:
         if isinstance(exc, MergeRunFailed):
-            print(envelope(exc.decisions, error=str(exc)))
+            print(envelope(exc.decisions, error=str(exc), **exc.detail))
         print(f"merge_guard_refused: {exc}", file=sys.stderr)
+        if isinstance(exc, ApiError) and exc.detail:
+            print("merge_guard_detail:", *(f"{name}={value}" for name, value
+                                           in exc.detail.items()), file=sys.stderr)
         return EXIT_OPERATIONAL
     print(envelope(result))
     return EXIT_OK

@@ -71,11 +71,13 @@ stdout is one JSON object on a completed run:
 Two exceptions: `--version` and `--help` print text, and a refusal prints no
 stdout object — the refusal line goes to stderr. A `merge` run that fails after it
 made its decisions exits 1 and prints both: the refusal, and the object with every
-decision and one more key, `error`, which holds the code of the refusal.
+decision and one more key, `error`, which holds the code of the refusal, with its
+[detail](#detail-of-a-failed-request). An explicit request prints that object only when
+the merge call failed: after a failed read it prints the refusal alone.
 
 - `status` and `review` return `result.heads`: a map from head SHA to a
   `[state, reason]` pair.
-- `merge` returns a list of `{number, head, eligible, merged, reason?, merge_error?, merge_unproven?, issues_closed?, issues_unclosed?, issues_unread?}`.
+- `merge` returns a list of `{number, head, eligible, merged, reason?, merge_error?, merge_unproven?, error_class?, http_status?, mergeability?, issues_closed?, issues_unclosed?, issues_unread?}`.
   Explicit requests never issue separate writes to close issues. In queue mode,
   after a proven merge the engine asks the forge which issues the pull request
   closes (`closingIssuesReferences`, the forge's own parse of the body) and closes
@@ -88,7 +90,8 @@ decision and one more key, `error`, which holds the code of the refusal.
 - `apply` is the flag the run used. `status` always reports `false`.
 
 Refusals go to stderr, one line each: `merge_guard_refused: <code>` for an
-unusable input or a failed operation, and `write_refused_outside_trusted_workflow`
+unusable input or a failed operation (a failed request adds [a second
+line](#detail-of-a-failed-request)), and `write_refused_outside_trusted_workflow`
 for a write attempted outside the trusted context. A write to Forgejo is the
 unusable input `merge_guard_refused: forgejo_write_unsupported`: no context
 makes it, so it is not the trusted-context refusal.
@@ -103,14 +106,15 @@ A failure that belongs to one pull request does not stop the others:
 - `merge` gives that pull request a decision with `eligible: false` and the error
   code as its `reason`, and decides the others. A run that merged one of them, or a
   dry run that found one eligible, exits 0, and its JSON also names each unreadable
-  pull request. Otherwise the run exits 1 with the first error. Every error of an
-  explicit request exits 1.
+  pull request. Otherwise the run exits 1 with the first error. An explicit request
+  exits 1 when any read before the merge call fails.
 - A head that several listed pull requests carry gets no success while one of them
   cannot be read, and `merge` still refuses it with `shared_head`. That includes
   a head that a pull request moved to during the run, when `merge` read that pull
   request again first. It does that only when the review verdict is a success.
 - When the base branch cannot be read, the `merge` run stops. The error code is the
-  `reason` of the pull request that it was deciding.
+  `reason` of the pull request that it was deciding. An explicit request prints no
+  decision then.
 - When the list of pull requests cannot be read, or an entry has no usable head,
   `review --apply` sets every head it knows to `pending` and the run exits 1.
 
@@ -125,7 +129,8 @@ When the forge confirmed the merge and only the read after it failed, the merge
 landed, and the run reports it. After any other error of the merge call the engine
 reads the pull request again:
 
-- It is merged at the expected head: the merge landed, and the run reports it.
+- It is merged at the expected head: the merge landed, and the run reports it with
+  `merged: true` and `merge_error`, and exits 0. This also holds for an explicit request.
 - The forge refused the call (an HTTP 4xx status other than 408) and the pull request
   is not merged: the error code is the `reason`, and the run tries the next one.
 - Anything else, such as a lost answer or a server error, proves nothing: the merge
@@ -137,6 +142,50 @@ A run in which no merge is known to have landed exits 1 with the first error.
 | --- | --- |
 | `merge_error` | The merge landed (`merged` is `true`), but the call, or the read that follows it, failed with this code |
 | `merge_unproven` | `true` when the merge may have landed although `merged` is `false`. Look at the pull request before you act |
+
+## Detail of a failed request
+
+A code such as `github_api_failed` stays the same for every cause. These fields add
+the cause to the decision of a pull request, and to a failed `merge` run next to
+`error`. Every refusal of a failed request also prints them on stderr, in a second
+line: `merge_guard_detail: error_class=http_error http_status=403`. They never hold
+text from the forge.
+
+| Field | Meaning |
+| --- | --- |
+| `error_class` | How the request behind `reason`, `merge_error` or `error` failed. `http_error`: the forge answered with an error status. `timeout`: no answer within the time limit of one request. `no_status`: the request failed and no HTTP status is known, for example without a network. `too_large`: the answer is over the size limit |
+| `http_status` | The HTTP status, with `http_error` only |
+
+When the forge does not answer, one run waits at most about two minutes for such reads.
+After that it does not read the other pull requests, so that the job still has time
+to write the `pending` statuses:
+
+| Code | Where | Meaning |
+| --- | --- | --- |
+| `forge_read_time_exhausted` | `reason` of a decision; after `required_check_unknown:` in a `pending` reason | Not read, because earlier reads of this run used up the time to wait for an answer |
+
+Known limit: when GitHub Actions runs of one name are in several check suites and one
+of them is not a success, the engine also reads the workflow runs. A failure of that
+read has no code and no detail: an older red run then still counts, and the reason is
+`required_check_not_success` or `additional_check_not_green`. Its time does not count
+towards the two minutes.
+
+## A pull request that is not clean
+
+With the reason `mergeability_not_clean`, the decision has one more field:
+
+| `mergeability` | Meaning |
+| --- | --- |
+| `behind` | The head is behind its base branch |
+| `conflict` | The merge has a conflict. Forgejo also reports this before it finished its check |
+| `blocked` | A branch rule blocks the merge |
+| `unstable` | A check or a status that is not required is not green |
+| `not_computed` | The forge has not computed the mergeability yet: `mergeable` is `null`, or the state on GitHub is `unknown` |
+| `other` | Any other state |
+
+A forge computes the mergeability in the background. With `not_computed`, on GitHub and
+on Forgejo, the run waits 5 seconds and reads that pull request once more. It does so
+for at most three pull requests in one run.
 
 ## Writes are trusted-context only
 
