@@ -92,10 +92,13 @@ If only a maintainer's approval qualifies, the gate is green and the merge run r
 
 ## A run fails with `review_edit_state_unusable`
 
-**Symptom.** The `review` or `merge` run exits 1 with
-`merge_guard_refused: review_edit_state_unusable`. With `--apply`, `review` also
-publishes `review_snapshot_unavailable` for the heads it knows, so no head keeps
-an old green.
+**Symptom.** The `review` run exits 1 with
+`merge_guard_refused: review_edit_state_unusable`. With `--apply`, it also
+publishes `review_snapshot_unavailable` for the head of the pull request that it
+could not read, so that head keeps no old green. The other heads get their verdict.
+In a `merge` run the code is the `reason` of that pull request in the JSON output.
+The run exits 1 only when it merged nothing, or, without `--apply`, when no pull
+request is eligible.
 
 **Cause.** With `require_reviewed_head` on, the gate reads the body and the edit
 time of each review from GitHub's GraphQL API. The run fails when that read does
@@ -126,7 +129,11 @@ Check, in this order:
 
 1. **The required checks, on this head.** Every name in `required_checks` needs a
    completed, successful run for the exact head, from the Actions app. A run on an
-   earlier head does not count.
+   earlier head does not count. When several workflows have a job with that name, it
+   must pass in each of them:
+   [Check runs with one name](cli.md#check-runs-with-one-name). If a newer green run
+   does not replace an older red one after you raise the pin, check that the workflow
+   that merges grants `actions: read`.
 2. **The ordinary-path allowlist.** The automation merges only paths listed under
    `[paths].ordinary` — here `README.md`, `CHANGELOG.md` and `docs/**`. Anything
    else, including this repository's own `scripts/` and `tests/`, is refused by

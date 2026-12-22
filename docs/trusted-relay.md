@@ -21,6 +21,9 @@ Dismissal withdraws approval. With `require_reviewed_head` enabled, editing an
 approval makes it unusable. A missing required check leaves the review pending.
 A failed check has its own status and blocks merge even if `review` is green.
 
+A pull request that changes or cannot be read during a run leaves only its own
+heads pending; the others get their verdict
+([cli.md](cli.md#a-pull-request-that-cannot-be-read)).
 A pull request that closes during collection can receive a pending status.
 Once it disappears from the open list, its old commit can retain a historical
 status. The merger checks live open state, refs, approval and checks again.
@@ -32,6 +35,9 @@ status. The merger checks live open state, refs, approval and checks again.
   It also refuses `--apply` unless `GITHUB_REF` is `refs/heads/<policy
   base_branch>`, `GITHUB_REF_PROTECTED` is `true`, and `GITHUB_WORKFLOW_REF`
   names the policy's workflow file at that branch.
+- **The oldest eligible pull request merges first**, and one run lands at most one.
+  A merge that the forge refused does not hold the next one. A merge that may have
+  landed does ([cli.md](cli.md#a-merge-call-that-fails)).
 - **Queue mode runs when the gate publishes.** `merge-guard-merge.yml` is
   triggered by `workflow_run` on `merge-guard review`, and by nothing else
   except the hourly schedule, so one completed gate run yields one merge

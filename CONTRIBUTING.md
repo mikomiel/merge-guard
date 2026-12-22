@@ -19,19 +19,15 @@
 ## Public-content checks before pushing
 
 Use Gitleaks 8.30.1. Verify the archive checksum pinned in
-[checks.yml](.github/workflows/checks.yml). Run these commands from a clean,
-committed task branch in a full clone. The scans cover every Git blob reachable
-from `HEAD` and the commit messages. Review the outgoing diff and messages
+[checks.yml](.github/workflows/checks.yml). Run this command from a clean,
+committed task branch in a full clone. `checks` runs the same script. It covers
+every Git blob, author, commit message and file name reachable from `HEAD`, and
+the names, taggers and messages of all tags. It exits 2 with a message when the
+checkout holds a `.gitleaksignore` file. Review the outgoing diff and messages
 for project-specific identifiers before pushing.
 
 ```bash
-set -euo pipefail
-gitleaks git --redact --no-banner --log-opts='--diff-merges=first-parent HEAD' .
-bash scripts/git_history_blobs.sh | gitleaks stdin --redact --no-banner
-git log HEAD --format=%B | gitleaks stdin --redact --no-banner
-python3 scripts/check_estate_identifiers.py
-bash scripts/git_history_blobs.sh | python3 scripts/check_estate_identifiers.py --stdin
-git log HEAD --format=%B | python3 scripts/check_estate_identifiers.py --stdin
+bash scripts/scan_public_content.sh
 ```
 
 ## Required checks

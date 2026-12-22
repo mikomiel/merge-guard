@@ -1,5 +1,5 @@
 name: release-python
-description: Build the wheel and the sdist, install the wheel in a clean environment and run its command.
+description: Build and upload the wheel and the sdist, then install the wheel in a clean environment and run its command.
 inputs:
   command:
     description: >-
@@ -31,13 +31,10 @@ runs:
         SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
         export SOURCE_DATE_EPOCH
         uv build --no-sources --out-dir "$DIST"
-    # The same way a user installs it: from the built wheel, without the checkout.
-    - name: Install the wheel and run its command
+    - name: Check that the build gave one wheel and one sdist
       shell: bash
-      working-directory: ${{ runner.temp }}
       env:
         DIST: ${{ runner.temp }}/release-python
-        COMMAND: ${{ inputs.command }}
       run: |
         rm -f "$DIST/.gitignore"
         wheels=("$DIST"/*.whl)
@@ -47,8 +44,8 @@ runs:
           echo "::error::release_python_refused: the build must give one wheel and one sdist"
           exit 1
         fi
-        read -ra argv <<< "$COMMAND"
-        uv tool run --isolated --no-config --from "${wheels[0]}" -- "${argv[@]}"
+    # Before the last step, which runs the package and its dependencies: that code must
+    # not be able to change the files that are published.
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
       with:
         name: release-python
@@ -58,3 +55,14 @@ runs:
         if-no-files-found: error
         # A failed attempt can leave its artifact behind, and a name is taken for the whole run.
         overwrite: true
+    # The same way a user installs it: from the built wheel, without the checkout. A
+    # failure fails the job, so a job that needs this one does not publish the files.
+    - name: Install the wheel and run its command
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        DIST: ${{ runner.temp }}/release-python
+        COMMAND: ${{ inputs.command }}
+      run: |
+        read -ra argv <<< "$COMMAND"
+        uv tool run --isolated --no-config --from "$DIST"/*.whl -- "${argv[@]}"
