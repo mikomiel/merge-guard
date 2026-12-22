@@ -129,9 +129,19 @@ if [ "$3" = inspect ] && [ -e tagged ]; then echo sha256:{'c' * 64}; exit; fi
     assert f"release_image_refused: ghcr.io/o/r:1.0.0 names sha256:{'c' * 64}, not" in result.stdout
 
 
-@pytest.mark.parametrize("command", ["create", "inspect"])
-def test_a_tag_that_the_registry_does_not_confirm_is_refused(tmp_path, command):
-    docker = f'if [ "$3" = {command} ]; then exit 1; fi\n{ENGINE}'
+@pytest.mark.parametrize(
+    ("fails", "refusal"),
+    [
+        ('[ "$3" = create ]', "did not accept the tags of ghcr.io/o/r@"),
+        ('[ "$3" = inspect ]', "cannot say after the push whether ghcr.io/o/r:1.0.0 exists"),
+        ('[ "$3" = inspect ] && [ -e tagged ]', "cannot say what ghcr.io/o/r:1.0.0 names"),
+    ],
+    ids=["create", "inspect before create", "inspect after create"],
+)
+def test_a_tag_that_the_registry_does_not_confirm_is_refused(tmp_path, fails, refusal):
+    docker = f"""if {fails}; then exit 1; fi
+if [ "$3" = create ]; then touch tagged; fi
+{ENGINE}"""
     result, _, _ = _run(tmp_path, "publish", docker, LATEST="true", **IMAGE)
     assert result.returncode == 1
-    assert "::error::release_image_refused: the registry" in result.stdout
+    assert f"::error::release_image_refused: the registry {refusal}" in result.stdout

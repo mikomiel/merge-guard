@@ -210,6 +210,21 @@ def test_a_review_run_stops_reading_a_silent_forge_and_still_writes_every_pendin
     assert verdicts(fake) == dict.fromkeys(HEADS.values(), UNAVAILABLE)
 
 
+def test_a_review_run_names_the_heads_whose_checks_it_did_not_read(monkeypatch):
+    fake = Silent(HEADS, {}, monkeypatch)
+
+    def check_runs(sha):
+        fake.clock += 30
+        raise TIMEOUT
+
+    fake.check_runs = check_runs
+    runner.run_review(fake, policy(), apply=True, event_head=None)
+    reasons = ["github_transport_unavailable"] * 4 + ["forge_read_time_exhausted"] * 3
+    assert verdicts(fake) == {
+        head: ("pending", f"required_check_unknown: {reason}")
+        for head, reason in zip(HEADS.values(), reasons, strict=True)}
+
+
 def test_a_merge_run_names_the_pull_requests_that_it_did_not_read(monkeypatch):
     fake = Silent(HEADS, HEADS, monkeypatch)
     with pytest.raises(runner.MergeRunFailed, match="^github_transport_unavailable$") as caught:
