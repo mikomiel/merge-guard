@@ -10,7 +10,7 @@ example `merge_error` and `merge_unproven`.
 | Place | What you see |
 | --- | --- |
 | Status | The description of the `review` status, and `result.heads` of a `status` or `review` run |
-| Decision | `reason` of a pull request in the output of a `merge` or `batch` run. A review verdict other than success is also the reason there |
+| Decision | `reason` of a pull request in the output of a `merge` or `batch` run, and each blocker of `explain`. A review verdict other than success is also the reason there |
 | Refusal | `merge_guard_refused: <code>` on stderr. Exit 1 is a failed operation, exit 2 is an unusable input |
 
 A refusal of a failed request has a second line, `merge_guard_detail:`, with the
@@ -46,7 +46,7 @@ A status `success` is not in this table.
 | `refs_changed` | Decision | The head or the base moved during the run, or the pull request does not name the tip of the base branch | Run again. If it repeats, update the branch from the base branch |
 | `pull_not_ready` | Decision | The pull request is a draft, is not open or does not target the base branch | Mark it ready, reopen it or change its base |
 | `mergeability_not_clean` | Decision | The forge does not report the pull request as cleanly mergeable: a conflict, a branch behind its base, branch protection, or no answer yet | Resolve conflicts, update the branch or satisfy the protection rule. If the forge had no answer yet, run again. The decision names the state: see [a pull request that is not clean](cli.md#a-pull-request-that-is-not-clean) |
-| `required_check_run_missing` | Decision | A required check has no run for this head | The same as for `required_check_missing` |
+| `required_check_run_missing` | Decision | A required check has no run for this head | Check that the name is the job name. Then close and reopen the pull request. See [troubleshooting](troubleshooting.md#the-pull-request-is-blocked-and-a-required-check-never-ran) |
 | `required_check_not_success` | Decision | A run of a required check is not a completed success. Each workflow with that job name must pass | Wait, or fix and re-run the failed job. See [check runs with one name](cli.md#check-runs-with-one-name) |
 | `additional_check_not_green` | Decision | Another check run is unfinished or failed | Wait for it, or fix it |
 | `review_status_not_success` | Decision | The head has no successful gate status | Run the review workflow and read its verdict |
@@ -80,9 +80,9 @@ These appear as a decision, a refusal with exit 1, or inside
 | `invalid_review_snapshot`, `invalid_maintainer_set`, `invalid_carried_set`, `invalid_pull_snapshot`, `invalid_pull_scope` | The verdict functions got input that they cannot use | From the action, report a bug. From your own code, check the arguments |
 | `maintainer_identity_unusable` | A reviewer's login cannot be used in an API path | A person merges that pull request |
 | `maintainer_permission_unproven` | The permission answer does not name the same user | Run again |
-| `forgejo_review_list_incomplete` | Forgejo counts a review that it does not return, usually a pending one of another account | See [the Forgejo limits](cli.md#forgejo) |
+| `forgejo_review_list_incomplete` | Forgejo counts a review that it does not return, usually a pending one of another account | Ask the author of the pending review to submit or delete it. See [the Forgejo limits](cli.md#forgejo) |
 | `forgejo_files_head_mismatch` | Forgejo has not yet listed the files of the new head | Run again |
-| `review_edit_state_unusable` | The body and edit time of the reviews could not be read | See [troubleshooting](troubleshooting.md#a-run-fails-with-review_edit_state_unusable) |
+| `review_edit_state_unusable` | The body and edit time of the reviews could not be read | Run again. If it repeats, check that the token has `pull-requests: read`. See [troubleshooting](troubleshooting.md#a-run-fails-with-review_edit_state_unusable) |
 | `review_publication_incomplete` | A status could not be written, so no success was published | Check `statuses: write`, then run again |
 | `merge_not_confirmed`, `merge_postcondition_unproven` | The forge did not prove that the pull request is merged at this head | Look at the pull request before you act |
 | `forgejo_status_not_confirmed`, `comment_not_confirmed`, `issue_close_unproven` | The forge did not confirm a write | Check the write in the forge and the scopes of the token |
@@ -117,6 +117,7 @@ cannot be read or is not TOML gives the error text in place of a code.
 | `write_refused_outside_trusted_workflow` | `--apply` ran outside the trusted context. It has no `merge_guard_refused:` prefix | Run without `--apply`, or from the workflow that the policy names, on the protected base branch. See [writes](cli.md#writes-are-trusted-context-only) |
 | `status_is_read_only` | `status` got `--apply` | Remove `--apply`. To write statuses, use `review --apply` |
 | `batch_is_read_only` | `batch` got `--apply` | Remove `--apply`. To merge, use `merge --apply` |
+| `explain_is_read_only` | `explain` got `--apply` | Remove `--apply`. To merge, use `merge --apply` |
 | `forgejo_write_unsupported` | A write to Forgejo | Remove `--apply` |
 | `policy_not_utf8` | The policy file is not UTF-8 | Save it as UTF-8 |
 | `policy_not_a_table`, `policy_missing_field` | The file is not a table, or a required field is absent | Compare it with `examples/merge-guard.toml` |
