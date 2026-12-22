@@ -18,6 +18,10 @@ STEPS = yaml.safe_load(ACTION.read_text(encoding="utf-8"))["runs"]["steps"]
 DIGEST = "sha256:" + "b" * 64
 IMAGE = {"IMAGE": "ghcr.io/o/r", "VERSION": "1.0.0", "DIGEST": DIGEST}
 INSPECT = f'if [ "$3" = inspect ]; then echo {DIGEST}; fi'
+# Like the engine of the runner, this one holds one platform of a digest and refuses the next.
+ENGINE = f"""{INSPECT}
+if [ "$1" = pull ]; then [ ! -e held ] || exit 1; touch held; fi
+if [ "$2" = rm ]; then rm held; fi"""
 
 
 def test_latest_is_decided_after_the_build():
@@ -66,14 +70,14 @@ def test_only_an_absent_version_is_built(tmp_path, docker, code, output):
 
 @pytest.mark.parametrize("latest", ["true", "false"])
 def test_the_tags_name_the_checked_digest(tmp_path, latest):
-    result, _, calls = _run(tmp_path, "publish", INSPECT, LATEST=latest, **IMAGE)
+    result, _, calls = _run(tmp_path, "publish", ENGINE, LATEST=latest, **IMAGE)
     assert result.returncode == 0, result.stdout + result.stderr
     (create,) = [call for call in calls if "imagetools create" in call]
     assert ("--tag ghcr.io/o/r:latest" in create) is (latest == "true")
     assert create.endswith(f"ghcr.io/o/r@{DIGEST}")
     # Every check comes before the first tag.
     assert [call.split()[0:2] for call in calls[: calls.index(create)]] == [
-        ["gh", "attestation"], ["docker", "pull"], ["docker", "pull"]]
+        ["gh", "attestation"], *[["docker", "pull"], ["docker", "image"]] * 2]
 
 
 @pytest.mark.parametrize(

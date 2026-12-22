@@ -10,11 +10,11 @@ classifier and the check profile it selects — and the rest of the gate follows
 
 ## Status
 
-Pre-release. `v0.0.2` is current: it carries the approval rule — an approval
-counts only if the review could have seen the head — and the [release
-notes](https://github.com/mikomiel/merge-guard/releases/tag/v0.0.2) state what
-that still does not prove. `v0.0.1` released the change classifier as one
-standard-library file. There is no package and no container image.
+Pre-release. The [latest
+release](https://github.com/mikomiel/merge-guard/releases/latest) is current. An
+approval counts only if the review could have seen the head, and the [v0.0.2 release
+notes](https://github.com/mikomiel/merge-guard/releases/tag/v0.0.2) state what that
+still does not prove. There is no package and no container image.
 
 The composite action is installable today and pinned by commit SHA — see [Use it
 in a repository](#use-it-in-a-repository). This repository runs that same gate on
@@ -86,6 +86,15 @@ from, so a caller that relied on that now sees the refusal and supplies its own
 file ([docs/pin-bump.md](docs/pin-bump.md#bumping) has the steps).
 [docs/classifier-rules.md](docs/classifier-rules.md) documents the format and
 every refusal reason, with a worked example in `examples/classifier-rules.toml`.
+
+## Publish a release
+
+The repository also ships four composite actions that publish a release from a tag: a
+Python package, a container image and the files of the GitHub Release. They bind the
+published bytes to the tagged commit, as the gate binds a merge to the reviewed one.
+Start from [`examples/release.yml`](examples/release.yml);
+[docs/release-actions.md](docs/release-actions.md) has the setup, the refusals and the
+recovery.
 
 ## Carried approvals
 

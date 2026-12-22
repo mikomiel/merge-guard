@@ -32,3 +32,5 @@ jobs:
       contents: write
     steps:
       - uses: $/actions/release-finalize
+        with:
+          files: "false"

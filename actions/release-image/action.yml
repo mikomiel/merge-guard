@@ -109,6 +109,8 @@ runs:
         for platform in linux/amd64 linux/arm64; do
           DOCKER_CONFIG="$anonymous" docker pull --quiet --platform "$platform" "$IMAGE@$DIGEST" ||
             refuse "$platform cannot be pulled without an account. Make the package public in its settings and run the failed jobs again"
+          # Docker keeps one platform for a digest and refuses the pull of the next one.
+          docker image rm "$IMAGE@$DIGEST" >/dev/null || refuse "the pulled $platform image cannot be removed"
         done
         tags=(--tag "$IMAGE:$VERSION")
         if [ "$LATEST" = true ]; then tags+=(--tag "$IMAGE:latest"); fi
