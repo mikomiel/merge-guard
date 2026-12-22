@@ -157,7 +157,8 @@ the default squash message have no effect on it.
   a code block. All other text stays, for example `Closes #3`, a footer such as
   `BREAKING CHANGE:`, and an HTML comment. The messages of the commits on the branch
   are not used.
-- For an empty description the gate sends an empty message.
+- For an empty description the gate sends an empty message. What GitHub writes then was
+  not tested.
 - A long description is sent whole. When GitHub refuses it, that is
   [a merge call that fails](#a-merge-call-that-fails). The output never holds the text.
 - The text comes from the read that the decision used. A later edit has no effect.
