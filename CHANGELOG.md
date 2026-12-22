@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.0](https://github.com/mikomiel/merge-guard/compare/v0.6.0...v0.7.0) (2026-12-22)
+
+
+### Features
+
+* **cli:** explain why a pull request does not merge ([#127](https://github.com/mikomiel/merge-guard/issues/127)) ([b1f4f9b](https://github.com/mikomiel/merge-guard/commit/b1f4f9b633dd7a4b2166a33a41cdd203d496deac)), refs [#101](https://github.com/mikomiel/merge-guard/issues/101)
+* **cli:** show which pull requests could land as one batch ([#122](https://github.com/mikomiel/merge-guard/issues/122)) ([d69b295](https://github.com/mikomiel/merge-guard/commit/d69b2958c0aa1371d97ae88bc3ae95bd8c00fbd9)), refs [#102](https://github.com/mikomiel/merge-guard/issues/102)
+
 ## [0.6.0](https://github.com/mikomiel/merge-guard/compare/v0.5.0...v0.6.0) (2026-12-22)
 
 

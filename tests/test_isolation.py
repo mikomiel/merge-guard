@@ -59,10 +59,14 @@ UNREADABLE = [
     (("pull", 1, ERROR), "github_api_failed"),
     (("pull", 1, None), "github_pull_unreadable"),
     (("pull", 1, {"state": "open"}), "github_pull_scope_unusable"),
+    (("pull", 1, {**pull(1, state="closed"), "number": None}), "github_pull_scope_unusable"),
+    (("pull", 1, pull(9, "9" * 40)), "github_pull_number_mismatch"),
+    (("pull", 1, pull(9, "9" * 40, state="closed")), "github_pull_number_mismatch"),
     (("reviews", 1, ERROR), "github_api_failed"),
     (("reviews", 1, UNUSABLE), "unknown_review_state"),
     (("pull", 2, ERROR), "github_api_failed"),
     (("pull", 2, None), "github_pull_unreadable"),
+    (("pull", 2, pull(9, OTHER)), "github_pull_number_mismatch"),
 ]
 
 
@@ -159,7 +163,7 @@ def test_an_unusable_listing_still_holds_every_known_head(listing):
 
 @pytest.mark.parametrize("apply", [True, False])
 @pytest.mark.parametrize(("broken", "error"), [
-    *UNREADABLE[:-1], (("reviews", 2, ERROR), "github_api_failed"),
+    *UNREADABLE[:-2], (("reviews", 2, ERROR), "github_api_failed"),
     (("reviews", 2, [{**review(), "user": None}]), "review_user_unusable"),
     (("pull", 2, pull(1, "9" * 40)), "refs_changed"),
     (("pull", 2, pull(1, HEAD, mergeable=False)), "mergeability_not_clean")])

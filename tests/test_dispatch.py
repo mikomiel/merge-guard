@@ -223,6 +223,13 @@ def test_read_failure_and_veto_after_collection(job):
     assert not job.merged
 
 
+def test_an_answer_for_another_pull_request_keeps_the_code_of_a_request(job):
+    job.pull = lambda number: {**job.prs[1], "number": 9}
+    with pytest.raises(ApiError, match="^request_target_changed$"):
+        run(job)
+    assert not job.merged
+
+
 def test_last_read_and_uncertain_write(job):
     heads = iter([BASE, OTHER])
     job.branch_head = lambda branch: next(heads)

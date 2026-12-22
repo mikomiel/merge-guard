@@ -113,6 +113,10 @@ def test_a_merge_that_landed_behind_an_error_is_reported_and_is_the_only_one(err
     (REFUSED, runner.ApiError("github_api_failed")),
     (REFUSED, None),
     (REFUSED, merged_pull(1, "9" * 40)),
+    # Another pull request, or one without a number: the answer proves nothing.
+    (REFUSED, {**pull(9, HEAD), "merged": False}),
+    (REFUSED, {**pull(None, HEAD), "merged": False}),
+    (REFUSED, merged_pull(None, HEAD)),
 ])
 def test_a_merge_that_may_have_landed_stops_the_run(error, after):
     fake = Merging({1: HEAD, 2: OTHER}, {1: (error, after)})
