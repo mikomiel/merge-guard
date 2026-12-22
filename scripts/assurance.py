@@ -148,6 +148,14 @@ class RulesRequired(RulesUnusable):
     """
 
 
+class PathQuoted(ValueError):
+    """A changed path starts with ``"``: Git printed it in quoted form.
+
+    No rule would match the quoted text. The message is ``path_quoted: `` and the
+    path.
+    """
+
+
 #: Every field a rule file accepts, by section. An unknown field is a refusal, not
 #: a warning: a typo would otherwise silently change which paths escalate. ``rule``
 #: is an array of tables (``[[rule]]``); the other two sections are plain tables.
@@ -191,13 +199,21 @@ class Rules:
     model_fields: frozenset[str]
 
 
-def _entries(value: Any, where: str, *, anchored: bool) -> tuple[str, ...]:
-    """A list of literal strings; an *anchored* entry is a repository-relative path.
+#: The segments of an entry that a path holds whole, by what the entry is matched
+#: against. A prefix may stop inside its last segment and a suffix may start inside
+#: its first, so the prefix ``a/.`` selects ``a/.ci``.
+_WHOLE_SEGMENTS = {"path": slice(None), "prefix": slice(None, -1), "suffix": slice(1, None)}
+
+
+def _entries(value: Any, where: str, *, kind: str | None) -> tuple[str, ...]:
+    """A list of literal strings; *kind* is ``path``, ``prefix``, ``suffix`` or, for
+    names that are not paths, ``None``.
 
     An entry that is almost certainly a mistake -- empty (an empty prefix matches
     every path and an empty exemption exempts every path), padded, a glob, a
-    backslash, or (anchored) absolute or ``./``-relative -- is refused instead of
-    silently misfiring.
+    backslash, a ``path`` or ``prefix`` that is absolute or ``./``-relative, or
+    one with an empty, ``.`` or ``..`` segment that no path holds -- is refused
+    instead of silently misfiring.
     """
 
     if not isinstance(value, list):
@@ -211,7 +227,8 @@ def _entries(value: Any, where: str, *, anchored: bool) -> tuple[str, ...]:
             or _GLOB_CHARACTERS.search(entry)
             or "\\" in entry
             or "\0" in entry
-            or (anchored and entry.startswith(("/", "./")))
+            or (kind in ("path", "prefix") and entry.startswith(("/", "./")))
+            or (kind and {"", ".", ".."}.intersection(entry.split("/")[_WHOLE_SEGMENTS[kind]]))
         ):
             raise RulesUnusable(f"rules_entry_invalid: {where}[{index}]")
     return tuple(value)
@@ -316,8 +333,8 @@ def _path_rule(index: int, item: Any, seen: set[str]) -> PathRule:
     seen.add(rule_id)
     if item["class"] != _PATH_RULE_CLASS:
         raise RulesUnusable(f"rules_class_invalid: {where}.class")
-    exact = _entries(item.get("exact", []), f"{where}.exact", anchored=True)
-    prefixes = _entries(item.get("prefixes", []), f"{where}.prefixes", anchored=True)
+    exact = _entries(item.get("exact", []), f"{where}.exact", kind="path")
+    prefixes = _entries(item.get("prefixes", []), f"{where}.prefixes", kind="prefix")
     if not exact and not prefixes:
         # A rule that selects nothing never fires: a hole, not a policy.
         raise RulesUnusable(f"rules_missing_field: {where}.exact or {where}.prefixes")
@@ -325,8 +342,8 @@ def _path_rule(index: int, item: Any, seen: set[str]) -> PathRule:
         rule_id,
         frozenset(exact),
         prefixes,
-        _entries(item.get("exempt_prefixes", []), f"{where}.exempt_prefixes", anchored=True),
-        _entries(item.get("exempt_suffixes", []), f"{where}.exempt_suffixes", anchored=False),
+        _entries(item.get("exempt_prefixes", []), f"{where}.exempt_prefixes", kind="prefix"),
+        _entries(item.get("exempt_suffixes", []), f"{where}.exempt_suffixes", kind="suffix"),
     )
 
 
@@ -357,10 +374,10 @@ def validate_rules(data: Any) -> Rules:
     doc_only, model = data["doc_only"], data["model_definition"]
     return Rules(
         path_rules,
-        _entries(doc_only.get("suffixes", []), "doc_only.suffixes", anchored=False),
-        _entries(doc_only.get("prefixes", []), "doc_only.prefixes", anchored=True),
-        frozenset(_entries(model.get("files", []), "model_definition.files", anchored=True)),
-        frozenset(_entries(model.get("fields", []), "model_definition.fields", anchored=False)),
+        _entries(doc_only.get("suffixes", []), "doc_only.suffixes", kind="suffix"),
+        _entries(doc_only.get("prefixes", []), "doc_only.prefixes", kind="prefix"),
+        frozenset(_entries(model.get("files", []), "model_definition.files", kind="path")),
+        frozenset(_entries(model.get("fields", []), "model_definition.fields", kind=None)),
     )
 
 
@@ -390,8 +407,8 @@ def load_rules(path: str | os.PathLike[str]) -> Rules:
     return validate_rules(data)
 
 
-def _refuse(reason: RulesUnusable) -> int:
-    """Print the stable refusal line for a rule set that cannot be used; return 2."""
+def _refuse(reason: RulesUnusable | PathQuoted) -> int:
+    """Print the stable refusal line for a rule set or a path; return 2."""
 
     print(f"merge_guard_refused: {reason}", file=sys.stderr)
     return 2
@@ -416,6 +433,16 @@ def _require(rules: Rules | None) -> Rules:
     if rules is None:
         raise RulesRequired(_RULES_REQUIRED)
     return rules
+
+
+def _unquoted(paths: Iterable[str]) -> list[str]:
+    """*paths* as a list, or :class:`PathQuoted` naming the first quoted one in order."""
+
+    listed = list(paths)
+    quoted = sorted(path for path in listed if path.startswith('"'))
+    if quoted:
+        raise PathQuoted(f"path_quoted: {_refusal_text(quoted[0])}")
+    return listed
 
 
 _CLASS_STRENGTH = {"C3": 0, "C2": 1, "C1": 2}
@@ -474,13 +501,14 @@ def c1_path_rules_by_path(
     ``python3 -I assurance.py --rules FILE`` and never copies the rule lists.
 
     *rules* is the rule set to match against. It is required: an omitted or
-    ``None`` *rules* raises :class:`RulesRequired`.
+    ``None`` *rules* raises :class:`RulesRequired`. A quoted path raises
+    :class:`PathQuoted`.
     """
 
     rules = _require(rules)
     return [
         (rule, path)
-        for path in changed_paths
+        for path in _unquoted(changed_paths)
         for rule in sorted(_matched_path_rules([path], rules))
     ]
 
@@ -496,6 +524,7 @@ def main(stdin: Iterable[str], argv: Sequence[str] = ()) -> int:
     "no path matched" only when the status is 0: the paths are never classified
     against a weaker rule set than the one asked for, and never against one that
     was not asked for. Any other *argv* prints the usage line and returns 2.
+    A quoted path is refused the same way (``path_quoted``), with no rows at all.
     """
 
     if not argv:
@@ -508,7 +537,11 @@ def main(stdin: Iterable[str], argv: Sequence[str] = ()) -> int:
     except RulesUnusable as exc:
         return _refuse(exc)
     paths = [line.strip() for line in stdin if line.strip()]
-    for rule, path in c1_path_rules_by_path(paths, rules=rules):
+    try:
+        rows = c1_path_rules_by_path(paths, rules=rules)
+    except PathQuoted as exc:
+        return _refuse(exc)
+    for rule, path in rows:
         print(f"{rule}\t{path}")
     return 0
 
@@ -532,10 +565,10 @@ def _diff_shape_is_contradictory(
             continue
         if not line.startswith(":"):
             return True  # unparseable -- conservative: treat as contradictory
-        header, _, _path = line[1:].partition("\t")
+        header, tab, path = line[1:].partition("\t")
         fields = header.split(" ")
-        if len(fields) < 5:
-            return True
+        if not tab or not path or len(fields) != 5:
+            return True  # unparseable -- a raw record is five fields, a tab, a path
         old_mode, new_mode = fields[0], fields[1]
         if old_mode == "120000" or new_mode == "120000":
             return True  # symlink
@@ -551,6 +584,8 @@ def _diff_shape_is_contradictory(
         added, deleted, _path = fields
         if added == "-" or deleted == "-":
             return True  # binary file
+        if not all(re.fullmatch(r"[0-9]+", count) for count in (added, deleted)):
+            return True  # unparseable -- a count is "-" or ASCII digits
 
     return False
 
@@ -603,12 +638,14 @@ def classify_change(
 
     *rules* is the rule set to classify against. It is required, even when
     *changed_paths* is ``None``: an omitted or ``None`` *rules* raises
-    :class:`RulesRequired` before anything is classified.
+    :class:`RulesRequired` before anything is classified. A quoted path in
+    *changed_paths* raises :class:`PathQuoted`.
     """
 
     rules = _require(rules)
     if changed_paths is None:
         return ClassificationResult("C1", (_C1_UNKNOWN_CONTRADICTORY,))
+    _unquoted(changed_paths)
 
     matched = _matched_path_rules(changed_paths, rules)
     if _diff_shape_is_contradictory(raw_diff_lines, numstat_lines):
@@ -645,10 +682,12 @@ def assurance_route_for(
     *rules* is the rule set to read the documentation lists from. It is required
     for every class: the route of a C1 or C3 change does not read it, but a call
     that gives none is refused all the same (:class:`RulesRequired`), so a missing
-    rule set shows at once and not at the first C2 change.
+    rule set shows at once and not at the first C2 change. A quoted path raises
+    :class:`PathQuoted` for every class, for the same reason.
     """
 
     rules = _require(rules)
+    _unquoted(changed_paths or ())
     if change_class == "C1":
         return "tests_and_review"
     if change_class == "C3":

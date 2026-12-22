@@ -49,6 +49,28 @@ another rule gave. A file that cannot be used is refused, and so is a call that
 supplies none. Neither classifies as a weaker class, and neither falls back to
 the reference set.
 
+## Listing the changed paths
+
+The classifier takes one repository-relative path per changed file. This command
+prints them as it reads them:
+
+```
+git -c core.quotePath=false diff --no-renames --name-only BASE...HEAD
+```
+
+`--no-renames` lists both names of a renamed file, so a file that moves out of a
+`C1` area still matches. With `core.quotePath` at its default, Git prints a path
+that holds a character outside ASCII in quoted form, such as
+`"caf\303\251.py"`. No rule would match that text, so the classifier refuses a
+path that starts with `"`: the script prints `merge_guard_refused: path_quoted:
+...`, prints no rows for any path and exits 2, and the functions raise
+`PathQuoted`, a subclass of `ValueError`.
+
+`core.quotePath=false` does not stop all quoting. Git still quotes a path that
+holds `"`, a backslash or a control character, such as a tab or a newline. Such a
+change is refused. Rename the file, or handle the refusal as your strongest
+check: the script has no other input form for that path.
+
 ## Supplying a rule file
 
 On the command line:
@@ -57,7 +79,8 @@ On the command line:
 python3 -I scripts/assurance.py --rules FILE < changed-paths
 ```
 
-The script reads one changed path per line from stdin and prints one row for
+The script reads one changed path per line from stdin
+([Listing the changed paths](#listing-the-changed-paths)) and prints one row for
 each rule that each path matches: the rule id, a tab and the path. `--rules FILE`
 is required, and it is the only argument the script accepts. Without it the
 script prints the refusal below, prints no rows and exits 2. Any other argument
@@ -187,7 +210,15 @@ separator. The validator refuses an entry that is almost certainly a mistake:
   that stops before it;
 - a path entry, in `exact`, `prefixes`, `exempt_prefixes`, `doc_only.prefixes` or
   `files`, that starts with `/` or `./`. Paths are relative to the repository
-  root.
+  root;
+- an entry with an empty, `.` or `..` segment that no path can match, as in
+  `a//b` or `a/../b`. In `exact` and `files` every segment counts, so `dir/` is
+  refused there. A prefix may stop inside its last segment, so `dir/` and
+  `dir/.` are accepted. A suffix may start inside its first segment, so `./x` is
+  accepted and a suffix that ends with `/` is refused.
+
+`model_definition.fields` holds names, not paths, so neither path check applies
+to it.
 
 There are no globs. Refusing the entry is safer than a pattern that silently
 matches nothing.
@@ -228,6 +259,7 @@ renamed or reused.
 | `rules_rule_id_duplicate` | An `id` is used twice, or is one of the classifier's own ids. The detail names the id. |
 | `rules_class_invalid` | A rule's `class` is anything other than `"C1"`. |
 | `rules_entry_invalid` | An entry is almost certainly a mistake. See [Entries](#entries). |
+| `path_quoted` | A changed path starts with `"`: Git printed it in quoted form. See [Listing the changed paths](#listing-the-changed-paths). The detail is the path, or `ascii(str(path))` if it holds a control character. With more than one such path, it names the first in sorted order. |
 
 ## A worked example
 

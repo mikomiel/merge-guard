@@ -226,6 +226,15 @@ class ClassifyChangeC1PathRuleTests(unittest.TestCase):
 
 
 class ClassifyChangeDiffShapeTests(unittest.TestCase):
+    def _assert_unparseable(self, raw, numstat=()):
+        """The records alone make the change C1: no path rule matches README.md."""
+        result = assurance.classify_change(
+            frozenset({"README.md"}), raw, numstat, rules=REFERENCE
+        )
+        self.assertEqual(
+            result, assurance.ClassificationResult("C1", ("C1-UNKNOWN-CONTRADICTORY",))
+        )
+
     def test_symlink_mode_triggers_unknown_contradictory(self):
         raw = [":000000 120000 000000 abc1234 A\tsome/symlink"]
         result = assurance.classify_change(frozenset({"some/symlink"}), raw, rules=REFERENCE)
@@ -254,6 +263,18 @@ class ClassifyChangeDiffShapeTests(unittest.TestCase):
             frozenset({"README.md"}), [":100644 100644 M\tREADME.md"], rules=REFERENCE
         )
         self.assertEqual(result.gate_class, "C1")
+
+    def test_raw_record_without_a_tab_is_conservative_c1(self):
+        """Five header fields but no tab, so no path: a record cut short."""
+        self._assert_unparseable([":100644 100644 abc1234 def5678 M"])
+
+    def test_raw_record_with_an_empty_path_is_conservative_c1(self):
+        self._assert_unparseable([":100644 100644 abc1234 def5678 M\t"])
+
+    def test_raw_header_with_more_than_five_fields_is_conservative_c1(self):
+        """A raw header has exactly five fields; a sixth is not a record this
+        check knows how to read, even when the path that follows is intact."""
+        self._assert_unparseable([":100644 100644 abc1234 def5678 M extra\tREADME.md"])
 
     def test_blank_lines_ignored(self):
         result = assurance.classify_change(frozenset({"README.md"}), ["", ""], rules=REFERENCE)
@@ -286,6 +307,30 @@ class ClassifyChangeDiffShapeTests(unittest.TestCase):
         )
         self.assertEqual(result.gate_class, "C1")
         self.assertIn("C1-UNKNOWN-CONTRADICTORY", result.matched_rule_ids)
+
+    def test_numstat_count_that_is_not_a_number_is_conservative_c1(self):
+        """Only ``-`` stands in for a count. Any other count that is not a plain
+        non-negative integer is a malformed record, in either column. The last
+        two pass ``str.isdigit`` but are not the ASCII digits git writes."""
+        raw = [":100644 100644 abc1234 def5678 M\tREADME.md"]
+        for count in ("abc", "", "-1", "+1", "1.5", " 1", "\u00b2", "\u0663"):
+            for numstat in (f"{count}\t1\tREADME.md", f"1\t{count}\tREADME.md"):
+                with self.subTest(numstat=numstat):
+                    self._assert_unparseable(raw, [numstat])
+
+    def test_well_formed_records_are_not_contradictory(self):
+        """What git writes, including a rename (two paths) and zero counts,
+        must stay parseable, or every such change would be C1."""
+        raw = [
+            ":100644 100644 abc1234 def5678 M\tREADME.md",
+            ":100644 100644 abc1234 def5678 R100\tdocs/old.md\tdocs/new.md",
+            ":000000 100644 0000000 def5678 A\tdocs/added.md",
+        ]
+        numstat = ["0\t0\tREADME.md", "12\t3405\tdocs/{old.md => new.md}"]
+        result = assurance.classify_change(
+            frozenset({"README.md"}), raw, numstat, rules=REFERENCE
+        )
+        self.assertEqual(result, assurance.ClassificationResult("C2", ("DEFAULT-C2",)))
 
     def test_no_numstat_supplied_defaults_to_empty(self):
         """The numstat parameter is optional -- callers that never pass it
