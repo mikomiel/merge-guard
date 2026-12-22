@@ -350,7 +350,7 @@ def test_ordinary_is_an_allowlist_and_star_cannot_cross_a_slash():
 
 @pytest.mark.parametrize("pattern", [
     "**", "**/README.md", "docs/**/guide.md", "docs/**.md", "docs**", "docs/***", "docs/**/",
-    "docs/**/**",
+    "docs/**/**", "docs/*/**", "*/**", "docs/v*/**",
 ])
 def test_a_double_star_that_is_not_a_trailing_directory_glob_is_refused(pattern):
     with pytest.raises(mg.Unusable) as refused:
@@ -364,6 +364,12 @@ def test_a_double_star_that_is_not_a_trailing_directory_glob_is_refused(pattern)
 ])
 def test_the_supported_path_patterns_load(pattern):
     assert make_policy(paths={"ordinary": [pattern]}).ordinary_paths == (pattern,)
+
+
+def test_a_directory_glob_also_matches_the_directory_itself():
+    policy = make_policy(paths={"ordinary": ["docs/**"]})
+    assert mg.ordinary("docs", policy) and mg.ordinary("docs/a/b.md", policy)
+    assert not mg.ordinary("docs2/a.md", policy)
 
 
 def test_a_missing_required_check_blocks():
