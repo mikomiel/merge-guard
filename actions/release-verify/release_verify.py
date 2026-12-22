@@ -1,4 +1,4 @@
-"""Prove that the tag of this run is a release of ``main``.
+"""Prove that the tag of this run is a release of ``main``, and say whether it is the latest.
 
 Anyone who can push a tag starts a release workflow, so nothing about the tag is
 trusted. Its commit must be on ``main``, and the version in its name must be the
@@ -74,6 +74,30 @@ def check_release(tag: str) -> str:
     return commit
 
 
+def is_latest(tag: str) -> bool:
+    """True when no release of ``main`` is higher than *tag*.
+
+    A higher tag that is not a release of ``main`` does not count, so a stray one
+    cannot hold back ``latest`` for good.
+    """
+    listed = _git("tag", "--list", "v*")
+    if listed is None:
+        raise Refused("tags_unreadable: the tag list cannot be read")
+
+    def key(name: str) -> tuple[int, ...]:
+        return tuple(int(part) for part in name[1:].split("."))
+
+    for other in filter(TAG.fullmatch, listed.split()):
+        if key(other) > key(tag):
+            try:
+                check_release(other)
+            except Refused as refusal:
+                print(f"{other} does not compete for latest: {refusal}")
+            else:
+                return False
+    return True
+
+
 def verify(ref: str, sha: str) -> dict[str, str]:
     tag = ref.removeprefix("refs/tags/")
     if tag == ref or not TAG.fullmatch(tag):
@@ -83,7 +107,7 @@ def verify(ref: str, sha: str) -> dict[str, str]:
     commit = check_release(tag)
     if not commit == sha == _commit("HEAD"):
         raise Refused(f"commit_mismatch: {tag} is at {commit}, but this run is at {sha}")
-    return {"version": tag[1:]}
+    return {"version": tag[1:], "latest": "true" if is_latest(tag) else "false"}
 
 
 def main() -> int:

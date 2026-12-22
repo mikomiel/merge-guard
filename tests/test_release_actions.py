@@ -137,7 +137,7 @@ def test_the_version_files_of_the_tagged_commit_decide(repo, manifest, pyproject
     repo.git("tag", "v1.0.0")
     repo.git("update-ref", verify.MAIN, "HEAD")
     if accepted:
-        assert verify.verify("refs/tags/v1.0.0", sha) == {"version": "1.0.0"}
+        assert verify.verify("refs/tags/v1.0.0", sha)["version"] == "1.0.0"
     else:
         with pytest.raises(verify.Refused, match="version_mismatch"):
             verify.verify("refs/tags/v1.0.0", sha)
@@ -175,6 +175,23 @@ def test_a_moved_tag_and_a_checkout_without_main_are_refused(repo):
 def test_only_a_stable_version_tag_is_a_release(repo, ref):
     with pytest.raises(verify.Refused, match="not_a_release_tag"):
         verify.verify(ref, repo.release("1.0.0"))
+
+
+def test_the_highest_release_of_main_is_latest(repo):
+    old = repo.release("0.9.0")
+    new = repo.release("0.10.0")
+    assert verify.verify("refs/tags/v0.10.0", new) == {"version": "0.10.0", "latest": "true"}
+    repo.git("checkout", "--quiet", old)
+    assert verify.verify("refs/tags/v0.9.0", old) == {"version": "0.9.0", "latest": "false"}
+
+
+def test_a_higher_tag_that_is_not_a_release_does_not_hold_latest_back(repo):
+    sha = repo.release("1.0.0")
+    repo.git("tag", "v98.0.0", sha)  # another version in the files
+    repo.commit("99.0.0", None)
+    repo.git("tag", "v99.0.0")  # not on main
+    repo.git("checkout", "--quiet", sha)
+    assert verify.verify("refs/tags/v1.0.0", sha)["latest"] == "true"
 
 
 # -- release-finalize --------------------------------------------------------
