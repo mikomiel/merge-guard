@@ -94,8 +94,8 @@ If only a maintainer's approval qualifies, the gate is green and the merge run r
 
 **Symptom.** The `review` or `merge` run exits 1 with
 `merge_guard_refused: review_edit_state_unusable`. With `--apply`, `review` also
-publishes `review_snapshot_unavailable` for the heads it knows, so no head keeps
-an old green.
+publishes `review_snapshot_unavailable` for the head of the pull request that it
+could not read, so that head keeps no old green. The other heads get their verdict.
 
 **Cause.** With `require_reviewed_head` on, the gate reads the body and the edit
 time of each review from GitHub's GraphQL API. The run fails when that read does
