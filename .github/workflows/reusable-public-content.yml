@@ -150,16 +150,25 @@ jobs:
           config="$tools/default.toml"
           blob_config="$config"
           if [[ -n "$BLOB_CONFIG" ]]; then blob_config="$tools/blobs.toml"; fi
-          # Start every stream with the same text, so that its shape does not affect the scan.
-          # The text is longer than one Gitleaks read (100 kB) and ends in a blank line.
-          lead_text() { printf 'text%.0s\n\n' {1..25000}; cat; }
+          metadata() {
+            git -c core.quotePath=false log --all HEAD --format='%an %ae %cn %ce%n%B' --name-only --no-renames --diff-merges=first-parent
+            git for-each-ref refs/tags --format='%(refname:short) %(taggername) %(taggeremail)%0a%(contents)'
+          }
+          # scripts/scan_public_content.sh has the same function, flags and sources.
+          # It writes fixed text, longer than one Gitleaks read (100 kB), then the stream,
+          # then a copy without NUL bytes and with a blank line after each line.
+          scan_text() {
+            printf 'text%.0s\n\n' {1..25000}
+            tee "$tools/stream"
+            printf '\n\n'
+            LC_ALL=C tr -d '\0' < "$tools/stream" | LC_ALL=C sed G
+          }
           "$tools/gitleaks" dir "${flags[@]}" --config "$config" .
           "$tools/gitleaks" git "${flags[@]}" --config "$config" --log-opts='--all --diff-merges=first-parent HEAD' .
-          emit_blobs "$ALLOW_GO_SUM_BLOB_GRAMMAR" | lead_text | "$tools/gitleaks" stdin "${flags[@]}" --config "$blob_config"
-          git log --all HEAD --format='%an %ae %cn %ce%n%B' | lead_text | "$tools/gitleaks" stdin "${flags[@]}" --config "$config"
+          emit_blobs "$ALLOW_GO_SUM_BLOB_GRAMMAR" | scan_text | "$tools/gitleaks" stdin "${flags[@]}" --config "$blob_config"
+          metadata | scan_text | "$tools/gitleaks" stdin "${flags[@]}" --config "$config"
           if [[ -n "$IDENTIFIER_SCRIPT" ]]; then
             python3 -I -- "$tools/check.py"
             emit_blobs false | python3 -I -- "$tools/check.py" --stdin
-            git log --all HEAD --format='%an %ae %cn %ce%n%B' --name-only --no-renames --diff-merges=first-parent |
-              python3 -I -- "$tools/check.py" --stdin
+            metadata | python3 -I -- "$tools/check.py" --stdin
           fi
