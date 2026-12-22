@@ -1,5 +1,9 @@
 # Pinning a release
 
+If your workflows run `uses: mikomiel/merge-guard@<sha>`, read
+[Updating the action](#updating-the-action). The rest of this page is for a
+repository that copies the files.
+
 A release in this repository is a tag on `main`. `v0.0.1` and `v0.0.2` are
 annotated tags written by hand; from the first Release Please version onward the
 tag is lightweight and is created when the release pull request merges. The tag
@@ -20,6 +24,100 @@ an older tag can list fewer files.
 
 A consumer pins a release by copying that closure verbatim and recording, per
 file, which release it came from. The copy is generated, never authored.
+
+## Updating the action
+
+1. Get the commit of the new release:
+   `gh api repos/mikomiel/merge-guard/commits/v0.6.0 --jq .sha`.
+2. See what changed in the examples. In a clone of merge-guard, run
+   `git diff <your tag> v0.6.0 -- examples action.yml`.
+3. Do the checks below.
+4. In one pull request, change every pin, and your workflows and policy as needed.
+   A person merges it.
+5. [Open a test pull request](../README.md#5-open-a-test-pull-request).
+
+### From 0.4.0 or 0.5.0 to 0.6.0
+
+Each item says who it concerns, how to check and what to change.
+
+**The merge workflow needs `actions: read`.** The changelog does not list this.
+
+- Who: you have a workflow with `mode: merge`. `examples/request.yml` already
+  grants it.
+- Check: the `permissions` block of your merge workflow.
+- Change: add `actions: read`. When one job name has runs in several check suites
+  and one of them is not a success, the gate reads which workflow each run belongs
+  to. Without that read an older red run still counts, and a reopen or a dispatch
+  does not recover. A public repository answers without the grant. A private one is
+  expected to need it; this was not tested.
+
+**Jobs with one name in two workflows count separately.** The changelog does not mark
+this as breaking.
+
+- Who: two of your workflows have a job with the same name.
+- Check: `gh pr checks <number>` on a recent pull request shows one name twice.
+- Change: rename one job, or make sure that each succeeds. For a required name a
+  skipped run is not enough
+  ([check runs with one name](cli.md#check-runs-with-one-name)).
+
+**`**` in `[paths].ordinary`.** Only a trailing `/**` is accepted, with no `*`
+before it.
+
+- Who: an entry has `**` elsewhere, or has the form `DIR/*/**`.
+- Check: in a clone of merge-guard at `v0.6.0`, run
+  `python3 scripts/merge_guard.py status --policy <path to your policy>`. A refused
+  policy prints `policy_ordinary_paths_invalid` and exits 2 before any forge call.
+  An accepted policy makes the command read your repository; it writes nothing.
+- Change: write `DIR/**` for everything under `DIR`. In an entry without a trailing
+  `/**`, replace `**` with `*`: older releases matched it as one level too.
+  `DIR/*/**` matched nothing, so each directory that you name in its place is a new
+  permission. Older releases accept the new forms, so you can change the policy first.
+
+**The classifier refuses input that it accepted before.**
+
+- Who: you use `scripts/assurance.py`. Coming from 0.4.0, also read
+  [Bumping](#bumping): a call without rules is refused.
+- Check: with the new release of the script, run
+  `python3 scripts/assurance.py --rules <your rules> </dev/null`. In your
+  repository, run `git -c core.quotePath=false ls-files | grep '^"'`.
+- Change: correct the entry that `rules_entry_invalid` names. Pass paths as
+  [the classifier rules](classifier-rules.md#listing-the-changed-paths) say. A name
+  that Git still quotes is refused: rename the file.
+
+**`release-finalize` takes only `true` or `false` for `files`.**
+
+- Who: you use the [release actions](release-actions.md), new in 0.5.0.
+- Check: each `files:` value in your release workflow.
+- Change: write `"true"` or `"false"`. A value such as `True` is refused.
+
+**The public-content workflow also scans file names and tags.**
+
+- Who: you call [reusable-public-content.yml](reusable-workflows.md), new in 0.5.0.
+  Your `identifier-script` now also gets the tag data.
+- Check: run your own rules on the output of
+  `git log --all --name-only --format=` (file names) and of
+  `git for-each-ref refs/tags --format='%(refname:short) %(taggername) %(taggeremail) %(contents)'`
+  (tags).
+- Change: resolve each match before you raise the pin.
+
+### Changes that need no action
+
+- A failure on one pull request no longer stops a merge run. A run that merged
+  one of the others exits 0: read the decisions in its output, not only the exit code.
+- Coming from 0.4.0: the example review workflow no longer uses
+  `pull_request_target`. The engine still accepts it. To move, copy
+  `examples/review.yml` and `examples/review-relay.yml` in one pull request, with
+  your `base_branch`. Without the new relay a new head gets no status until your CI
+  ends or the schedule runs.
+- [Explicit requests](trusted-relay.md#explicit-requests) and
+  `require_app_approval` are new in 0.5.0. Both are off until you set them.
+
+### Roll back
+
+Restore the old pins and workflows in one pull request. First remove each policy
+key that the old release does not know, such as `require_app_approval` or
+`request_sender_id`: it refuses the whole policy with `policy_unknown_field`. A
+policy with the new `ordinary` forms can stay.
 
 ## The closure
 

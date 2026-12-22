@@ -66,10 +66,10 @@ gh attestation verify my_tool-1.2.3-py3-none-any.whl --repo owner/name
 `main`. The action decides that after the build, so a slow or repeated run of an older
 release does not move `latest` back.
 
-The action does not move a version tag: when the tag already names another image, or the
-registry cannot say what it names, the action refuses. The registry cannot set a tag only
-if it is free. Another client can still set the tag between the last check and the write,
-and the action then replaces it.
+The action does not move a version tag. Before it writes the tags, it asks the registry
+what the version tag names. It refuses when the tag names another image, or when the
+registry cannot say. One gap stays, because the question and the write are two requests:
+when another client sets the tag between them, the action replaces that tag.
 
 GitHub creates a new package as private. The first `image` job therefore stops before
 it tags the image. Make the package public in its settings, then run the failed jobs
