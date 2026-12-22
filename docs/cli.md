@@ -164,11 +164,12 @@ one alone, against the base branch as it is now, so several can have `eligible: 
 `merge --apply` takes the first of them. That moves the base branch, so the next run
 decides the others again.
 
-On GitHub, a pull request whose review verdict is a success costs up to seven more reads
-than one that waits for a review. These cases add to that: one read for each person with a
-decisive review, two for an approval of an older head, one when a check name is in several
-suites, one when GitHub still computes the mergeability, and more pages for a list over
-100 entries.
+On GitHub, a pull request whose review verdict is a success costs six more reads than one
+that waits for a review, or seven with `require_reviewed_head`. These cases add to that:
+one read for each person with a decisive review, two for an approval of an older head, one
+when a check name is in several suites, and one when GitHub still computes the
+mergeability. A list over 100 entries takes more pages, also for a pull request that waits
+for a review.
 
 ## The squash commit
 
@@ -548,7 +549,7 @@ The codes of this rule:
 | `reviewed_head_malformed` | `pending` reason | The line breaks the grammar or the position rule, or there is more than one candidate |
 | `reviewed_head_mismatch` | `pending` reason | The line is valid and names another commit |
 | `reviewed_head_edited` | `pending` reason | The review was edited after submission |
-| `review_edit_state_unusable` | operation failure, exit 1 | The response that holds the bodies and the edit state is unreadable, is incomplete, or lacks a counted review. `review --apply` then publishes `review_snapshot_unavailable` for the head of that pull request. In a `merge` run the code is the `reason` of that pull request. The run exits 1 only when it merged nothing, or, without `--apply`, when no pull request is eligible |
+| `review_edit_state_unusable` | operation failure, exit 1 | The response that holds the bodies and the edit state is unreadable, is incomplete, or lacks a counted review. `review --apply` then publishes `review_snapshot_unavailable` for the head of that pull request. In a `merge` run the code is the `reason` of that pull request. [A pull request that cannot be read](#a-pull-request-that-cannot-be-read) says when that run exits 1 |
 | `policy_require_reviewed_head_invalid` | unusable input, exit 2 | The switch is not a boolean |
 | `policy_reviewed_head_requires_carry_off` | unusable input, exit 2 | The switch is on and `carry_unchanged_diff` is absent or `true`. An approval binds to the one head that its line names, so it never carries. This code is retired when the schema drops `carry_unchanged_diff` |
 | `policy_reviewed_head_forge_unsupported` | unusable input, exit 2 | The switch is on and the forge is `forgejo`: this release reads a review's edit state on GitHub only |
