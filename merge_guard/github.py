@@ -42,6 +42,18 @@ def _database_id(value: Any) -> int | None:
     return None
 
 
+def _failed(code: str, cause: subprocess.CompletedProcess[str] | Exception) -> ApiError:
+    """The refusal for a ``gh`` call that failed, with what is known about the failure."""
+    if isinstance(cause, Exception):
+        timeout = isinstance(cause, subprocess.TimeoutExpired)
+        return ApiError(code, error_class="timeout" if timeout else "no_status")
+    if cause.returncode == 0:
+        return ApiError(code, error_class="too_large")
+    # gh ends its error line with the status, when GitHub answered at all.
+    status = re.search(r"\(HTTP (\d{3})\)$", cause.stderr or "", re.MULTILINE)
+    return ApiError(code, int(status[1]) if status else None, "no_status")
+
+
 class GitHub:
     name = "github"
 
@@ -66,13 +78,9 @@ class GitHub:
                 text=True, capture_output=True, timeout=30, check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise ApiError("github_transport_unavailable") from exc
-        if result.returncode != 0:
-            # gh ends its error line with the status, when GitHub answered at all.
-            status = re.search(r"\(HTTP (\d{3})\)$", result.stderr or "", re.MULTILINE)
-            raise ApiError("github_api_failed", int(status[1]) if status else None)
-        if len(result.stdout.encode()) > MAX_RESPONSE_BYTES:
-            raise ApiError("github_api_failed")
+            raise _failed("github_transport_unavailable", exc) from exc
+        if result.returncode != 0 or len(result.stdout.encode()) > MAX_RESPONSE_BYTES:
+            raise _failed("github_api_failed", result)
         try:
             return json.loads(result.stdout)
         except (ValueError, RecursionError) as exc:
@@ -229,7 +237,7 @@ class GitHub:
         try:
             after = self.pull(number)
         except ApiError as exc:
-            raise MergeLanded(str(exc)) from exc
+            raise MergeLanded(str(exc), exc.status, exc.error_class) from exc
         if not isinstance(after, dict):
             raise MergeLanded("merge_postcondition_unproven")
         if (after.get("merged") is not True or after.get("state") != "closed"
@@ -416,9 +424,9 @@ class GitHub:
             completed = subprocess.run(command, text=True, capture_output=True,
                                        timeout=30, check=False)
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise ApiError("review_edit_state_unusable") from exc
+            raise _failed("review_edit_state_unusable", exc) from exc
         if completed.returncode != 0 or len(completed.stdout.encode()) > MAX_RESPONSE_BYTES:
-            raise ApiError("review_edit_state_unusable")
+            raise _failed("review_edit_state_unusable", completed)
         try:
             payload = json.loads(completed.stdout)
         except (ValueError, RecursionError) as exc:
