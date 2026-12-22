@@ -4,9 +4,6 @@ outputs:
   version:
     description: The version without the leading v.
     value: ${{ steps.verify.outputs.version }}
-  latest:
-    description: "'true' when this is the highest release of main; otherwise 'false'."
-    value: ${{ steps.verify.outputs.latest }}
 runs:
   using: composite
   steps:

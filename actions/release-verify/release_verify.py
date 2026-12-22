@@ -38,7 +38,10 @@ def _commit(ref: str) -> str | None:
 
 
 def _versions(commit: str) -> dict[str, object]:
-    """The version that each version file of *commit* names. The manifest is required."""
+    """The version that each version file of *commit* names. The manifest is required.
+
+    A ``pyproject.toml`` without a ``[project]`` table only configures tools.
+    """
     found: dict[str, object] = {MANIFEST: None}
     try:
         found[MANIFEST] = json.loads(_git("show", f"{commit}:{MANIFEST}") or "")["."]
@@ -47,7 +50,9 @@ def _versions(commit: str) -> dict[str, object]:
     pyproject = _git("show", f"{commit}:pyproject.toml")
     if pyproject is not None:
         try:
-            found["pyproject.toml"] = tomllib.loads(pyproject)["project"]["version"]
+            data = tomllib.loads(pyproject)
+            if "project" in data:
+                found["pyproject.toml"] = data["project"]["version"]
         except (tomllib.TOMLDecodeError, KeyError, TypeError):
             found["pyproject.toml"] = None
     return found
@@ -98,6 +103,8 @@ def verify(ref: str, sha: str) -> dict[str, str]:
     if _commit(MAIN) is None:
         raise Refused("main_missing: the checkout has no origin/main to check the tag against")
     commit = check_release(tag)
+    if (_git("cat-file", "-t", f"refs/tags/{tag}") or "").strip() != "commit":
+        raise Refused(f"tag_annotated: {tag} is not a lightweight tag, as release-please makes it")
     if not commit == sha == _commit("HEAD"):
         raise Refused(f"commit_mismatch: {tag} is at {commit}, but this run is at {sha}")
     return {"version": tag[1:], "latest": "true" if is_latest(tag) else "false"}

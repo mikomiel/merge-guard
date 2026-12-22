@@ -1,6 +1,7 @@
 # Copy to `.github/workflows/release.yml` and keep the jobs that your product needs:
 # `python` and `pypi` for a package, `image` for a service. `verify` and `finalize`
-# stay. When you remove a job, remove it from `needs` of `finalize` too. Replace the
+# stay. When you remove a job, remove it from `needs` of `finalize` too, and remove
+# `pypi-project` together with `pypi`. With `image` alone, set `files: "false"`. Replace the
 # placeholder values: the 40-hex SHA of a merge-guard release and `my-tool`.
 # docs/release-actions.md has the setup and the recovery.
 name: release
@@ -23,12 +24,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-    outputs:
-      version: ${{ steps.verify.outputs.version }}
-      latest: ${{ steps.verify.outputs.latest }}
     steps:
-      - id: verify
-        uses: mikomiel/merge-guard/actions/release-verify@0000000000000000000000000000000000000000
+      - uses: mikomiel/merge-guard/actions/release-verify@0000000000000000000000000000000000000000
 
   python:
     needs: verify
@@ -52,9 +49,6 @@ jobs:
       attestations: write
     steps:
       - uses: mikomiel/merge-guard/actions/release-image@0000000000000000000000000000000000000000
-        with:
-          version: ${{ needs.verify.outputs.version }}
-          latest: ${{ needs.verify.outputs.latest }}
 
   # PyPI trusts this file name, so this job cannot move to a shared workflow or
   # action. It runs no code of the repository.
@@ -86,5 +80,4 @@ jobs:
     steps:
       - uses: mikomiel/merge-guard/actions/release-finalize@0000000000000000000000000000000000000000
         with:
-          latest: ${{ needs.verify.outputs.latest }}
           pypi-project: my-tool

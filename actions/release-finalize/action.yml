@@ -1,9 +1,6 @@
 name: release-finalize
 description: Attach the files of this run to the draft GitHub Release, attest them and publish the release.
 inputs:
-  latest:
-    description: The latest output of release-verify.
-    required: true
   files:
     description: >-
       'true' attaches every artifact of this run whose name starts with `release-`,
@@ -34,11 +31,21 @@ runs:
       uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
       with:
         subject-path: ${{ runner.temp }}/release-files/*
+    # Checked again now, because `latest` depends on the other releases, and a repeated
+    # run of the failed jobs keeps the old outputs of the `verify` job.
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        ref: ${{ github.sha }}
+        fetch-depth: 0
+        persist-credentials: false
+    - id: now
+      shell: bash
+      run: python3 -I "$GITHUB_ACTION_PATH/../release-verify/release_verify.py"
     - name: Fill the draft, verify it and publish it
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
         RELEASE_FILES: ${{ inputs.files == 'true' && format('{0}/release-files', runner.temp) || '' }}
-        LATEST: ${{ inputs.latest }}
+        LATEST: ${{ steps.now.outputs.latest }}
         PYPI_PROJECT: ${{ inputs.pypi-project }}
       run: python3 -I "$GITHUB_ACTION_PATH/release_finalize.py" publish

@@ -100,6 +100,19 @@ def test_only_a_version_tag_starts_a_release_and_every_job_waits_for_verify(path
     assert before("finalize") == set(jobs) - {"finalize"}
 
 
+@pytest.mark.parametrize("action", ["release-image", "release-finalize"])
+def test_latest_is_decided_immediately_before_the_publication(action):
+    """An input would carry the answer of a job that a repeated run does not run again."""
+    document = _yaml(ACTIONS / action / "action.yml")
+    assert "latest" not in document["inputs"]
+    *_, checkout, now, publish = document["runs"]["steps"]
+    assert checkout["uses"].startswith("actions/checkout@") and checkout["with"]["fetch-depth"] == 0
+    assert now["id"] == "now"
+    assert now["run"] == 'python3 -I "$GITHUB_ACTION_PATH/../release-verify/release_verify.py"'
+    assert (ACTIONS / action / "../release-verify/release_verify.py").is_file()
+    assert publish["env"]["LATEST"] == "${{ steps.now.outputs.latest }}"
+
+
 def test_the_job_that_can_publish_to_pypi_runs_no_script():
     job = _yaml(ROOT / "examples" / "release.yml")["jobs"]["pypi"]
     assert job["permissions"] == {"id-token": "write"}
@@ -191,6 +204,30 @@ def test_the_version_files_of_the_tagged_commit_decide(repo, manifest, project, 
     else:
         with pytest.raises(verify.Refused, match=code):
             verify.verify("refs/tags/v1.0.0", sha)
+
+
+@pytest.mark.parametrize(("project", "accepted"), [("[tool.ruff]", True), ("[project]", False)])
+def test_a_pyproject_that_only_configures_tools_names_no_version(repo, project, accepted):
+    (repo.path / "pyproject.toml").write_text(f"{project}\n", encoding="utf-8")
+    (repo.path / ".release-please-manifest.json").write_text('{".": "1.0.0"}', encoding="utf-8")
+    repo.git("add", "--all")
+    repo.git("commit", "--quiet", "--message", "release")
+    repo.git("tag", "v1.0.0")
+    repo.git("update-ref", verify.MAIN, "HEAD")
+    sha = repo.git("rev-parse", "HEAD")
+    if accepted:
+        assert verify.verify("refs/tags/v1.0.0", sha)["version"] == "1.0.0"
+    else:
+        with pytest.raises(verify.Refused, match="version_mismatch"):
+            verify.verify("refs/tags/v1.0.0", sha)
+
+
+def test_an_annotated_tag_is_refused_before_anything_is_published(repo):
+    sha = repo.commit("1.0.0", "1.0.0")
+    repo.git("tag", "--annotate", "--message", "x", "v1.0.0")
+    repo.git("update-ref", verify.MAIN, "HEAD")
+    with pytest.raises(verify.Refused, match="tag_annotated"):
+        verify.verify("refs/tags/v1.0.0", sha)
 
 
 def test_a_tag_outside_main_is_refused(repo):

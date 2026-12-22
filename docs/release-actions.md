@@ -7,7 +7,7 @@ Release becomes visible only when every other channel already works.
 
 | Action | What it does | What it refuses |
 |---|---|---|
-| `actions/release-verify` | Checks the tag and gives `version` and `latest` | A tag that is not on `main`, does not match the version files, or moved |
+| `actions/release-verify` | Checks the tag and gives its `version` | A tag that is not on `main`, does not match the version files, or moved |
 | `actions/release-python` | Builds the wheel and the sdist, installs the wheel in a clean environment and runs its command | A build that does not install or start |
 | `actions/release-image` | Builds amd64 and arm64 with an SBOM and an attestation, then tags the image | An image that has no attestation or that nobody can pull without an account |
 | `actions/release-finalize` | Replaces the files of the draft with the files of this run and `SHA256SUMS`, attests them and publishes the release | A moved tag, files that differ from PyPI, or a published release with other files |
@@ -21,7 +21,9 @@ change. The workflow token cannot read that setting earlier, so do step 3 first.
 
 1. Copy [`examples/release.yml`](../examples/release.yml) to
    `.github/workflows/release.yml`. Keep the jobs that your product needs, remove
-   the others from `needs` of `finalize` too, and pin the actions to the 40-hex commit SHA of a merge-guard release.
+   the others from `needs` of `finalize` too, and pin the actions to the 40-hex commit
+   SHA of a merge-guard release. Without a `pypi` job, remove `pypi-project`. Without
+   any files, set `files: "false"`.
 2. Let Release Please create the tag and a draft. Set `draft` and
    `force-tag-creation` to `true` in `release-please-config.json`, and keep
    `include-component-in-tag` at `false`. Give it a personal access token: a tag
@@ -42,10 +44,12 @@ actions.
 `release-finalize` attaches every artifact of the run whose name starts with
 `release-`. `release-python` uploads `release-python`. A job of your own can add
 more files with an artifact such as `release-binaries`. Images stay in the
-registry. Set `files: "false"` when the release has no files.
+registry.
 
 The version tag of an image has no `v`: `ghcr.io/owner/name:1.2.3`. `latest`
-moves only for the highest release of `main`.
+moves only for the highest release of `main`. The actions decide that immediately
+before they publish, so a slow or repeated run of an older release does not move
+`latest` back.
 
 ## The first image
 
@@ -72,8 +76,9 @@ upload a file that PyPI already has, and only checks a release that is already
 published. A new run builds the files again, so it can finish only when the build
 gives the same bytes. `release-python` sets `SOURCE_DATE_EPOCH` to the time of the
 commit; pin the build backend in `pyproject.toml` to one version, for example
-`hatchling==1.33.0`. Different bytes are refused with `pypi_mismatch` or
-`assets_mismatch`, and nothing is replaced. When the code is wrong, release the next version. Never move a tag.
+`hatchling==1.33.0`. Bytes that differ from PyPI are refused with `pypi_mismatch`, and
+bytes that differ from a published release with `assets_mismatch`. Only the files of a
+draft are replaced. When the code is wrong, release the next version. Never move a tag.
 
 ## Verify a release
 

@@ -20,12 +20,9 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-    outputs:
-      latest: ${{ steps.verify.outputs.latest }}
     steps:
       # `$/` is this repository at the tagged commit. A consumer pins a commit SHA.
-      - id: verify
-        uses: $/actions/release-verify
+      - uses: $/actions/release-verify
 
   finalize:
     needs: verify
@@ -37,4 +34,3 @@ jobs:
       - uses: $/actions/release-finalize
         with:
           files: "false"
-          latest: ${{ needs.verify.outputs.latest }}
