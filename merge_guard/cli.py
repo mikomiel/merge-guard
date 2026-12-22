@@ -83,8 +83,9 @@ def checkup(result: dict[str, Any]) -> str:
             lines += ["", f"Problem in {item['check']}: {item['code']} ({', '.join(item['names'])})"]
             lines += _texts(item)
         elif item["state"] == "not_checked":
-            status = f" (HTTP {item['http_status']})" if "http_status" in item else ""
-            lines += ["", f"Not checked, {item['check']}: {item['code']}{status}"]
+            about = [f"HTTP {item['http_status']}"] if "http_status" in item else item.get("names")
+            lines += ["", f"Not checked, {item['check']}: {item['code']}"
+                          + (f" ({', '.join(about)})" if about else "")]
             lines += [f"   Token needs: {item['needs']}"] if item["needs"] else []
             lines += _texts(item)
     return "\n".join(lines)

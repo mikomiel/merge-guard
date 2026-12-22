@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import subprocess
@@ -14,7 +15,11 @@ from merge_guard import cli, reasons
 BRANCH = "repos/owner/repo/branches/main"
 PROTECTION = f"{BRANCH}/protection"
 RULES = "repos/owner/repo/rules/branches/main?per_page=100&page=1"
+FILES = "repos/owner/repo/contents/.github/workflows"
+FLOWS = "repos/owner/repo/actions/workflows"
+REVIEW, MERGE = "merge-guard-review.yml", "merge-guard-merge.yml"
 ACTIONS = 15368
+SHA, OLD = "a1" * 20, "b2" * 20
 
 
 def required(*sources):
@@ -29,6 +34,16 @@ def ruleset(strict, *sources):
                                    for name, app in sources]}}]
 
 
+def uses(*lines):
+    text = "jobs:\n  gate:\n    steps:\n" + "".join(f"      {line}\n" for line in lines)
+    return {"content": base64.encodebytes(text.encode()).decode()}
+
+
+def runs(*ends):
+    return {"workflow_runs": [{"event": event, "conclusion": end} for event, end in ends]}
+
+
+PINNED = uses("- uses: actions/checkout@v7", f"- uses: mikomiel/merge-guard@{SHA}  # v1")
 BOTH = (("checks", ACTIONS), ("review", ACTIONS))
 OFF = {"enabled": False, "required_status_checks": {"checks": []}}
 GOOD = {
@@ -37,6 +52,11 @@ GOOD = {
     BRANCH: {"protected": True, "protection": required(*BOTH)},
     PROTECTION: {"required_status_checks": {"strict": True}},
     RULES: [],
+    f"{FILES}?ref=main": [{"name": REVIEW}, {"name": MERGE}],
+    **{f"{FILES}/{name}?ref=main": PINNED for name in (REVIEW, MERGE)},
+    **{f"{FLOWS}/{name}": {"state": "active"} for name in (REVIEW, MERGE)},
+    **{f"{FLOWS}/{name}/runs?per_page=100": runs(("schedule", "failure"), ("workflow_run", None))
+       for name in (REVIEW, MERGE)},
 }
 #: The same setup with a ruleset. GitHub then has no classic protection to read.
 RULED = {BRANCH: {"protected": True, "protection": OFF}, PROTECTION: 404, RULES: ruleset(True, *BOTH)}
@@ -113,9 +133,38 @@ def test_a_good_setup_has_no_problem(found, setup):
     ({PROTECTION: {"required_status_checks": {"strict": False}}},
      [problem("strict", "setup_not_strict", "main")]),
     ({PROTECTION: {}}, [problem("strict", "setup_not_strict", "main")]),
+    # The file is gone, and GitHub still has the workflow and its runs.
+    ({f"{FILES}?ref=main": [{"name": REVIEW}]},
+     [problem("workflows", "setup_workflow_missing", MERGE)]),
+    ({f"{FLOWS}/{MERGE}": {"state": "disabled_inactivity"}, f"{FLOWS}/{REVIEW}/runs?per_page=100": runs()},
+     [problem("workflows", "setup_workflow_never_ran", REVIEW),
+      problem("workflows", "setup_workflow_disabled", MERGE, "disabled_inactivity")]),
+    # Only the newest run of an event counts.
+    ({f"{FLOWS}/{REVIEW}/runs?per_page=100": runs(
+        ("workflow_run", "success"), ("pull_request_target", "startup_failure"),
+        ("workflow_run", "startup_failure"), ("pull_request_target", "success"))},
+     [problem("workflows", "setup_workflow_not_started", REVIEW, "pull_request_target")]),
+    ({f"{FILES}/{MERGE}?ref=main": uses(f"  uses: 'mikomiel/merge-guard@{OLD}'")},
+     [problem("pins", "setup_pins_differ", SHA, OLD)]),
+    ({f"{FILES}/{name}?ref=main": uses(f"- uses: mikomiel/merge-guard@{'0' * 40}")
+      for name in (REVIEW, MERGE)},
+     [problem("pins", "setup_pin_not_a_commit", REVIEW), problem("pins", "setup_pin_not_a_commit", MERGE)]),
+    # One good pin does not hide another in the same file.
+    ({f"{FILES}/{REVIEW}?ref=main": uses(f"- uses: mikomiel/merge-guard@{SHA}", "- uses: mikomiel/merge-guard@v1")},
+     [problem("pins", "setup_pin_not_a_commit", REVIEW), problem("pins", "setup_pins_differ", SHA, "v1")]),
 ])
 def test_each_difference_is_named(found, changes, expected):
     assert found(changes) == expected
+
+
+@pytest.mark.parametrize("line", [
+    "- uses: ./", f"# uses: mikomiel/merge-guard@{SHA}", "- run: python3 scripts/merge_guard.py merge",
+    f"uses: mikomiel/merge-guard/.github/workflows/gate.yml@{OLD}",
+    f"- uses: mikomiel/merge-guard/actions/release-verify@{OLD}"])
+def test_a_workflow_without_the_action_itself_is_not_checked(found, doctor, line):
+    changes = {f"{FILES}/{MERGE}?ref=main": uses(line)}
+    assert found(changes) == [("pins", "not_checked", "setup_pin_not_found", [MERGE])]
+    assert f"Not checked, pins: setup_pin_not_found ({MERGE})\n   Cause:" in doctor(changes, "--text")[1]
 
 
 @pytest.mark.parametrize("status", [401, 403, 404, 502])
@@ -123,6 +172,8 @@ def test_each_difference_is_named(found, changes, expected):
     ("user/1", ["reviewer"]), ("repos/owner/repo", ["base_branch"]),
     (BRANCH, ["base_branch", "required_checks", "strict"]),
     (RULES, ["required_checks", "strict"]), (PROTECTION, ["strict"]),
+    (f"{FILES}?ref=main", ["workflows"]), (f"{FLOWS}/{REVIEW}", ["workflows"]),
+    (f"{FLOWS}/{MERGE}/runs?per_page=100", ["workflows"]), (f"{FILES}/{MERGE}?ref=main", ["pins"]),
 ])
 def test_a_failed_read_is_not_checked_and_never_ok(found, path, checks, status):
     assert found({path: status}) == [
@@ -137,6 +188,11 @@ def test_a_failed_read_is_not_checked_and_never_ok(found, path, checks, status):
     # Protected, and neither a classic rule nor a ruleset is visible.
     (BRANCH, {"protected": True, "protection": OFF}, ["required_checks", "strict"]),
     (RULES, [{}], ["required_checks", "strict"]), (PROTECTION, [], ["strict"]),
+    (f"{FILES}?ref=main", {}, ["workflows"]), (f"{FILES}?ref=main", [{}], ["workflows"]),
+    (f"{FLOWS}/{REVIEW}", {"state": None}, ["workflows"]),
+    (f"{FLOWS}/{REVIEW}/runs?per_page=100", {}, ["workflows"]),
+    (f"{FILES}/{MERGE}?ref=main", {"content": "A"}, ["pins"]),
+    (f"{FILES}/{MERGE}?ref=main", {"content": "/w=="}, ["pins"]),
 ])
 def test_an_answer_that_proves_nothing_is_not_checked(found, path, answer, checks):
     assert found({path: answer}) == [
@@ -150,7 +206,8 @@ def test_a_problem_stays_when_a_later_read_of_the_check_fails(found):
 
 
 def test_a_branch_name_is_one_part_of_the_path(found):
-    moved = {path.replace("/main", "/release%2F1"): answer for path, answer in GOOD.items()}
+    moved = {path.replace("/main", "/release%2F1").replace("=main", "=release%2F1"): answer
+             for path, answer in GOOD.items()}
     moved["repos/owner/repo"] = {"default_branch": "release/1"}
     assert found(moved, policy=POLICY.replace('"main"', '"release/1"')) == []
 
@@ -161,7 +218,7 @@ def test_the_text_starts_with_the_counts(doctor, monkeypatch, tmp_path):
                                 "| `setup_check_not_required` | Not there | Add it |\n")
     changes = {BRANCH: {"protected": True, "protection": required(BOTH[0])}, PROTECTION: 403}
     assert doctor(changes, "--text") == (cli.EXIT_OK, """\
-Problems: 1. Not checked: 1. OK: reviewer, base_branch.
+Problems: 1. Not checked: 1. OK: reviewer, base_branch, workflows, pins.
 
 Problem in required_checks: setup_check_not_required (review)
    Cause: Not there
