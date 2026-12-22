@@ -236,6 +236,8 @@ for at most three pull requests in one run.
 - `eligible` does not promise that the next run merges it: the oldest eligible pull
   request goes first. `request_sender_id` has no effect here, but a merge then needs
   a request.
+- `explain` knows the other pull requests only from the list, so it does not see one that
+  moved to the same head during the run. `merge` still refuses then.
 - A number that is not an open pull request into the base branch gives `pull_not_ready`,
   with `head` as `null`.
 
