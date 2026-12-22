@@ -229,11 +229,14 @@ class GitHub:
             "state": state, "context": self.policy.gate_context, "description": description[:140],
         })
 
-    def merge(self, number: int, sha: str) -> None:
+    def merge(self, number: int, sha: str, title: str, message: str) -> None:
         if not self.apply or type(number) is not int or not mg.valid_sha(sha):
             raise ApiError("merge_write_refused")
         result = self.request(f"pulls/{number}/merge", "PUT",
-                              {"sha": sha, "merge_method": "squash"})
+                              {"sha": sha, "merge_method": "squash",
+                               # An empty message is sent too: GitHub writes its own
+                               # text for one that is left out.
+                               "commit_title": title, "commit_message": message})
         if (not isinstance(result, dict) or result.get("merged") is not True
                 or not mg.valid_sha(result.get("sha"))):
             raise ApiError("merge_not_confirmed")
