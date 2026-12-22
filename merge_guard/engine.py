@@ -606,11 +606,12 @@ class _Queue:
                 self.unreadable(decision, exc)
                 continue
             try:
-                # GitHub names the base as it was at the last update of the pull request.
-                tip = api.branch_head(policy.base_branch)
                 changed = (not mg.same_refs(pr, current, policy)
-                           or (request and not request.matches(current, policy))
-                           or (tip != base and not (self.stale and mg.valid_sha(tip))))
+                           or (request and not request.matches(current, policy)))
+                if not changed:
+                    # GitHub names the base as it was at the last update of the pull request.
+                    tip = api.branch_head(policy.base_branch)
+                    changed = tip != base and not (self.stale and mg.valid_sha(tip))
             except (ApiError, mg.Unusable) as exc:
                 self.unreadable(decision, exc)
                 return  # Every pull request needs the base branch.

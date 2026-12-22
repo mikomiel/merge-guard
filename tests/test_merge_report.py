@@ -142,6 +142,22 @@ def test_an_unreadable_base_branch_keeps_the_first_error_and_every_decision():
     assert fake.merged == [(1, HEAD)]
 
 
+def test_a_pull_request_that_moved_is_refused_without_a_read_of_the_base_branch():
+    fake = Merging({1: HEAD, 2: OTHER}, broken={1: ("pull", 2, pull(1, THIRD))})
+    asked = []
+
+    def branch_head(branch):
+        asked.append(branch)
+        raise runner.ApiError("base_unreadable")
+
+    fake.branch_head = branch_head
+    with pytest.raises(runner.MergeRunFailed, match="^base_unreadable$") as caught:
+        run(fake)
+    assert [(item["number"], item["reason"]) for item in caught.value.decisions] == [
+        (1, "refs_changed"), (2, "base_unreadable")]
+    assert asked == ["main"]
+
+
 def test_a_run_with_only_refused_merges_fails_with_every_decision():
     fake = Merging({1: HEAD, 2: OTHER}, {1: (REFUSED, not_merged(1, HEAD)),
                                          2: (REFUSED, not_merged(2, OTHER))})
