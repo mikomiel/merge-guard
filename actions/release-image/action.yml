@@ -109,11 +109,15 @@ runs:
         for platform in linux/amd64 linux/arm64; do
           DOCKER_CONFIG="$anonymous" docker pull --quiet --platform "$platform" "$IMAGE@$DIGEST" ||
             refuse "$platform cannot be pulled without an account. Make the package public in its settings and run the failed jobs again"
+          # Docker keeps one platform for a digest and refuses the pull of the next one.
+          docker image rm "$IMAGE@$DIGEST" >/dev/null || refuse "the pulled $platform image cannot be removed"
         done
         tags=(--tag "$IMAGE:$VERSION")
         if [ "$LATEST" = true ]; then tags+=(--tag "$IMAGE:latest"); fi
         # One source keeps its digest, so the tags name exactly the attested image.
-        docker buildx imagetools create "${tags[@]}" "$IMAGE@$DIGEST"
-        tagged="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{.Manifest.Digest}}')"
+        docker buildx imagetools create "${tags[@]}" "$IMAGE@$DIGEST" ||
+          refuse "the registry did not accept the tags of $IMAGE@$DIGEST"
+        tagged="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{.Manifest.Digest}}')" ||
+          refuse "the registry cannot say what $IMAGE:$VERSION names"
         [ "$tagged" = "$DIGEST" ] || refuse "$IMAGE:$VERSION names $tagged, not $DIGEST"
         echo "\`$IMAGE:$VERSION\` is \`$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"

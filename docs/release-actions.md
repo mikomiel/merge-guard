@@ -27,7 +27,7 @@ The workflow token cannot read that setting earlier, so do step 3 first.
 2. Let Release Please create the tag and a draft. Set `draft` and
    `force-tag-creation` to `true` in `release-please-config.json`, and keep
    `include-component-in-tag` at `false`. Give it a personal access token: a tag
-   that `GITHUB_TOKEN` creates starts no workflow.
+   that `GITHUB_TOKEN` creates starts no workflow. The default branch must be `main`.
 3. Turn on immutable releases in the repository settings. `release-finalize`
    fails when the published release is not immutable.
 4. Add a tag ruleset for `refs/tags/v*` that blocks updates and deletions.
@@ -43,8 +43,9 @@ actions.
 
 `release-finalize` attaches every artifact of the run whose name starts with
 `release-`. `release-python` uploads `release-python`. A job of your own can add more
-files with an artifact such as `release-binaries`, but not its own `SHA256SUMS`.
-Images stay in the registry.
+files with an artifact such as `release-binaries`. The artifact holds files without
+folders and no `SHA256SUMS`. Name the job in `needs` of `finalize`: without that, the
+release can become public before the files exist. Images stay in the registry.
 
 To verify the files of a release:
 
@@ -71,6 +72,10 @@ gh attestation verify oci://ghcr.io/owner/name:1.2.3 --repo owner/name
 ```
 
 ## Continue a failed release
+
+Merge no change of `.github/workflows` between the release pull request and the public
+release. GitHub can then refuse the tag or the draft to a token that has no
+`workflows` permission.
 
 Run the failed jobs again. This keeps the files that the run already built:
 
