@@ -38,9 +38,10 @@ python3 scripts/merge_guard.py <mode> [--policy PATH] [--forge FORGE] [--apply] 
   unusable input: exit 2, refusal on stderr.
 - `review` — with `--apply`, publishes the gate status for the current heads.
   Without `--apply` it is a dry run.
-- `merge` — with `--apply`, merges at most one eligible pull request. Without
-  `--apply` it lists what it would decide. With `request_sender_id` both
-  forms require a trusted dispatch and consider only its target.
+- `merge` — with `--apply`, merges at most one eligible pull request, the oldest
+  (the lowest number) first. Without `--apply` it lists what it would decide.
+  With `request_sender_id` both forms require a trusted dispatch and consider only
+  its target.
 - A head whose review verdict is a success is still reported `pending` with
   `required_check_missing: <name>` when a required check has no run for that
   head; the merge then refuses `required_check_run_missing`. A run that exists
@@ -68,11 +69,15 @@ stdout is one JSON object on a completed run:
 ```
 
 Two exceptions: `--version` and `--help` print text, and a refusal prints no
-stdout object at all — the refusal line goes to stderr.
+stdout object — the refusal line goes to stderr. A `merge` run that fails after it
+made its decisions exits 1 and prints both: the refusal, and the object with every
+decision and one more key, `error`, which holds the code of the refusal, with its
+[detail](#detail-of-a-failed-request). An explicit request prints that object only when
+the merge call failed: after a failed read it prints the refusal alone.
 
 - `status` and `review` return `result.heads`: a map from head SHA to a
   `[state, reason]` pair.
-- `merge` returns a list of `{number, head, eligible, merged, reason?, issues_closed?, issues_unclosed?, issues_unread?}`.
+- `merge` returns a list of `{number, head, eligible, merged, reason?, merge_error?, merge_unproven?, error_class?, http_status?, mergeability?, issues_closed?, issues_unclosed?, issues_unread?}`.
   Explicit requests never issue separate writes to close issues. In queue mode,
   after a proven merge the engine asks the forge which issues the pull request
   closes (`closingIssuesReferences`, the forge's own parse of the body) and closes
@@ -85,7 +90,8 @@ stdout object at all — the refusal line goes to stderr.
 - `apply` is the flag the run used. `status` always reports `false`.
 
 Refusals go to stderr, one line each: `merge_guard_refused: <code>` for an
-unusable input or a failed operation, and `write_refused_outside_trusted_workflow`
+unusable input or a failed operation (a failed request adds [a second
+line](#detail-of-a-failed-request)), and `write_refused_outside_trusted_workflow`
 for a write attempted outside the trusted context. A write to Forgejo is the
 unusable input `merge_guard_refused: forgejo_write_unsupported`: no context
 makes it, so it is not the trusted-context refusal.
@@ -100,10 +106,15 @@ A failure that belongs to one pull request does not stop the others:
 - `merge` gives that pull request a decision with `eligible: false` and the error
   code as its `reason`, and decides the others. A run that merged one of them, or a
   dry run that found one eligible, exits 0, and its JSON also names each unreadable
-  pull request. When none is eligible, the run exits 1 with the first error. An
-  error of the merge call itself, and every error of an explicit request, exits 1.
+  pull request. Otherwise the run exits 1 with the first error. An explicit request
+  exits 1 when any read before the merge call fails.
 - A head that several listed pull requests carry gets no success while one of them
-  cannot be read, and `merge` still refuses it with `shared_head`.
+  cannot be read, and `merge` still refuses it with `shared_head`. That includes
+  a head that a pull request moved to during the run, when `merge` read that pull
+  request again first. It does that only when the review verdict is a success.
+- When the base branch cannot be read, the `merge` run stops. The error code is the
+  `reason` of the pull request that it was deciding. An explicit request prints no
+  decision then.
 - When the list of pull requests cannot be read, or an entry has no usable head,
   `review --apply` sets every head it knows to `pending` and the run exits 1.
 
@@ -111,6 +122,70 @@ A failure that belongs to one pull request does not stop the others:
 | --- | --- | --- |
 | `review_snapshot_unavailable` | `pending` reason | A pull request with this head, or the list of pull requests, could not be read. The run exits 1 |
 | `review_snapshot_refs_changed` | `pending` reason | The head, the base, the draft state or the open state of a pull request with this head changed during the run. This is a normal race: it does not fail the run, and the next run decides the head |
+
+## A merge call that fails
+
+When the forge confirmed the merge and only the read after it failed, the merge
+landed, and the run reports it. After any other error of the merge call the engine
+reads the pull request again:
+
+- It is merged at the expected head: the merge landed, and the run reports it with
+  `merged: true` and `merge_error`, and exits 0. This also holds for an explicit request.
+- The forge refused the call (an HTTP 4xx status other than 408) and the pull request
+  is not merged: the error code is the `reason`, and the run tries the next one.
+- Anything else, such as a lost answer or a server error, proves nothing: the merge
+  can still land and move the base, so the run stops.
+
+A run in which no merge is known to have landed exits 1 with the first error.
+
+| Field | Meaning |
+| --- | --- |
+| `merge_error` | The merge landed (`merged` is `true`), but the call, or the read that follows it, failed with this code |
+| `merge_unproven` | `true` when the merge may have landed although `merged` is `false`. Look at the pull request before you act |
+
+## Detail of a failed request
+
+A code such as `github_api_failed` stays the same for every cause. These fields add
+the cause to the decision of a pull request, and to a failed `merge` run next to
+`error`. Every refusal of a failed request also prints them on stderr, in a second
+line: `merge_guard_detail: error_class=http_error http_status=403`. They never hold
+text from the forge.
+
+| Field | Meaning |
+| --- | --- |
+| `error_class` | How the request behind `reason`, `merge_error` or `error` failed. `http_error`: the forge answered with an error status. `timeout`: no answer within the time limit of one request. `no_status`: the request failed and no HTTP status is known, for example without a network. `too_large`: the answer is over the size limit |
+| `http_status` | The HTTP status, with `http_error` only |
+
+When the forge does not answer, one run waits at most about two minutes for such reads.
+After that it does not read the other pull requests, so that the job still has time
+to write the `pending` statuses:
+
+| Code | Where | Meaning |
+| --- | --- | --- |
+| `forge_read_time_exhausted` | `reason` of a decision; after `required_check_unknown:` in a `pending` reason | Not read, because earlier reads of this run used up the time to wait for an answer |
+
+Known limit: when GitHub Actions runs of one name are in several check suites and one
+of them is not a success, the engine also reads the workflow runs. A failure of that
+read has no code and no detail: an older red run then still counts, and the reason is
+`required_check_not_success` or `additional_check_not_green`. Its time does not count
+towards the two minutes.
+
+## A pull request that is not clean
+
+With the reason `mergeability_not_clean`, the decision has one more field:
+
+| `mergeability` | Meaning |
+| --- | --- |
+| `behind` | The head is behind its base branch |
+| `conflict` | The merge has a conflict. Forgejo also reports this before it finished its check |
+| `blocked` | A branch rule blocks the merge |
+| `unstable` | A check or a status that is not required is not green |
+| `not_computed` | GitHub has not computed the mergeability yet |
+| `other` | Any other state |
+
+GitHub computes the mergeability in the background. When it is not ready, the run waits
+5 seconds and reads that pull request once more. It does so for at most three
+pull requests in one run.
 
 ## Writes are trusted-context only
 
@@ -294,7 +369,7 @@ The codes of this rule:
 | `reviewed_head_malformed` | `pending` reason | The line breaks the grammar or the position rule, or there is more than one candidate |
 | `reviewed_head_mismatch` | `pending` reason | The line is valid and names another commit |
 | `reviewed_head_edited` | `pending` reason | The review was edited after submission |
-| `review_edit_state_unusable` | operation failure, exit 1 | The response that holds the bodies and the edit state is unreadable, is incomplete, or lacks a counted review. `review --apply` then publishes `review_snapshot_unavailable` for the head of that pull request. In a `merge` run the code is the `reason` of that pull request, and the run exits 1 only when no pull request is eligible |
+| `review_edit_state_unusable` | operation failure, exit 1 | The response that holds the bodies and the edit state is unreadable, is incomplete, or lacks a counted review. `review --apply` then publishes `review_snapshot_unavailable` for the head of that pull request. In a `merge` run the code is the `reason` of that pull request. The run exits 1 only when it merged nothing, or, without `--apply`, when no pull request is eligible |
 | `policy_require_reviewed_head_invalid` | unusable input, exit 2 | The switch is not a boolean |
 | `policy_reviewed_head_requires_carry_off` | unusable input, exit 2 | The switch is on and `carry_unchanged_diff` is absent or `true`. An approval binds to the one head that its line names, so it never carries. This code is retired when the schema drops `carry_unchanged_diff` |
 | `policy_reviewed_head_forge_unsupported` | unusable input, exit 2 | The switch is on and the forge is `forgejo`: this release reads a review's edit state on GitHub only |
@@ -359,7 +434,8 @@ environment:
 The account of the token needs admin permission on the repository. Forgejo
 shows the permission of another account only to an administrator, and the gate
 reads it for each person whose review is decisive. Without it, that read fails
-and the run is refused with `forgejo_api_failed`, exit 1.
+with `forgejo_api_failed`, and the pull request is [a pull request that cannot be
+read](#a-pull-request-that-cannot-be-read).
 
 The adapter was checked against the source of Forgejo 17.0.1. On an instance
 without the endpoints for Actions runs and jobs, the read of the CI evidence
@@ -429,7 +505,9 @@ as follows:
   counts the pending reviews of other accounts but returns them only to a site
   administrator, and no response tells such a review from a review that the
   list left out, for example a change request. A review list that does not
-  hold its count is refused with `forgejo_review_list_incomplete`, exit 1.
+  hold its count is refused with `forgejo_review_list_incomplete`, and the pull
+  request is [a pull request that cannot be
+  read](#a-pull-request-that-cannot-be-read).
 - **Maintainers.** The rules for a maintainer's review are the same. Forgejo
   reports a maintainer's permission as `write`, `admin` or `owner`. A Forgejo
   login can hold `_` and `.`. A login that starts with `.` or holds `..` is
@@ -492,4 +570,6 @@ Limits of this release:
   failed job.
 - `mergeable` shows a conflict, but not a block by Forgejo's own branch
   protection. When branch protection blocks a pull request that the gate finds
-  eligible, the merge fails with `forgejo_api_failed`, exit 1.
+  eligible, Forgejo refuses the merge: `forgejo_api_failed` is the `reason` of that
+  pull request, and the run tries the next one ([A merge call that
+  fails](#a-merge-call-that-fails)).

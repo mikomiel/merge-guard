@@ -24,15 +24,16 @@ jobs:
 Dependency review fails at `low` severity by default. It accepts
 `fail-on-severity` and never posts a PR comment. The public-content job
 verifies the pinned Gitleaks archive and scans the checkout, history,
-raw blobs, authors, committers and messages across all fetched refs and
-the checked-out commit. A shallow clone fails. All four Gitleaks scans
+raw blobs, file names, authors, committers and messages across all fetched
+refs and the checked-out commit. It also scans the name, tagger and message
+of every fetched tag. A shallow clone fails. All four Gitleaks scans
 ignore inline suppression comments, use explicit rules outside the checkout
 and reject a root `.gitleaksignore` file. A checkout `.gitleaks.toml` cannot
 replace the pinned defaults.
 
 Omit `identifier-script` if the caller has no local checker. The Python
 script runs once without arguments, then with `--stdin` on unfiltered
-blobs and again on commit metadata, messages and paths. Use plain
+blobs and again on commit metadata, messages, paths and tag data. Use plain
 repository-relative paths without symlinks for both file inputs. The job
 copies these controls from the base commit for pull requests and the
 pushed commit for pushes. Merge them before enabling a caller. The script
