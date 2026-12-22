@@ -8,7 +8,7 @@ Release becomes visible only when every other channel already works.
 | Action | What it does | What it refuses |
 |---|---|---|
 | `actions/release-verify` | Checks the tag and gives its `version` | A tag that is not on `main`, does not match the version files, or moved |
-| `actions/release-python` | Builds the wheel and the sdist, installs the wheel in a clean environment and runs its command | A build that does not install or start |
+| `actions/release-python` | Builds and uploads the wheel and the sdist, then installs the wheel in a clean environment and runs its command | A build that does not install or start |
 | `actions/release-image` | Builds amd64 and arm64 with an SBOM and an attestation, then tags the image | An image that has no attestation or that nobody can pull without an account |
 | `actions/release-finalize` | Replaces the files of the draft with the files of this run and `SHA256SUMS`, attests them and publishes the release | A moved tag, files that differ from PyPI, or a published release with other files |
 
@@ -46,6 +46,11 @@ actions.
 files with an artifact such as `release-binaries`. The artifact holds files without
 folders and no `SHA256SUMS`. Name the job in `needs` of `finalize`: without that, the
 release can become public before the files exist. Images stay in the registry.
+
+`release-python` uploads its artifact before it installs the wheel, so the installed
+code cannot change the files. The artifact therefore also exists when that check fails.
+Every job that publishes the files must name the `python` job in `needs`, directly or
+through another job, and must not run after a failure (`if: always()`).
 
 To verify the files of a release:
 
