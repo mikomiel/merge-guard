@@ -108,7 +108,6 @@ CONTROL_CHARACTERS = [
 LINE_BREAKS = [case for case in CONTROL_CHARACTERS if case[1] in "\n\r\u2028\u2029"]
 
 
-#: (label, data, stable reason, a fragment the detail must contain)
 class _Unprintable:
     """A key that an in-process caller can pass and that cannot be turned into text."""
 
@@ -119,6 +118,48 @@ class _Unprintable:
         raise RuntimeError("no text")
 
 
+#: A table holding one entry, by the dotted name a refusal gives its list.
+ENTRY_LISTS = {
+    "rule[0].exact": lambda entry: _with_rule(exact=[entry]),
+    "rule[0].prefixes": lambda entry: _with_rule(prefixes=[entry]),
+    "rule[0].exempt_prefixes": lambda entry: _with_rule(exempt_prefixes=[entry]),
+    "rule[0].exempt_suffixes": lambda entry: _with_rule(exempt_suffixes=[entry]),
+    "doc_only.suffixes": lambda entry: _with(doc_only={"suffixes": [entry]}),
+    "doc_only.prefixes": lambda entry: _with(doc_only={"prefixes": [entry]}),
+    "model_definition.files": lambda entry: _with(model_definition={"files": [entry]}),
+}
+
+#: Entries no repository-relative path can match, by the kind of list: a whole path, the
+#: start of a path and the end of a path.
+_NEVER = {
+    "path": ("a//b", "a/", ".", "..", "a/.", "a/..", "a/./b", "a/../b", "../a"),
+    "prefix": ("a//", "a//b", "a/./", "a/../b", "../"),
+    "suffix": ("a//b", "//a", "a/", "/", "/.", "a/..", "a/./b"),
+}
+
+#: Entries that look close to the ones above and do match some path.
+_MATCHING = {
+    "path": (".a", "..a", "a/.b", "a./b", "a..b"),
+    "prefix": ("a/", ".", "..", "a/.", "a/..", ".a/"),
+    "suffix": (".", "..", "./a", "../a", "/a", ".a"),
+}
+
+_KINDS = {
+    "rule[0].exact": "path",
+    "rule[0].prefixes": "prefix",
+    "rule[0].exempt_prefixes": "prefix",
+    "rule[0].exempt_suffixes": "suffix",
+    "doc_only.suffixes": "suffix",
+    "doc_only.prefixes": "prefix",
+    "model_definition.files": "path",
+}
+
+NEVER_MATCHING = [
+    (where, ENTRY_LISTS[where], entry) for where, kind in _KINDS.items() for entry in _NEVER[kind]
+]
+
+
+#: (label, data, stable reason, a fragment the detail must contain)
 REFUSALS = [
     ("top level is not a table", lambda: ["rule"], "rules_wrong_type", "(top level)"),
     ("unknown section", lambda: _with(extras={}), "rules_unknown_field", "extras"),
@@ -236,6 +277,11 @@ REFUSALS = [
      "rules_entry_invalid", "rule[0].prefixes[0]"),
     ("a backslash is not a separator", lambda: _with_rule(exact=["src\\a.py"]),
      "rules_entry_invalid", "rule[0].exact[0]"),
+    *[
+        (f"a {where} entry {entry!r} can never match", lambda build=build, entry=entry: build(entry),
+         "rules_entry_invalid", f"{where}[0]")
+        for where, build, entry in NEVER_MATCHING
+    ],
     ("exempt_prefixes is not a list", lambda: _with_rule(exempt_prefixes="t/"),
      "rules_wrong_type", "rule[0].exempt_prefixes"),
     ("a glob exempt suffix", lambda: _with_rule(exempt_suffixes=["*.md"]),
@@ -261,6 +307,9 @@ FILE_REFUSALS = ("rules_unreadable", "rules_not_toml")
 #: tests under "A call without a rule set" are its failing cases.
 CALL_REFUSALS = ("rules_required",)
 
+#: Refusals of a changed path. The tests under "A quoted path" are its failing cases.
+PATH_REFUSALS = ("path_quoted",)
+
 
 def _refusal(data) -> str:
     with pytest.raises(assurance.RulesUnusable) as caught:
@@ -284,10 +333,23 @@ def test_the_smallest_usable_table_is_accepted():
     assert rules.model_files == frozenset() and rules.model_fields == frozenset()
 
 
+@pytest.mark.parametrize("where", _KINDS)
+def test_an_entry_some_path_can_match_is_accepted(where):
+    """``./a`` and ``/a`` open a suffix only: elsewhere a leading ``./`` or ``/`` is refused."""
+    for entry in _MATCHING[_KINDS[where]]:
+        assurance.validate_rules(ENTRY_LISTS[where](entry))
+
+
+def test_a_model_definition_field_is_a_name_not_a_path():
+    for name in ("a//b", "a/", ".", ".."):
+        assurance.validate_rules(_with(model_definition={"fields": [name]}))
+
+
 def test_every_published_reason_has_a_failing_case_and_a_document_row():
-    """Each ``rules_*`` code is permanent, so none ships untested or undocumented."""
-    in_code = set(re.findall(r'"(rules_[a-z_]+)', SCRIPT.read_text(encoding="utf-8")))
+    """Each ``rules_*`` and ``path_*`` code is permanent, so none ships untested or undocumented."""
+    in_code = set(re.findall(r'"(rules_[a-z_]+|path_quoted)', SCRIPT.read_text(encoding="utf-8")))
     tested = {case[2] for case in REFUSALS} | set(FILE_REFUSALS) | set(CALL_REFUSALS)
+    tested |= set(PATH_REFUSALS)
     assert in_code == tested
     document = DOCUMENT.read_text(encoding="utf-8")
     for reason in sorted(in_code):
@@ -1131,6 +1193,49 @@ def test_the_script_without_rules_refuses_and_prints_no_rows(tmp_path):
     assert done.stdout == ""
     assert done.stderr == f"merge_guard_refused: {_required_message()}\n"
     assert "Traceback" not in done.stderr
+
+
+# A quoted path.
+
+#: How Git prints ``café.py`` by default, and a name with a tab under any setting.
+QUOTED_PATHS = [r'"src/auth/caf\303\251.py"', r'"src/auth/a\tb.py"']
+
+
+@pytest.mark.parametrize("quoted", QUOTED_PATHS)
+@pytest.mark.parametrize("call", [
+    lambda paths, rules: assurance.classify_change(frozenset(paths), [], rules=rules),
+    lambda paths, rules: assurance.c1_path_rules_by_path(iter(paths), rules=rules),
+    lambda paths, rules: assurance.assurance_route_for("C1", frozenset(paths), rules=rules),
+    lambda paths, rules: assurance.assurance_route_for("C2", frozenset(paths), rules=rules),
+    lambda paths, rules: assurance.assurance_route_for("C3", frozenset(paths), rules=rules),
+], ids=["classify_change", "c1_path_rules_by_path", "route C1", "route C2", "route C3"])
+def test_every_entry_point_refuses_a_quoted_path(call, quoted, reference):
+    """A quoted path starts with ``"``, so no rule would select it. The other paths of
+    the change do not make it answer."""
+    with pytest.raises(assurance.PathQuoted) as caught:
+        call(["repos.yaml", quoted], reference)
+    assert str(caught.value) == f"path_quoted: {quoted}"
+
+
+def test_a_quoted_path_with_a_line_break_is_written_escaped(reference):
+    """Only an in-process caller can pass one: the script reads one path per line."""
+    with pytest.raises(assurance.PathQuoted) as caught:
+        assurance.classify_change(frozenset({'"a\nb'}), [], rules=reference)
+    assert str(caught.value) == "path_quoted: " + ascii('"a\nb')
+
+
+def test_a_quote_inside_a_path_is_not_a_quoted_path(reference):
+    result = assurance.classify_change(frozenset({'notes/a"b.md'}), [], rules=reference)
+    assert result.gate_class == "C2"
+
+
+@pytest.mark.parametrize("quoted", QUOTED_PATHS)
+def test_the_script_refuses_a_quoted_path_and_prints_no_rows(tmp_path, quoted):
+    done = _run_script(tmp_path, f"repos.yaml\n{quoted}\n", "--rules",
+                       str(assurance.REFERENCE_RULES_PATH))
+    assert done.returncode == 2
+    assert done.stdout == ""
+    assert done.stderr == f"merge_guard_refused: path_quoted: {quoted}\n"
 
 
 # The documentation.

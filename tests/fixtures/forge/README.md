@@ -109,8 +109,9 @@ with `sort=leastindex`, and each changed file names the commit of its list in
 
 For GitHub the adapter calls `gh api`. A replay answers the command
 `gh api --hostname github.com --method <method> <path without the leading />`
-with the body on standard output, and exits 0 for a 2xx status and 1 for any
-other status.
+with the body on standard output, and exits 0 for a 2xx status. For any other
+status it exits 1 and ends its error line with the status, for example
+`gh: recorded (HTTP 409)`.
 
 ## Replaying a case
 

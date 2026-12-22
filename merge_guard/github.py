@@ -8,11 +8,12 @@ requests, its refusal codes and its postconditions are the ones the engine had.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from typing import Any
 
 from . import policy as mg
-from .forge import ApiError
+from .forge import ApiError, MergeLanded
 
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 #: One page only. A longer list is refused rather than followed: every page is
@@ -66,7 +67,11 @@ class GitHub:
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ApiError("github_transport_unavailable") from exc
-        if result.returncode != 0 or len(result.stdout.encode()) > MAX_RESPONSE_BYTES:
+        if result.returncode != 0:
+            # gh ends its error line with the status, when GitHub answered at all.
+            status = re.search(r"\(HTTP (\d{3})\)$", result.stderr or "", re.MULTILINE)
+            raise ApiError("github_api_failed", int(status[1]) if status else None)
+        if len(result.stdout.encode()) > MAX_RESPONSE_BYTES:
             raise ApiError("github_api_failed")
         try:
             return json.loads(result.stdout)
@@ -119,7 +124,48 @@ class GitHub:
                 break
         if total is None or len(latest) != total:
             raise ApiError("github_check_runs_incomplete")
+        self._name_workflows(sha, latest)
         return latest
+
+    def _name_workflows(self, sha: str, runs: list[Any]) -> None:
+        """Add ``workflow_id`` to the Actions runs where the policy needs it.
+
+        A check run names its suite but not its workflow. The workflow matters
+        only when runs of one name are in more than one suite and one of them is
+        not a success, so any other head costs no extra read. A workflow that
+        cannot be read stays absent: the policy then lets no run of another
+        suite replace that run, so a failed read can refuse but never admit.
+        """
+        actions: list[tuple[dict[str, Any], int]] = []
+        suites: dict[str, set[int]] = {}
+        unsettled: set[str] = set()
+        for run in runs:
+            try:
+                run.pop("workflow_id", None)  # Only the read below may name a workflow.
+                name, app, suite = run["name"], run["app"]["id"], run["check_suite"]["id"]
+            except (AttributeError, KeyError, TypeError):
+                continue  # The policy judges a record without these fields.
+            if app != mg.ACTIONS_APP_ID or type(name) is not str or type(suite) is not int:
+                continue
+            actions.append((run, suite))
+            suites.setdefault(name, set()).add(suite)
+            if run.get("conclusion") != "success":
+                unsettled.add(name)
+        if not any(len(suites[name]) > 1 for name in unsettled):
+            return
+        workflows: dict[int, int] = {}
+        try:
+            for page in range(1, MAX_PAGES + 1):
+                chunk = self.request(
+                    f"actions/runs?head_sha={sha}&per_page=100&page={page}")["workflow_runs"]
+                workflows.update((item["check_suite_id"], item["workflow_id"]) for item in chunk)
+                if len(chunk) < 100:
+                    break
+        except (ApiError, KeyError, TypeError):
+            pass
+        for run, suite in actions:
+            if suite in workflows:
+                run["workflow_id"] = workflows[suite]
 
     def statuses(self, sha: str) -> list[dict[str, Any]]:
         return self.pages(f"commits/{sha}/statuses")
@@ -180,7 +226,12 @@ class GitHub:
         if (not isinstance(result, dict) or result.get("merged") is not True
                 or not mg.valid_sha(result.get("sha"))):
             raise ApiError("merge_not_confirmed")
-        after = self.pull(number)
+        try:
+            after = self.pull(number)
+        except ApiError as exc:
+            raise MergeLanded(str(exc)) from exc
+        if not isinstance(after, dict):
+            raise MergeLanded("merge_postcondition_unproven")
         if (after.get("merged") is not True or after.get("state") != "closed"
                 or (after.get("head") or {}).get("sha") != sha
                 or after.get("merge_commit_sha") != result["sha"]):

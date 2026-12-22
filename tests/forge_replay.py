@@ -61,6 +61,11 @@ def _body_text(response: dict[str, Any]) -> str:
     return json.dumps(response["body"]) if "body" in response else ""
 
 
+def _gh_error(response: dict[str, Any]) -> str:
+    status = response["status"]
+    return "" if 200 <= status < 300 else f"gh: recorded (HTTP {status})\n"
+
+
 def github_run(exchanges: Exchanges):
     """A stand-in for ``subprocess.run`` that answers ``gh api`` from the case."""
 
@@ -70,14 +75,14 @@ def github_run(exchanges: Exchanges):
             response = exchanges.answer("POST", "/graphql", {"number": int(fields["number"])})
             ok = 200 <= response["status"] < 300
             return subprocess.CompletedProcess(command, 0 if ok else 1,
-                                               stdout=_body_text(response), stderr="")
+                                               stdout=_body_text(response), stderr=_gh_error(response))
         assert command[:5] == ["gh", "api", "--hostname", "github.com", "--method"], command
         method, target = command[5], "/" + command[6]
         body = json.loads(input) if input is not None else None
         response = exchanges.answer(method, target, body)
         ok = 200 <= response["status"] < 300
         return subprocess.CompletedProcess(command, 0 if ok else 1,
-                                           stdout=_body_text(response), stderr="")
+                                           stdout=_body_text(response), stderr=_gh_error(response))
 
     return run
 

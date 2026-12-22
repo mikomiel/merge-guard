@@ -12,36 +12,36 @@
       "bytes": 572
     },
     "merge_guard/cli.py": {
-      "sha256": "9ad1fae77bea89d26169f4f6f6a4f7b5a902a7119008fe5d337650bb2d4ba291",
-      "bytes": 4164
+      "sha256": "b76528fb477d07d7363a0d19b4084053637ff1ad4309a9dfa5a294d84d426845",
+      "bytes": 4386
     },
     "merge_guard/dispatch.py": {
       "sha256": "83083e560d03aceb395745f4d8ffdf2a228cc48aaf4eb94bef50f6c4d8909c47",
       "bytes": 5647
     },
     "merge_guard/engine.py": {
-      "sha256": "f4189f2194e53d5f54aa0f74c66c2dc89b6551b29b45d95ff615ef20530dc2d0",
-      "bytes": 18694
+      "sha256": "522d76f8cb17e2d00c7cc50c7d2207e54a3f4e457d6f402130695ca61719d264",
+      "bytes": 26738
     },
     "merge_guard/forge.py": {
-      "sha256": "0648c0191c6e4f6c908a569455f4119fc85a14decb5d1a8ceb2b163403b53b4d",
-      "bytes": 6297
+      "sha256": "ff02feb6e7aea8855416260b91b8d63e46979d7d943328af4158b411e760bd9a",
+      "bytes": 7050
     },
     "merge_guard/forgejo.py": {
-      "sha256": "4146a97d9d875139048a5f6bb2f32b1be28e6c890cf7231a609369e25a55b9dd",
-      "bytes": 31357
+      "sha256": "1c8edfe78dff1b19f30e7571c7257d94929e8211c4750afdef03c1302243b99f",
+      "bytes": 31549
     },
     "merge_guard/github.py": {
-      "sha256": "8e20c09b681bc17d860b4216b28e61f9675da2561f91bc5fb3e5e98e90e6c684",
-      "bytes": 19877
+      "sha256": "82e673d2ef3090a026a7eee486ca57459aec7a94c889975def0bf7936766ed73",
+      "bytes": 22410
     },
     "merge_guard/policy.py": {
-      "sha256": "5552798fb36e20fd4e406edd41884cabe13de03735d21ce795658cda3365224d",
-      "bytes": 33660
+      "sha256": "292a340012c6f928ac5bf6b38a880b191432dce81e311657a49bf98dd04281e8",
+      "bytes": 35483
     },
     "scripts/assurance.py": {
-      "sha256": "dfb8f967c5732ee96ba1aac3c25f684d5776cb689d8f24ebbb1ec7e44596547a",
-      "bytes": 31531
+      "sha256": "f165f2d5ea49bbba1fc19da22dd7caccfbd23a2a92bba62561de054108edae99",
+      "bytes": 33455
     },
     "scripts/merge_guard.py": {
       "sha256": "5e5369409b73c6f0a1fb55e5d3f29d92d3d11aa370bc16c32285edd102cc054a",
