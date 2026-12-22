@@ -43,7 +43,7 @@ import urllib.request
 from typing import Any
 
 from . import policy as mg
-from .forge import ApiError
+from .forge import ApiError, MergeLanded
 
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_PAGES = 10
@@ -229,11 +229,15 @@ class Forgejo:
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
         except urllib.error.HTTPError as exc:
             exc.close()
-            raise ApiError("forgejo_api_failed") from exc
+            raise ApiError("forgejo_api_failed", exc.code) from exc
         except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
-            raise ApiError("forgejo_transport_unavailable") from exc
-        if not 200 <= status < 300 or len(raw) > MAX_RESPONSE_BYTES:
-            raise ApiError("forgejo_api_failed")
+            timeout = isinstance(getattr(exc, "reason", exc), TimeoutError)
+            raise ApiError("forgejo_transport_unavailable",
+                           error_class="timeout" if timeout else "no_status") from exc
+        if not 200 <= status < 300:
+            raise ApiError("forgejo_api_failed", status)
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise ApiError("forgejo_api_failed", error_class="too_large")
         if not raw.strip():
             return headers, None
         try:
@@ -603,8 +607,13 @@ class Forgejo:
             raise ApiError("merge_write_refused")
         self._send("POST", self._repo(f"pulls/{number}/merge"),
                    {"Do": "squash", "head_commit_id": sha})
-        after = self.pull(number)
-        if (not isinstance(after, dict) or after.get("merged") is not True
+        try:
+            after = self.pull(number)
+        except ApiError as exc:
+            raise MergeLanded(str(exc), exc.status, exc.error_class) from exc
+        if not isinstance(after, dict):
+            raise MergeLanded("merge_postcondition_unproven")
+        if (after.get("merged") is not True
                 or after.get("state") != "closed" or _at(after, "head", "sha") != sha
                 or not mg.valid_sha(after.get("merge_commit_sha"))):
             raise ApiError("merge_postcondition_unproven")

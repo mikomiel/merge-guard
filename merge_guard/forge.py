@@ -27,6 +27,10 @@ Records:
   ``status`` (``completed`` when finished), ``conclusion``, ``app.id``. The
   engine counts a required check only when ``app.id`` is
   ``policy.ACTIONS_APP_ID``, which means the forge's own CI service wrote it.
+  Optional: ``workflow_id`` and ``check_suite.id``. For that app they say which
+  runs of one name replace each other. Without ``workflow_id`` only a run of the
+  same suite replaces a run; without both, nothing does, so an older red run
+  still refuses.
 - status: any other commit status, the gate's own included. ``id``,
   ``context``, ``state``, ``description``, ``creator.login``, ``creator.type``.
   The gate's own status counts only when its creator is
@@ -47,7 +51,8 @@ Records:
 
 Writes (``publish``, ``merge``, ``comment``, ``close_issue``) need an adapter
 built with ``apply=True``. ``merge`` is the expected-head merge: it merges
-``sha`` or refuses, and it proves the result by re-reading the pull request.
+``sha`` or refuses, and it proves the result by re-reading the pull request. When
+the forge confirmed the merge and only that read failed, it raises ``MergeLanded``.
 ``close_issue`` proves the issue reports ``state: closed`` or refuses.
 """
 
@@ -57,7 +62,29 @@ from typing import Any, Protocol
 
 
 class ApiError(RuntimeError):
-    """A forge operation is unavailable or its postcondition is unproven."""
+    """A forge operation is unavailable or its postcondition is unproven.
+
+    ``status`` is the HTTP status when the forge answered with an error, and None
+    when it gave no answer or the status is not known. ``error_class`` says how a
+    request failed: ``http_error``, ``timeout``, ``no_status`` or ``too_large``.
+    Neither ever holds text from the forge.
+    """
+
+    def __init__(self, code: str, status: int | None = None,
+                 error_class: str | None = None) -> None:
+        super().__init__(code)
+        self.status = status
+        self.error_class = "http_error" if status is not None else error_class
+
+    @property
+    def detail(self) -> dict[str, Any]:
+        """The output fields that go with the code; empty when no request failed."""
+        fields = {"error_class": self.error_class, "http_status": self.status}
+        return {name: value for name, value in fields.items() if value is not None}
+
+
+class MergeLanded(ApiError):
+    """The forge confirmed the merge, but the pull request could not be read after it."""
 
 
 class Forge(Protocol):
@@ -118,7 +145,7 @@ class Forge(Protocol):
         ...
 
     def merge(self, number: int, sha: str) -> None:
-        """Merge exactly ``sha`` or raise; a merge is proven by a re-read."""
+        """Merge exactly ``sha`` or raise; ``MergeLanded`` when only the re-read failed."""
         ...
 
     def comment(self, number: int, body: str) -> None:

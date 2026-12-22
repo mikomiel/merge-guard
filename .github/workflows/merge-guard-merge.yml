@@ -23,6 +23,8 @@ permissions:
   # silently. The engine repeats the close from the forge's own list.
   issues: write
   checks: read
+  # Names the workflow of a check run: see "Check runs with one name" in docs/cli.md.
+  actions: read
   statuses: read
 
 concurrency:

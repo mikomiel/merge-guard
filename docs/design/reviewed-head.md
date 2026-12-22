@@ -144,9 +144,9 @@ or its edit, and `current_head_approval_required`. A `reviewed_head_*` code
 applies only to an approval whose `commit_id` is the head, and only after the
 #19 timestamp check accepted it. An approval of an earlier head keeps
 `current_head_approval_required`. A draft still reads `pull_request_is_draft`. A
-bad line is a per-head `pending` reason, never an engine refusal: that would
-stop the run, and the review workflow would mark every known head
-`review_snapshot_unavailable`, blocking every pull request.
+bad line is a per-head `pending` reason, never an engine refusal: that would make
+the pull request unreadable, so its head would get `review_snapshot_unavailable`
+instead of the reason, and every review run would exit 1.
 
 ## Carry and refresh
 
