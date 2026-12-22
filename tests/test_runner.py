@@ -204,7 +204,7 @@ def test_revocation_failure_publishes_no_success():
     assert fake.published == []
 
 
-def test_a_failed_snapshot_revokes_every_known_head():
+def test_changed_refs_revoke_every_head_they_touch():
     class Shifting(Fake):
         def __init__(self):
             super().__init__(prs=[pull(1, HEAD)])
@@ -215,11 +215,10 @@ def test_a_failed_snapshot_revokes_every_known_head():
             return pull(1, HEAD) if self.calls == 1 else pull(1, OTHER)  # refs moved
 
     fake = Shifting()
-    with pytest.raises(runner.ApiError):
-        runner.run_review(fake, policy(), apply=True, event_head=OTHER)
+    runner.run_review(fake, policy(), apply=True, event_head=OTHER)
     assert sorted(fake.published) == sorted([
-        (HEAD, "pending", "review_snapshot_unavailable"),
-        (OTHER, "pending", "review_snapshot_unavailable"),
+        (HEAD, "pending", "review_snapshot_refs_changed"),
+        (OTHER, "pending", "review_snapshot_refs_changed"),
     ])
 
 

@@ -26,9 +26,17 @@ for project-specific identifiers before pushing.
 
 ```bash
 set -euo pipefail
-gitleaks git --redact --no-banner --log-opts='--diff-merges=first-parent HEAD' .
-bash scripts/git_history_blobs.sh | gitleaks stdin --redact --no-banner
-git log HEAD --format=%B | gitleaks stdin --redact --no-banner
+[[ ! -e .gitleaksignore && ! -L .gitleaksignore ]] || exit 2
+tools="$(mktemp -d)"
+mkdir "$tools/empty"
+printf '[extend]\nuseDefault = true\n' > "$tools/default.toml"
+flags=(--redact --no-banner --ignore-gitleaks-allow --gitleaks-ignore-path "$tools/empty" --config "$tools/default.toml")
+# Start every stream with the same text, so that its shape does not affect the scan.
+# The text is longer than one Gitleaks read (100 kB) and ends in a blank line.
+lead_text() { printf 'text%.0s\n\n' {1..25000}; cat; }
+gitleaks git "${flags[@]}" --log-opts='--diff-merges=first-parent HEAD' .
+bash scripts/git_history_blobs.sh | lead_text | gitleaks stdin "${flags[@]}"
+git log HEAD --format=%B | lead_text | gitleaks stdin "${flags[@]}"
 python3 scripts/check_estate_identifiers.py
 bash scripts/git_history_blobs.sh | python3 scripts/check_estate_identifiers.py --stdin
 git log HEAD --format=%B | python3 scripts/check_estate_identifiers.py --stdin
