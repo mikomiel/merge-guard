@@ -129,7 +129,11 @@ Check, in this order:
 
 1. **The required checks, on this head.** Every name in `required_checks` needs a
    completed, successful run for the exact head, from the Actions app. A run on an
-   earlier head does not count.
+   earlier head does not count. When several workflows have a job with that name, it
+   must pass in each of them:
+   [Check runs with one name](cli.md#check-runs-with-one-name). If a newer green run
+   does not replace an older red one after you raise the pin, check that the workflow
+   that merges grants `actions: read`.
 2. **The ordinary-path allowlist.** The automation merges only paths listed under
    `[paths].ordinary` — here `README.md`, `CHANGELOG.md` and `docs/**`. Anything
    else, including this repository's own `scripts/` and `tests/`, is refused by

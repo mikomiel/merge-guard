@@ -27,6 +27,10 @@ Records:
   ``status`` (``completed`` when finished), ``conclusion``, ``app.id``. The
   engine counts a required check only when ``app.id`` is
   ``policy.ACTIONS_APP_ID``, which means the forge's own CI service wrote it.
+  Optional: ``workflow_id`` and ``check_suite.id``. For that app they say which
+  runs of one name replace each other. Without ``workflow_id`` only a run of the
+  same suite replaces a run; without both, nothing does, so an older red run
+  still refuses.
 - status: any other commit status, the gate's own included. ``id``,
   ``context``, ``state``, ``description``, ``creator.login``, ``creator.type``.
   The gate's own status counts only when its creator is
