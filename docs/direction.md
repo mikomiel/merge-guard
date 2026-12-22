@@ -1,8 +1,8 @@
 # Direction
 
 This page records where merge-guard is going and what it deliberately does not
-do. It is a direction, not a promise of dates. The contract that exists today
-is [cli.md](cli.md); nothing here changes it.
+do. It gives no dates. The contract that exists today is [cli.md](cli.md); nothing
+here changes it.
 
 ## Users
 
@@ -11,21 +11,30 @@ is [cli.md](cli.md); nothing here changes it.
 - Self-hosters who run a fleet of agent sessions against Forgejo or Gitea and
   need the same rules there.
 
-## Scope, in order
+## Today
 
-1. **Evidence gate** (today): a merge needs an approving review and a green CI
-   verdict that both belong to the exact head. Every refusal has a stable code.
-2. **Two forges**: one engine behind a forge port, with a GitHub adapter and a
-   Forgejo adapter, with the same rules and the same refusal vocabulary on both
-   ([#34](https://github.com/mikomiel/merge-guard/issues/34)).
-3. **Merge executor**: a merge queue and a merge train that run the gate
-   repeatedly, park what cannot land, and merge with the expected-head
-   primitive. Agents never merge; the executor merges ordinary paths when the
-   evidence holds, and a person merges sensitive paths.
-4. **The agent workflow around it**, later and only where measured need exists:
-   an executor container, webhook ingestion with periodic reconciliation as the
-   fallback, an event stream for agent sessions, and a local component for task
-   branches and publication.
+- **Evidence gate**: a merge needs an approving review and a green CI verdict that
+  both belong to the exact head. Every refusal has a stable code. One merge run
+  merges at most one pull request. A person merges a change to a sensitive path.
+- **Two forges**: one engine behind a forge port, with a GitHub adapter and a
+  Forgejo adapter
+  ([#34](https://github.com/mikomiel/merge-guard/issues/34)). The command line
+  reads Forgejo and does not write to it: [cli.md](cli.md#forgejo).
+
+## Planned
+
+- **Several pull requests**: a failure on one does not stop the others, the oldest
+  goes first and a landed merge is always reported
+  ([#100](https://github.com/mikomiel/merge-guard/issues/100)).
+- **One CI evidence rule**, with its reason codes and tests. It is the first part
+  of the merge executor import
+  ([#99](https://github.com/mikomiel/merge-guard/issues/99)).
+- **Command line help for one pull request**: why it does not merge, and what is
+  wrong in the setup of its repository
+  ([#101](https://github.com/mikomiel/merge-guard/issues/101)).
+- **A read-only batch preview**: which approved and green pull requests could merge
+  together. It writes nothing. Whether a later mode writes is not decided
+  ([#102](https://github.com/mikomiel/merge-guard/issues/102)).
 
 ## Target layers
 
@@ -36,9 +45,9 @@ in `merge_guard/forge.py`, and `merge_guard/github.py` and
 | Layer | Owns | Credential |
 |---|---|---|
 | Contract and fixtures | Refusal codes, verdict cases, policy schema, recorded forge responses as JSON data | None |
-| Engine | The verdict, the classifier, later the executor; its only I/O is reading the classifier rule file | None |
+| Engine | The verdict and the classifier; its only I/O is reading the classifier rule file | None |
 | Forge adapters | GitHub and Forgejo transport behind one port | The caller's |
-| Surfaces | The composite Action; the command line installed from a release tag; later an executor container | The surface's own |
+| Surfaces | The composite Action; the command line installed from a release tag | The surface's own |
 
 The rules exist once, in the engine. A consumer that cannot depend on this
 repository at run time vendors a pinned, digest-checked copy of a release, as
@@ -94,6 +103,7 @@ own tests.
 ## Not planned
 
 - A hosted, multi-tenant service.
+- A merge train.
 - An agent-initiated merge operation.
 - A third-party HTTP client inside the gate.
 - A registry release before the command-line contract settles.
