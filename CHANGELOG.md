@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.11.0](https://github.com/mikomiel/merge-guard/compare/v0.10.0...v0.11.0) (2026-12-23)
+
+
+### Features
+
+* **action:** write the result of a run to the job summary ([#163](https://github.com/mikomiel/merge-guard/issues/163)) ([173107c](https://github.com/mikomiel/merge-guard/commit/173107c55b88ca9ef6d835244678a8a1b097c278)), refs [#154](https://github.com/mikomiel/merge-guard/issues/154)
+* **doctor:** check merge methods and bypass lists of rulesets ([#161](https://github.com/mikomiel/merge-guard/issues/161)) ([121378d](https://github.com/mikomiel/merge-guard/commit/121378d3a6340735e4fa6e618c18a78efee9daf9)), refs [#155](https://github.com/mikomiel/merge-guard/issues/155)
+* name the cause and the next step in each refusal ([#160](https://github.com/mikomiel/merge-guard/issues/160)) ([7ca242c](https://github.com/mikomiel/merge-guard/commit/7ca242c0e65fbea411803278b8ef722b48fa4264)), refs [#154](https://github.com/mikomiel/merge-guard/issues/154)
+
+
+### Bug Fixes
+
+* **merge:** check the base branch just before and after a merge ([#156](https://github.com/mikomiel/merge-guard/issues/156)) ([31f433e](https://github.com/mikomiel/merge-guard/commit/31f433e0c8c4d9197df8b04ea2e7c05d1511a6b4))
+* read a paged Forgejo timeline and prove it complete ([#157](https://github.com/mikomiel/merge-guard/issues/157)) ([989996d](https://github.com/mikomiel/merge-guard/commit/989996dd6bc965ddbd696e7d497734c0fe38d003)), refs [#146](https://github.com/mikomiel/merge-guard/issues/146)
+* refuse malformed forge answers with a documented code ([#159](https://github.com/mikomiel/merge-guard/issues/159)) ([e050823](https://github.com/mikomiel/merge-guard/commit/e050823a78877208348fd8df3bf556f8443cae8b))
+
 ## [0.10.0](https://github.com/mikomiel/merge-guard/compare/v0.9.0...v0.10.0) (2026-12-23)
 
 
