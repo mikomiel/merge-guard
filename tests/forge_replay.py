@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import subprocess
 import urllib.error
 import urllib.parse
@@ -42,11 +43,20 @@ def _key(method: str, target: str, body: Any) -> tuple[Any, ...]:
     return method, path, sorted(urllib.parse.parse_qsl(query, keep_blank_values=True)), body
 
 
+#: The read of the base changes. A case that records none gets this answer: the
+#: pull request never got another base branch.
+BASE_CHANGES = re.compile(r"/repos/[^/]+/[^/]+/issues/\d+/(?:events|timeline)(?:\?.*)?")
+NO_BASE_CHANGE = {"status": 200, "headers": {"X-Total-Count": "1"},
+                  "body": [{"event": "reviewed", "type": "review"}]}
+
+
 class Exchanges:
     """Each request takes the first unserved exchange with the same request."""
 
     def __init__(self, exchanges: list[dict[str, Any]]) -> None:
         self.pending = list(exchanges)
+        self.no_base_change = not any(
+            BASE_CHANGES.fullmatch(item["request"]["path"]) for item in exchanges)
 
     def answer(self, method: str, target: str, body: Any) -> dict[str, Any]:
         wanted = _key(method, target, body)
@@ -54,6 +64,8 @@ class Exchanges:
             request = exchange["request"]
             if _key(request["method"], request["path"], request.get("body")) == wanted:
                 return self.pending.pop(index)["response"]
+        if self.no_base_change and method == "GET" and BASE_CHANGES.fullmatch(target):
+            return NO_BASE_CHANGE
         raise AssertionError(f"no recorded exchange for {method} {target} {body!r}")
 
 

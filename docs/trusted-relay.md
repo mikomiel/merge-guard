@@ -7,8 +7,11 @@ You can keep that restriction in place.
 
 1. `review-relay.yml` runs on `pull_request` events for the base branch
    (`opened`, `reopened`, `synchronize`, `ready_for_review`, `converted_to_draft`,
-   `closed`) and on `pull_request_review` events (`submitted`, `edited`, `dismissed`).
-   It uses `permissions: {}`, checks out no code and prints one fixed message.
+   `closed`, `edited`) and on `pull_request_review` events (`submitted`, `edited`,
+   `dismissed`). It uses `permissions: {}`, checks out no code and prints one fixed
+   message. For an edited pull request its job runs only when the base branch changed.
+   GitHub still completes the run of another edit, without a runner, and that
+   completion wakes the publisher too.
 2. Completion of the relay or CI wakes `merge-guard-review.yml` via
    `workflow_run`. The publisher checks out only the protected default branch.
    It reads live reviews, refs and checks from the forge. It does not use a
@@ -123,7 +126,24 @@ snapshot. The status records what the gate saw, for the head it saw it on.
 
 ## What an approval proves
 
-The gate applies a timestamp plausibility check to an approval of `head`. It
+An approval is for one head on one base branch. Another base branch gives the same
+head another diff, so an approval counts only when it was submitted after the last
+base change of the pull request. In the same second is not after. Otherwise the
+reason is `approval_before_base_change`, and the pull request needs a new approval.
+
+- The rule holds for an approval of the head, for a carried approval and for an
+  explicit request, in `review` and in `merge`. A change request still blocks.
+- A change that the forge makes itself counts too: GitHub and Forgejo can move a pull
+  request to another base when its base branch was merged.
+- The gate reads the base changes only when an approval would count otherwise. When it
+  cannot read them, it refuses that pull request alone.
+- A new commit on the same base branch is not a base change.
+
+Required CI checks are bound to the head commit, not to the base branch. A run from
+before the base change still counts. CI that must see the new base has to run again on
+a new commit, and that commit then needs its own approval.
+
+The gate also applies a timestamp plausibility check to an approval of `head`. It
 compares the review's `submitted_at` — the forge's own timestamp — with the head
 commit's committer date, and refuses `approved_at_head` when the head committed
 more than 300 seconds after the review was submitted.

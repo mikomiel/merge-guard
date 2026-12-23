@@ -90,7 +90,7 @@ def test_a_later_change_request_wins():
 
 def test_the_plan_carries_the_description_to_the_status():
     pr_data = dict(pr(), reviews=[review("APPROVED", OLD)], maintainers=[], carried_heads=[OLD],
-                   head_committed_at=COMMITTED_AT)
+                   base_changed_at=None, head_committed_at=COMMITTED_AT)
     plan = mg.review_plan([pr_data], policy())
     assert plan[HEAD] == ("success", "approved at cccccccccccc (carried, unchanged diff)")
 
@@ -99,7 +99,7 @@ def test_a_stale_approval_plans_a_refusal_in_review_mode():
     # Review mode publishes what review_plan decides, so a head that postdates
     # the approval must plan a refusal rather than `approved_at_head` (#15).
     pr_data = dict(pr(), reviews=[review("APPROVED", HEAD)], maintainers=[],
-                   carried_heads=[], head_committed_at="2026-11-11T08:04:39Z")
+                   carried_heads=[], base_changed_at=None, head_committed_at="2026-11-11T08:04:39Z")
     assert mg.review_plan([pr_data], policy())[HEAD] == (
         "pending", "current_head_approval_required")
 
