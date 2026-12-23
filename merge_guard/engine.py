@@ -29,11 +29,13 @@ from . import policy as mg
 from .forge import ApiError, Forge, MergeLanded
 from .github import GitHub  # noqa: F401 -- importable from here, as before the port
 
-SAFE_LOGIN = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")
+#: GitHub puts "_" in the login of an enterprise managed user, between the name
+#: and the short code of the enterprise.
+SAFE_LOGIN = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
 MAINTAINER_PERMISSIONS = {"write", "maintain", "admin"}
-#: A Forgejo login can also hold "_" and ".", and Forgejo reports the
+#: A Forgejo login can also hold ".", and Forgejo reports the
 #: permission of a repository owner as "owner". These apply on Forgejo only.
-FORGEJO_SAFE_LOGIN = SAFE_LOGIN | {"_", "."}
+FORGEJO_SAFE_LOGIN = SAFE_LOGIN | {"."}
 FORGEJO_MAINTAINER_PERMISSIONS = MAINTAINER_PERMISSIONS | {"owner"}
 
 
@@ -48,7 +50,7 @@ def maintainer_ids(api: Forge, reviews: Any, author: str) -> set[int]:
     Reviews are pre-filtered before the API call: human identity, not the
     author, a decisive state and a login usable as an API path segment. The
     permission payload must name the same user id, and each user is asked once.
-    On Forgejo a login can also hold "_" and ".", and "owner" also counts.
+    On Forgejo a login can also hold ".", and "owner" also counts.
     """
     if not isinstance(reviews, list):
         raise ApiError("reviews_unusable")

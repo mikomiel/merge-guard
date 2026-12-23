@@ -713,8 +713,9 @@ as follows:
 - **Maintainers.** The rules for a maintainer's review are the same. Forgejo
   reports a maintainer's permission as `write`, `admin` or `owner`. A Forgejo
   login can hold `_` and `.`. A login that starts with `.` or holds `..` is
-  refused with `maintainer_identity_unusable`. On GitHub the login alphabet and
-  the permissions do not change.
+  refused with `maintainer_identity_unusable`. On GitHub a login can hold `_`,
+  as the login of an enterprise managed user does, but not `.`, and the
+  permissions do not change.
 - **Mergeability.** A pull request can merge only when Forgejo reports it as
   `mergeable`.
 - **Merge.** The adapter merges with `head_commit_id` set to the head that the
