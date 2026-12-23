@@ -246,6 +246,14 @@ class ClassifyChangeDiffShapeTests(unittest.TestCase):
         result = assurance.classify_change(frozenset({"vendor/sub"}), raw, rules=REFERENCE)
         self.assertIn("C1-UNKNOWN-CONTRADICTORY", result.matched_rule_ids)
 
+    def test_removing_or_replacing_a_symlink_or_submodule_is_c1(self):
+        for old_mode in ("120000", "160000"):
+            for new_mode, status in (("000000", "D"), ("100644", "T")):
+                with self.subTest(old_mode=old_mode, new_mode=new_mode):
+                    self._assert_unparseable(
+                        [f":{old_mode} {new_mode} abc1234 def5678 {status}\tREADME.md"]
+                    )
+
     def test_ordinary_file_mode_does_not_trigger(self):
         raw = [":100644 100644 abc1234 def5678 M\tREADME.md"]
         result = assurance.classify_change(frozenset({"README.md"}), raw, rules=REFERENCE)
@@ -552,6 +560,24 @@ class C3RuleStructureTests(unittest.TestCase):
         result = assurance.classify_change(
             frozenset({self.MODEL_FILE, "example/config/generated_consumer.yaml"}), [],
             field_diffs={self.MODEL_FILE: frozenset({"model"})},
+            rules=self.rules,
+        )
+        self.assertEqual(result.gate_class, "C2")
+
+    def test_every_approved_file_needs_its_own_field_diff(self):
+        second = "example/config/profiles/second-agent/model.yaml"
+        result = assurance.classify_change(
+            frozenset({self.MODEL_FILE, second}), [],
+            field_diffs={self.MODEL_FILE: frozenset({"model"})},
+            rules=replace(self.rules, model_files=frozenset({self.MODEL_FILE, second})),
+        )
+        self.assertEqual(result.gate_class, "C2")
+
+    def test_approved_fields_do_not_make_another_file_c3(self):
+        other = "example/config/generated_consumer.yaml"
+        result = assurance.classify_change(
+            frozenset({self.MODEL_FILE, other}), [],
+            field_diffs={path: frozenset({"model"}) for path in (self.MODEL_FILE, other)},
             rules=self.rules,
         )
         self.assertEqual(result.gate_class, "C2")
