@@ -638,6 +638,33 @@
     },
     {
       "request": {
+        "method": "GET",
+        "path": "/repos/example/widgets/pulls/7"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "number": 7,
+          "state": "open",
+          "draft": false,
+          "base": {
+            "ref": "main",
+            "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "repo": {
+              "full_name": "example/widgets"
+            }
+          },
+          "head": {
+            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "user": {
+            "login": "alice"
+          }
+        }
+      }
+    },
+    {
+      "request": {
         "method": "POST",
         "path": "/repos/example/widgets/pulls/7/merge",
         "body": {

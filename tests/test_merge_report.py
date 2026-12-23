@@ -114,6 +114,9 @@ def test_a_merge_that_landed_behind_an_error_is_reported_and_is_the_only_one(err
     (REFUSED, runner.ApiError("github_api_failed")),
     (REFUSED, None),
     (REFUSED, merged_pull(1, "9" * 40)),
+    # Merged at this head, but into another branch.
+    *((error, {**merged_pull(1, HEAD), "base": base}) for base in ({"ref": "next"}, None)
+      for error in (REFUSED, runner.ApiError("merge_postcondition_unproven"))),
     # Another pull request, or one without a number: the answer proves nothing.
     (REFUSED, {**pull(9, HEAD), "merged": False}),
     (REFUSED, {**pull(None, HEAD), "merged": False}),
@@ -203,7 +206,7 @@ def adapter(forge, answer=None):
 @pytest.mark.parametrize(("forge", "change"), [
     *((forge, change) for forge in ("github", "forgejo") for change in (
         {"state": "open"}, {"merged": False}, {"merged": None}, {"head": {"sha": OTHER}},
-        {"merge_commit_sha": None})),
+        {"base": {"ref": "next"}}, {"base": None}, {"merge_commit_sha": None})),
     ("github", {"merge_commit_sha": "8" * 40})])
 def test_a_read_that_contradicts_the_merge_is_not_reported_as_landed(forge, change):
     api = adapter(forge)
