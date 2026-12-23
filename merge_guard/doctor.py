@@ -68,10 +68,7 @@ class _Setup:
         """Whether the classic rule, or the lack of one, leaves this open."""
         if not self.classic:
             return True
-        allowed = self.protection[setting]["enabled"]
-        if type(allowed) is not bool:
-            raise ApiError("setup_answer_unusable")
-        return allowed
+        return _enabled(self.protection[setting])
 
     @cached_property
     def active_rules(self) -> list[dict[str, Any]]:
@@ -109,6 +106,13 @@ class _Setup:
                 } | ({"strict"} if strict else set())
 
 
+def _enabled(setting: dict[str, Any]) -> bool:
+    """The switch of one setting of a classic rule."""
+    if type(setting["enabled"]) is not bool:
+        raise ApiError("setup_answer_unusable")
+    return setting["enabled"]
+
+
 def _ruleset(rule: dict[str, Any]) -> int:
     """The number of the ruleset that a rule belongs to."""
     number = rule["ruleset_id"]
@@ -130,18 +134,40 @@ def _repository(setup: _Setup) -> Iterator[Problem]:
         yield "setup_repository_mismatch", [name]
 
 
-def _squash_merge(setup: _Setup) -> Iterator[Problem]:
-    allowed = setup.repo.get("allow_squash_merge")
-    if allowed is False:
-        yield "setup_squash_not_allowed", [setup.policy.repository]
+def _rulesets_without(setup: _Setup, method: str) -> Iterator[str]:
+    """The number of each active ruleset for the base branch that does not allow ``method``."""
     for rule in setup.active_rules:
         if rule["type"] == "pull_request":
             methods = rule["parameters"]["allowed_merge_methods"]
             if not isinstance(methods, list) or not methods:
                 raise ApiError("setup_answer_unusable")
-            if "squash" not in methods:
-                yield "setup_ruleset_blocks_squash", [str(_ruleset(rule))]
+            if method not in methods:
+                yield str(_ruleset(rule))
+
+
+def _squash_merge(setup: _Setup) -> Iterator[Problem]:
+    allowed = setup.repo.get("allow_squash_merge")
+    if allowed is False:
+        yield "setup_squash_not_allowed", [setup.policy.repository]
+    for number in _rulesets_without(setup, "squash"):
+        yield "setup_ruleset_blocks_squash", [number]
     # Last, because GitHub hides this setting from most tokens, and the rules from none.
+    if type(allowed) is not bool:
+        raise ApiError("setup_answer_unusable")
+
+
+def _merge_commit(setup: _Setup) -> Iterator[Problem]:
+    allowed = setup.repo.get("allow_merge_commit")
+    if allowed is False:
+        yield "setup_merge_commit_not_allowed", [setup.policy.repository]
+    for number in _rulesets_without(setup, "merge"):
+        yield "setup_ruleset_blocks_merge_commit", [number]
+    for rule in setup.active_rules:
+        if rule["type"] == "required_linear_history":
+            yield "setup_linear_history_required", [str(_ruleset(rule))]
+    # The two that a token can lack the right for come last.
+    if setup.classic and _enabled(setup.protection["required_linear_history"]):
+        yield "setup_linear_history_required", [setup.policy.base_branch]
     if type(allowed) is not bool:
         raise ApiError("setup_answer_unusable")
 
@@ -292,6 +318,7 @@ CHECKS: dict[str, tuple[Callable[[_Setup], Iterator[Problem]], str | None]] = {
     "reviewer": (_reviewer, None),
     "repository": (_repository, "Metadata: read"),
     "squash_merge": (_squash_merge, "Contents: write"),
+    "merge_commit": (_merge_commit, "Contents: write, Administration: read"),
     "base_branch": (_base_branch, "Contents: read"),
     "required_checks": (_required_checks, "Contents: read"),
     "strict": (_strict, "Contents: read, Administration: read"),
@@ -300,6 +327,8 @@ CHECKS: dict[str, tuple[Callable[[_Setup], Iterator[Problem]], str | None]] = {
     "workflows": (_workflows, "Contents: read, Actions: read"),
     "pins": (_pins, "Contents: read"),
 }
+#: The checks that run only when the policy names this merge method.
+ONLY_FOR = {"squash_merge": "squash", "merge_commit": "merge"}
 
 
 def run_doctor(api: GitHub, policy: mg.Policy) -> dict[str, Any]:
@@ -307,6 +336,8 @@ def run_doctor(api: GitHub, policy: mg.Policy) -> dict[str, Any]:
     setup = _Setup(api, policy)
     results: list[dict[str, Any]] = []
     for name, (check, needs) in CHECKS.items():
+        if ONLY_FOR.get(name, policy.merge_method) != policy.merge_method:
+            continue
         found: list[dict[str, Any]] = []
         try:
             for code, names in check(setup):

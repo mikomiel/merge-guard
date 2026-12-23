@@ -428,3 +428,115 @@ def test_a_run_that_cannot_answer_is_refused_before_a_read(doctor, flags, forge,
     assert (status, json.loads(out), err) == (cli.EXIT_UNUSABLE, {
         "mode": "doctor", "apply": bool(flags), "result": None, "error": code, **texts(code)}, refusal)
     assert doctor(None, *flags, "--text", policy=policy) == (cli.EXIT_UNUSABLE, "", refusal)
+
+
+# merge_method = "merge" ------------------------------------------------------------
+
+#: On GitHub a merge commit also needs the two review switches.
+MERGE_COMMIT_POLICY = POLICY.replace('forge = "github"', 'forge = "github"\nmerge_method = "merge"').replace(
+    "[review]", "[review]\ncarry_unchanged_diff = false\nrequire_reviewed_head = true")
+MERGES = {**REPO, "allow_merge_commit": True}
+UNSAID = {name: value for name, value in MERGES.items() if name != "allow_merge_commit"}
+ALL_CHECKS = ["reviewer", "repository", "squash_merge", "base_branch", "required_checks", "strict",
+              "protection", "ruleset_bypass", "workflows", "pins"]
+
+
+def linear(required):
+    return {**classic(), "required_linear_history": {"enabled": required}}
+
+
+def linear_rule(number=7):
+    return {"type": "required_linear_history", "ruleset_id": number}
+
+
+@pytest.fixture()
+def merge_found(found):
+    """As ``found``, for a repository that is ready for a merge commit."""
+    def run(changes=None):
+        ready = {"repos/owner/repo": MERGES, PROTECTION: linear(False)}
+        return found({**ready, **(changes or {})}, policy=MERGE_COMMIT_POLICY)
+
+    return run
+
+
+def merge_entries(entries):
+    return [item for item in entries if item[0] == "merge_commit"]
+
+
+NOT_ALLOWED = problem("merge_commit", "setup_merge_commit_not_allowed", "owner/repo")
+
+
+def blocks(number):
+    return problem("merge_commit", "setup_ruleset_blocks_merge_commit", number)
+
+
+def must_be_linear(name):
+    return problem("merge_commit", "setup_linear_history_required", name)
+
+
+NOT_KNOWN = ("merge_commit", "not_checked", "setup_answer_unusable", None)
+NOT_READ = ("merge_commit", "not_checked", "github_api_failed", None)
+
+
+@pytest.mark.parametrize(("changes", "expected"), [
+    ({}, []), (RULED, []),
+    ({RULES: [pull_request(allowed_merge_methods=["merge"])]}, []),
+    ({"repos/owner/repo": {**MERGES, "allow_merge_commit": False}}, [NOT_ALLOWED]),
+    ({RULES: [pull_request(allowed_merge_methods=["merge"]),
+              pull_request(8, allowed_merge_methods=["squash", "rebase"])]}, [blocks("8")]),
+    ({PROTECTION: linear(True)}, [must_be_linear("main")]),
+    ({**RULED, RULES: [*ruleset(True, *BOTH), linear_rule()]}, [must_be_linear("7")]),
+    # Every problem at once, and each source of a linear history.
+    ({"repos/owner/repo": {**MERGES, "allow_merge_commit": False}, PROTECTION: linear(True),
+      RULES: [pull_request(allowed_merge_methods=["squash"]), linear_rule(), linear_rule(8)]},
+     [NOT_ALLOWED, blocks("7"), must_be_linear("7"), must_be_linear("8"), must_be_linear("main")]),
+])
+def test_each_difference_for_a_merge_commit_is_named(merge_found, changes, expected):
+    assert merge_found(changes) == expected
+
+
+def test_what_can_be_read_is_named_when_the_repository_setting_is_hidden(merge_found, doctor):
+    changes = {"repos/owner/repo": UNSAID, PROTECTION: linear(True),
+               RULES: [pull_request(allowed_merge_methods=["squash"]), linear_rule()]}
+    assert merge_found(changes) == [blocks("7"), must_be_linear("7"), must_be_linear("main"), NOT_KNOWN]
+    assert ("Not checked, merge_commit: setup_answer_unusable\n"
+            "   Token needs: Contents: write, Administration: read\n") in doctor(
+                changes, "--text", policy=MERGE_COMMIT_POLICY)[1]
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_a_hidden_classic_protection_is_not_ok_for_a_merge_commit(merge_found, status):
+    assert merge_entries(merge_found({PROTECTION: status})) == [NOT_READ]
+    rules = [pull_request(allowed_merge_methods=["squash"]), linear_rule()]
+    assert merge_entries(merge_found({PROTECTION: status, RULES: rules})) == [
+        blocks("7"), must_be_linear("7"), NOT_READ]
+
+
+@pytest.mark.parametrize("path", ["repos/owner/repo", BRANCH, RULES])
+def test_a_failed_read_leaves_the_merge_commit_not_checked(merge_found, path):
+    assert merge_entries(merge_found({path: 403})) == [NOT_READ]
+
+
+@pytest.mark.parametrize("changes", [
+    {"repos/owner/repo": UNSAID}, {"repos/owner/repo": {**MERGES, "allow_merge_commit": None}},
+    *({RULES: [pull_request(allowed_merge_methods=methods)]} for methods in (None, "merge", [])),
+    {RULES: [pull_request()]}, {RULES: [linear_rule("7")]},
+    {PROTECTION: classic()}, {PROTECTION: linear(None)},
+])
+def test_an_unusable_answer_leaves_the_merge_commit_not_checked(merge_found, changes):
+    assert merge_entries(merge_found(changes)) == [NOT_KNOWN]
+
+
+@pytest.mark.parametrize(("policy", "method_check", "changes"), [
+    # Each repository is ready for the method of its policy, and for no other.
+    (POLICY, "squash_merge", {
+        "repos/owner/repo": {**REPO, "allow_merge_commit": False}, PROTECTION: linear(True),
+        RULES: [pull_request(allowed_merge_methods=["squash"]), linear_rule()]}),
+    (MERGE_COMMIT_POLICY, "merge_commit", {
+        "repos/owner/repo": {**MERGES, "allow_squash_merge": False}, PROTECTION: linear(False),
+        RULES: [pull_request(allowed_merge_methods=["merge"])]}),
+])
+def test_only_the_check_of_the_method_in_the_policy_runs(doctor, policy, method_check, changes):
+    result = json.loads(doctor(changes, policy=policy)[1])["result"]
+    names = [method_check if name == "squash_merge" else name for name in ALL_CHECKS]
+    assert result["checks"] == [{"check": name, "state": "ok"} for name in names]

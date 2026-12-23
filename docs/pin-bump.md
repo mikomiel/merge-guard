@@ -71,6 +71,8 @@ No action needed. The gate still squashes.
 - Who: you want `merge_method = "merge"`.
 - Change: raise the pin first, or raise it and add the key in one pull request. An older
   release refuses the whole policy with `policy_unknown_field`.
+- Check: run `doctor` with the new key. It then runs `merge_commit` in place of
+  `squash_merge` ([the setup check](cli.md#the-setup-check)).
 - Go back: remove the key together with the pin.
 
 ### From 0.10.0 to 0.11.0

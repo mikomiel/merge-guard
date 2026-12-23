@@ -384,6 +384,7 @@ the exit code as a gate: read `problems` and `not_checked`.**
 | `reviewer` | `reviewer_id`, `reviewer_login` and `reviewer_type` are one account | none: the data is public |
 | `repository` | `name` in `[repository]` is exactly the name on GitHub, with its letter case | `Metadata: read` |
 | `squash_merge` | The repository allows squash merging, and so does each active ruleset for the base branch | `Contents: write`: GitHub shows the merge settings of the repository to no token with less |
+| `merge_commit` | The repository allows merge commits, so does each active ruleset for the base branch, and neither a ruleset nor the classic protection requires a linear history | `Contents: write`, as for `squash_merge`, and `Administration: read` for a classic protection |
 | `base_branch` | `base_branch` is the default branch, and it is protected | `Contents: read` |
 | `required_checks` | The protection requires each of `required_checks` and `gate_context`, from GitHub Actions | `Contents: read` |
 | `strict` | The protection requires an up-to-date branch | `Contents: read`, and `Administration: read` without a ruleset that requires it |
@@ -392,6 +393,8 @@ the exit code as a gate: read `problems` and `not_checked`.**
 | `workflows` | The files of `review_workflow` and `merge_workflow` are on the base branch, are enabled and have run, and GitHub started the newest run of each event | `Contents: read`, `Actions: read` |
 | `pins` | Both files use the action at one full commit SHA | `Contents: read` |
 
+- Only one of `squash_merge` and `merge_commit` runs: the one for the
+  [`merge_method`](#policy-schema) of your policy.
 - `ok` is true only when each check is `ok`. A check has one entry for each problem.
 - `not_checked` means that a setting could not be read, so it says nothing about the
   setting. For `pins` it can also mean that a file does not use the action directly, for
