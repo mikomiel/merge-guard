@@ -123,8 +123,9 @@ before it.
 - Who: an entry has `**` elsewhere, or a `*` before a trailing `/**`, as in
   `DIR/*/**`.
 - Check: in a clone of merge-guard at the new tag, run
-  `python3 scripts/merge_guard.py status --policy <path to your policy>`. A refused
-  policy prints `policy_ordinary_paths_invalid` and exits 2 before any forge call.
+  `python3 scripts/merge_guard.py status --forge github --policy <path to your policy>`.
+  A refused policy prints `policy_ordinary_paths_invalid` and exits 2 before any
+  forge call.
   An accepted policy makes the command read your repository; it writes nothing.
 - Change: write `DIR/**` for everything under `DIR`. In an entry without a trailing
   `/**`, replace `**` with `*`: 0.4.0 and 0.5.0 matched it as one level too. They
