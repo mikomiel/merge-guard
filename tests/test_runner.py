@@ -317,11 +317,13 @@ def test_merge_postcondition_checks_the_put_and_the_re_read():
     api = runner.GitHub(policy(), apply=True)
     api.request = lambda path, method="GET", body=None: {"merged": True, "sha": MERGE}
     api.pull = lambda number: {"merged": True, "state": "closed",
-                               "head": {"sha": HEAD}, "merge_commit_sha": MERGE}
+                               "head": {"sha": HEAD}, "base": {"ref": "main"},
+                               "merge_commit_sha": MERGE}
     api.merge(1, HEAD, "title", "")
 
     api.pull = lambda number: {"merged": True, "state": "closed",
-                               "head": {"sha": HEAD}, "merge_commit_sha": "f" * 40}
+                               "head": {"sha": HEAD}, "base": {"ref": "main"},
+                               "merge_commit_sha": "f" * 40}
     with pytest.raises(runner.ApiError):
         api.merge(1, HEAD, "title", "")
 
