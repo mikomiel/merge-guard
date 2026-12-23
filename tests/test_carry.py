@@ -111,6 +111,27 @@ def test_a_truncated_file_list_does_not_carry():
     assert runner.carried_heads(api, pr_data, [review("APPROVED", OLD)], policy()) == set()
 
 
+def test_a_file_without_a_patch_on_both_sides_does_not_carry():
+    # A binary file: the two entries are equal, but they do not show the content.
+    binary = {"filename": "docs/logo.png", "status": "modified"}
+    api = Compare(comparison(binary), comparison(binary))
+    assert runner.carried_heads(api, pr(), [review("APPROVED", OLD)], policy()) == set()
+
+
+def test_a_file_list_shorter_than_the_pull_request_does_not_carry():
+    api = Compare(comparison(file()), comparison(file()))
+    pr_data = pr(changed_files=2)
+    assert runner.carried_heads(api, pr_data, [review("APPROVED", OLD)], policy()) == set()
+
+
+@pytest.mark.parametrize(("count", "carried"), [(299, {OLD}), (300, set())])
+def test_a_file_list_at_the_compare_limit_does_not_carry(count, carried):
+    many = [file(f"docs/{index}.md") for index in range(count)]
+    api = Compare(comparison(*many), comparison(*many))
+    pr_data = pr(changed_files=count)
+    assert runner.carried_heads(api, pr_data, [review("APPROVED", OLD)], policy()) == carried
+
+
 def strict_policy():
     return mg.load_policy({
         "repository": {"name": "o/r", "base_branch": "main"},

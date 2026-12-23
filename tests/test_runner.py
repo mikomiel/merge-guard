@@ -440,3 +440,49 @@ def test_failed_ci_blocks_merge_even_with_a_current_review():
     decision = runner.run_merge(fake, strict_policy(), apply=False)[0]
     assert decision["eligible"] is False
     assert decision["reason"] == "required_check_not_success"
+
+
+@pytest.mark.parametrize("order", [(1, 2), (2, 1)])
+def test_a_head_shared_by_two_pull_requests_gets_the_worst_verdict(order):
+    approved, rejected = order
+    reviews = {approved: [review()], rejected: [review("CHANGES_REQUESTED")]}
+    fake = Fake(prs=[pull(1), pull(2)], reviews=reviews)
+    runner.run_review(fake, policy(), apply=True, event_head=None)
+    assert fake.published == [(HEAD, "failure", "changes_requested")]
+
+
+WRITE_WORKFLOWS = {"review": "merge-guard-review.yml", "merge": "merge-guard-merge.yml"}
+WRITE_EVENTS = {"review": {"workflow_run", "schedule", "pull_request_target"},
+                "merge": {"workflow_run", "schedule"}}
+
+
+def trusted(monkeypatch, mode, workflow, event="schedule", **changed):
+    env = {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "o/r", "GITHUB_REF": "refs/heads/main",
+           "GITHUB_REF_PROTECTED": "true", "GITHUB_EVENT_NAME": event,
+           "GITHUB_WORKFLOW_REF": f"o/r/.github/workflows/{workflow}@refs/heads/main", **changed}
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    return runner.trusted_context(policy(), mode)
+
+
+@pytest.mark.parametrize("mode", ["review", "merge"])
+def test_a_write_needs_the_workflow_file_and_an_event_of_its_mode(monkeypatch, mode):
+    events = {*WRITE_EVENTS["review"], "pull_request", "push", "workflow_dispatch",
+              "repository_dispatch"}
+    accepted = {(workflow, event) for workflow in WRITE_WORKFLOWS.values() for event in events
+                if trusted(monkeypatch, mode, workflow, event)}
+    assert accepted == {(WRITE_WORKFLOWS[mode], event) for event in WRITE_EVENTS[mode]}
+
+
+@pytest.mark.parametrize("mode", ["review", "merge"])
+@pytest.mark.parametrize(("name", "value"), [
+    ("GITHUB_ACTIONS", "false"),
+    ("GITHUB_REPOSITORY", "o/fork"),
+    ("GITHUB_REF", "refs/heads/next"),
+    ("GITHUB_REF_PROTECTED", "false"),
+    ("GITHUB_WORKFLOW_REF", "o/r/.github/workflows/{}@refs/heads/next"),
+])
+def test_one_wrong_variable_refuses_a_write(monkeypatch, mode, name, value):
+    workflow = WRITE_WORKFLOWS[mode]
+    assert trusted(monkeypatch, mode, workflow)
+    assert not trusted(monkeypatch, mode, workflow, **{name: value.format(workflow)})
