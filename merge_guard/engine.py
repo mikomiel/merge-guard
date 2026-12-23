@@ -277,8 +277,12 @@ def _deep_read(api: Forge, number: Any, heads: list[str], policy: mg.Policy,
     pr["maintainers"] = sorted(maintainer_ids(api, pr["reviews"], pr["user"]["login"]))
     pr["reviews"] = with_edit_state(api, pr, pr["reviews"], set(pr["maintainers"]), policy)
     pr["carried_heads"] = sorted(carried_heads(api, pr, pr["reviews"], policy))
+    pr["base_changed_at"] = None
     # Evidence that the verdict cannot use is a failure of this pull request.
-    mg.review_plan([pr], policy)
+    if mg.review_plan([pr], policy)[pr["head"]["sha"]][0] == "success":
+        # Only an approval that would count is worth the read.
+        pr["base_changed_at"] = api.base_changed_at(number)
+        mg.review_plan([pr], policy)
     return pr
 
 
@@ -466,14 +470,16 @@ def close_referenced_issues(api: Forge, pull_number: int) -> tuple[list[int], li
 def _evidence(api: Forge, current: dict[str, Any], policy: mg.Policy,
               comparison: Any = None) -> tuple[Any, ...]:
     """Everything that the merge decision for one pull request needs, read now."""
-    head = current["head"]["sha"]
+    head, author = current["head"]["sha"], current["user"]["login"]
     reviews = api.reviews(current["number"])
-    maintainers = maintainer_ids(api, reviews, current["user"]["login"])
+    maintainers = maintainer_ids(api, reviews, author)
     reviews = with_edit_state(api, current, reviews, maintainers, policy)
     comparison = comparison or api.compare(current["base"]["sha"], head)
     carried = carried_heads(api, current, reviews, policy)
+    approved = carried or mg.approvals_at_head(reviews, head, author, maintainers, policy)
+    base_changed_at = api.base_changed_at(current["number"]) if approved else None
     return (current, reviews, api.check_runs(head), api.statuses(head), comparison,
-            maintainers, policy, carried)
+            maintainers, policy, carried, base_changed_at)
 
 
 def _decide(api: Forge, current: dict[str, Any], policy: mg.Policy,

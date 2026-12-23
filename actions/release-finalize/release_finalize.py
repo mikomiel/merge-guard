@@ -49,6 +49,24 @@ def _wait(read: Callable[[], Any], ready: Callable[[Any], bool]) -> Any:
     return value
 
 
+def gather(artifacts: Path, directory: Path) -> None:
+    """Move the downloaded files into *directory*, and refuse a name that two of them share.
+
+    The download gives each of several artifacts a folder with the artifact name, and
+    unpacks a single artifact straight into *artifacts*. The layout does not say which
+    it was, so a single artifact that holds only ``release-*`` folders is read like the first.
+    """
+    entries = sorted(artifacts.iterdir()) if artifacts.is_dir() else []
+    if all(e.name.startswith("release-") and e.is_dir() and not e.is_symlink() for e in entries):
+        entries = [path for folder in entries for path in sorted(folder.iterdir())]
+    directory.mkdir(exist_ok=True)
+    for path in entries:
+        target = directory / path.name
+        if os.path.lexists(target):
+            raise Refused(f"file_duplicate: two artifacts hold a file named {path.name}")
+        path.rename(target)
+
+
 def digests(directory: Path) -> dict[str, str]:
     """The SHA-256 of each file in *directory*, by name."""
     found = {}
@@ -169,6 +187,7 @@ def main(argv: list[str]) -> int:
     directory = Path(os.environ["RELEASE_FILES"]) if os.environ["RELEASE_FILES"] else None
     try:
         if argv == ["checksums"]:
+            gather(Path(os.environ["RELEASE_ARTIFACTS"]), directory)
             write_checksums(directory)
         else:
             finalize(

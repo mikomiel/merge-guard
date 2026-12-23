@@ -334,6 +334,46 @@ def test_the_build_jobs_must_give_usable_files(tmp_path):
         finalize.write_checksums(tmp_path)
 
 
+def _downloaded(tmp_path, monkeypatch, *names: str) -> Path:
+    """Write what the download step leaves behind, and point the checksums step at it."""
+    for name in names:
+        path = tmp_path / "artifacts" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name)
+    monkeypatch.setenv("RELEASE_ARTIFACTS", str(tmp_path / "artifacts"))
+    monkeypatch.setenv("RELEASE_FILES", str(tmp_path / "files"))
+    return tmp_path / "files"
+
+
+@pytest.mark.parametrize(
+    "names",
+    [("release-python", "my-tool"), ("release-linux/release-linux", "release-darwin/my-tool-darwin")],
+    ids=["one artifact, unpacked without a folder", "several artifacts, one folder each"],
+)
+def test_the_files_of_every_artifact_reach_the_release(tmp_path, monkeypatch, names):
+    directory = _downloaded(tmp_path, monkeypatch, *names)
+    assert finalize.main(["checksums"]) == 0
+    assert sorted(path.name for path in directory.iterdir()) == sorted(
+        ["SHA256SUMS", *[Path(name).name for name in names]])
+
+
+def test_two_artifacts_with_one_file_name_stop_the_release(tmp_path, monkeypatch, capsys):
+    directory = _downloaded(tmp_path, monkeypatch, "release-darwin/my-tool", "release-linux/my-tool")
+    assert finalize.main(["checksums"]) == 1
+    assert "::error::release_finalize_refused: file_duplicate: " in capsys.readouterr().out
+    assert not (directory / "SHA256SUMS").exists()
+
+
+def test_each_artifact_is_downloaded_into_its_own_folder():
+    """A merged download replaces a file before the script can see its name twice."""
+    steps = _yaml(ACTIONS / "release-finalize" / "action.yml")["runs"]["steps"]
+    (download,) = [s for s in steps if s.get("uses", "").startswith("actions/download-artifact@")]
+    (checksums,) = [s for s in steps if s.get("run", "").endswith(" checksums")]
+    assert "merge-multiple" not in download["with"]
+    assert download["with"]["path"] == checksums["env"]["RELEASE_ARTIFACTS"]
+    assert download["with"]["path"] != checksums["env"]["RELEASE_FILES"]
+
+
 def test_a_changed_asset_is_never_published(github, files):
     github.corrupt = True
     with pytest.raises(finalize.Refused, match="assets_mismatch"):

@@ -90,7 +90,7 @@ def test_a_later_change_request_wins():
 
 def test_the_plan_carries_the_description_to_the_status():
     pr_data = dict(pr(), reviews=[review("APPROVED", OLD)], maintainers=[], carried_heads=[OLD],
-                   head_committed_at=COMMITTED_AT)
+                   base_changed_at=None, head_committed_at=COMMITTED_AT)
     plan = mg.review_plan([pr_data], policy())
     assert plan[HEAD] == ("success", "approved at cccccccccccc (carried, unchanged diff)")
 
@@ -99,7 +99,7 @@ def test_a_stale_approval_plans_a_refusal_in_review_mode():
     # Review mode publishes what review_plan decides, so a head that postdates
     # the approval must plan a refusal rather than `approved_at_head` (#15).
     pr_data = dict(pr(), reviews=[review("APPROVED", HEAD)], maintainers=[],
-                   carried_heads=[], head_committed_at="2026-11-11T08:04:39Z")
+                   carried_heads=[], base_changed_at=None, head_committed_at="2026-11-11T08:04:39Z")
     assert mg.review_plan([pr_data], policy())[HEAD] == (
         "pending", "current_head_approval_required")
 
@@ -109,6 +109,27 @@ def test_a_truncated_file_list_does_not_carry():
     api = Compare(comparison(*many), comparison(*many))
     pr_data = dict(pr(), changed_files=301)
     assert runner.carried_heads(api, pr_data, [review("APPROVED", OLD)], policy()) == set()
+
+
+def test_a_file_without_a_patch_on_both_sides_does_not_carry():
+    # A binary file: the two entries are equal, but they do not show the content.
+    binary = {"filename": "docs/logo.png", "status": "modified"}
+    api = Compare(comparison(binary), comparison(binary))
+    assert runner.carried_heads(api, pr(), [review("APPROVED", OLD)], policy()) == set()
+
+
+def test_a_file_list_shorter_than_the_pull_request_does_not_carry():
+    api = Compare(comparison(file()), comparison(file()))
+    pr_data = pr(changed_files=2)
+    assert runner.carried_heads(api, pr_data, [review("APPROVED", OLD)], policy()) == set()
+
+
+@pytest.mark.parametrize(("count", "carried"), [(299, {OLD}), (300, set())])
+def test_a_file_list_at_the_compare_limit_does_not_carry(count, carried):
+    many = [file(f"docs/{index}.md") for index in range(count)]
+    api = Compare(comparison(*many), comparison(*many))
+    pr_data = pr(changed_files=count)
+    assert runner.carried_heads(api, pr_data, [review("APPROVED", OLD)], policy()) == carried
 
 
 def strict_policy():
