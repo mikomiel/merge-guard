@@ -636,6 +636,7 @@ class Forgejo:
             raise MergeLanded("merge_postcondition_unproven")
         if (after.get("merged") is not True
                 or after.get("state") != "closed" or _at(after, "head", "sha") != sha
+                or _at(after, "base", "ref") != self.policy.base_branch
                 or not mg.valid_sha(after.get("merge_commit_sha"))):
             raise ApiError("merge_postcondition_unproven")
 

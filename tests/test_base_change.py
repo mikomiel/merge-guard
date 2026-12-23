@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from forge_replay import CASES, load, replay
-from test_isolation import SUCCESS, UNAVAILABLE, Several, verdicts
+from test_isolation import SUCCESS, THIRD, UNAVAILABLE, Several, verdicts
 from test_reviewed_head_engine import Edits, record, strict
 from test_runner import BASE, COMMITTED_AT, HEAD, OTHER, Fake, policy, pull, review
 
@@ -165,3 +165,27 @@ def test_a_pull_request_that_leaves_the_base_branch_during_a_merge_run_does_not_
     assert moved["base"]["sha"] == fake.branch_head("main") == BASE
     [decision] = runner.run_merge(fake, policy(), apply=True)
     assert (decision["reason"], decision["merged"], fake.merged) == ("refs_changed", False, [])
+
+
+@pytest.mark.parametrize(("answer", "reason", "merged"), [
+    ({**pull(1, HEAD), "base": {**pull()["base"], "ref": "release"}}, "refs_changed", [(2, OTHER)]),
+    (pull(1, THIRD), "refs_changed", [(2, OTHER)]),
+    (pull(1, HEAD, state="closed"), "refs_changed", [(2, OTHER)]),
+    (None, "refs_changed", [(2, OTHER)]),
+    (runner.ApiError("github_api_failed"), "github_api_failed", [(2, OTHER)]),
+    (pull(1, OTHER), "refs_changed", []),  # 2 now shares its head
+])
+def test_a_change_after_the_decision_leaves_that_pull_request_alone_undecided(answer, reason, merged):
+    # The first read collects, the second decides, the third is just before the merge.
+    fake = Several({1: HEAD, 2: OTHER}, {1: ("pull", 3, answer)})
+    first, second = runner.run_merge(fake, policy(), apply=True)
+    assert first == {"number": 1, "head": HEAD, "eligible": False, "merged": False, "reason": reason}
+    assert second["reason"] == ("eligible" if merged else "shared_head")
+    assert fake.merged == merged
+
+
+@pytest.mark.parametrize(("apply", "reads"), [(True, 3), (False, 2)])
+def test_only_a_run_that_merges_reads_the_pull_request_once_more(apply, reads):
+    fake = Several({1: HEAD})
+    assert runner.run_merge(fake, policy(), apply=apply)[0]["eligible"] is True
+    assert fake.calls["pull", 1] == reads

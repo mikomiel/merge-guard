@@ -164,6 +164,11 @@ one alone, against the base branch as it is now, so several can have `eligible: 
 `merge --apply` takes the first of them. That moves the base branch, so the next run
 decides the others again.
 
+With `--apply`, the run reads an eligible pull request once more, directly before the
+merge call. When its head, its base branch, its open state or its draft state changed
+after the decision, it gets `eligible: false` with the reason `refs_changed`, and the run
+tries the next one. A dry run does not make this read.
+
 On GitHub, a pull request that waits for its first review costs about three requests, and
 one whose review verdict is a success costs about twelve. Two of them read the
 [base changes](trusted-relay.md#what-an-approval-proves). In a `review` run that is one
@@ -191,7 +196,7 @@ the default squash message have no effect on it.
 - The text comes from the read that the decision used. A later edit has no effect.
 
 [Explicit requests](trusted-relay.md#explicit-requests) get the same text. The proof
-after a merge covers the head and the merge commit, not the text.
+after a merge covers the head, the base branch and the merge commit, not the text.
 
 ## A merge call that fails
 
@@ -199,12 +204,15 @@ When the forge confirmed the merge and only the read after it failed, the merge
 landed, and the run reports it. After any other error of the merge call the engine
 reads the pull request again:
 
-- It is merged at the expected head: the merge landed, and the run reports it with
-  `merged: true` and `merge_error`, and exits 0. This also holds for an explicit request.
+- It is merged at the expected head into the base branch: the merge landed, and the run
+  reports it with `merged: true` and `merge_error`, and exits 0. This also holds for an
+  explicit request.
 - The forge refused the call (an HTTP 4xx status other than 408) and the pull request
   is not merged: the error code is the `reason`, and the run tries the next one.
 - Anything else, such as a lost answer or a server error, proves nothing: the merge
-  can still land and move the base, so the run stops.
+  can still land and move the base, so the run stops. A merge into another branch than
+  the base branch is reported in this way too: `merge_postcondition_unproven` with
+  `merged: false` and `merge_unproven`.
 
 A run in which no merge is known to have landed exits 1 with the first error.
 
@@ -728,7 +736,7 @@ as follows:
 - **Merge.** The adapter merges with `head_commit_id` set to the head that the
   gate read, so Forgejo refuses the merge when the head moved. The adapter then
   reads the pull request again and refuses with `merge_postcondition_unproven`
-  unless it is merged at that head.
+  unless it is merged at that head into the base branch.
 - **Changed files.** Forgejo computes the changed files of a pull request at
   `refs/pull/<number>/head`, and it moves that ref to the head branch in the
   background. Each file names the commit of its list (`contents_url` ends with
