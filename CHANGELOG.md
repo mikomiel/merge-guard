@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/mikomiel/merge-guard/compare/v0.12.0...v0.13.0) (2026-12-23)
+
+
+### Features
+
+* **explain:** name the checks that block ([#172](https://github.com/mikomiel/merge-guard/issues/172)) ([8ffbd34](https://github.com/mikomiel/merge-guard/commit/8ffbd348431cd86c84e48bee362bf58325bd39b2)), refs [#171](https://github.com/mikomiel/merge-guard/issues/171)
+
 ## [0.12.0](https://github.com/mikomiel/merge-guard/compare/v0.11.0...v0.12.0) (2026-12-23)
 
 
