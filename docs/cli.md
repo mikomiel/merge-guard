@@ -291,7 +291,8 @@ for at most three pull requests in one run.
 ## The setup check
 
 `doctor` compares your policy file with the settings of the repository on GitHub, and
-names each difference that stops the gate or weakens it. In a clone of merge-guard, run
+names each difference that stops the gate or weakens it, as far as the checks below read
+it. In a clone of merge-guard, run
 `python3 scripts/merge_guard.py doctor --forge github --policy <path to your policy>`:
 
 ```json
@@ -310,9 +311,12 @@ the exit code as a gate: read `problems` and `not_checked`.**
 | Check | What must be true | Permissions of the token |
 | --- | --- | --- |
 | `reviewer` | `reviewer_id`, `reviewer_login` and `reviewer_type` are one account | none: the data is public |
+| `repository` | `name` in `[repository]` is exactly the name on GitHub, with its letter case | `Metadata: read` |
+| `squash_merge` | The repository allows squash merging | `Contents: write`: GitHub shows the merge settings to no token with less |
 | `base_branch` | `base_branch` is the default branch, and it is protected | `Contents: read` |
 | `required_checks` | The protection requires each of `required_checks` and `gate_context`, from GitHub Actions | `Contents: read` |
 | `strict` | The protection requires an up-to-date branch | `Contents: read`, and `Administration: read` without a ruleset that requires it |
+| `protection` | Administrators cannot bypass the required checks of the classic protection, and the base branch allows no force push and no deletion | `Contents: read`, and `Administration: read` for a classic protection without a ruleset that blocks both |
 | `workflows` | The files of `review_workflow` and `merge_workflow` are on the base branch, are enabled and have run, and GitHub started the newest run of each event | `Contents: read`, `Actions: read` |
 | `pins` | Both files use the action at one full commit SHA | `Contents: read` |
 
@@ -320,10 +324,13 @@ the exit code as a gate: read `problems` and `not_checked`.**
 - `not_checked` means that a setting could not be read, so it says nothing about the
   setting. For `pins` it can also mean that a file does not use the action directly, for
   example with `uses: ./`; `needs` is then `null`. GitHub also answers 404 when the token
-  lacks the permission in `needs`.
+  lacks the permission in `needs`. A setting that the answer does not hold is
+  `not_checked` too, with `setup_answer_unusable`.
 - `names` holds the settings that the problem is about: the missing checks, the workflow
-  file with its state or events, or the account, default branch or pins that GitHub has.
+  file with its state or events, the base branch, or the account, repository name,
+  default branch or pins that GitHub has.
 - Branch protection and active rulesets both count.
+- No check reads who can bypass a ruleset. Look at its bypass list yourself.
 - `workflows` reads the newest 100 runs of each file. No check reads the triggers or the
   `permissions` of a workflow.
 - `cause`, `next_action` and `--text` work as in `explain`.

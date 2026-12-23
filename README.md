@@ -119,7 +119,7 @@ force push or deletion.
    squash-merges the pull request.
 
 If it stays open, the log of the merge run gives the reason. `doctor` checks the
-reviewer, the branch protection and the workflows: see
+reviewer, the repository settings, the branch protection and the workflows: see
 [the setup check](docs/cli.md#the-setup-check).
 [docs/reasons.md](docs/reasons.md) gives the next action for each code.
 

@@ -22,13 +22,19 @@ ACTIONS = 15368
 SHA, OLD = "a1" * 20, "b2" * 20
 
 
-def required(*sources):
+def required(*sources, level="everyone"):
     return {"enabled": True, "required_status_checks": {
+        "enforcement_level": level,
         "checks": [{"context": name, "app_id": app} for name, app in sources]}}
 
 
+def classic(strict=True, force_pushes=False, deletions=False):
+    return {"required_status_checks": {"strict": strict}, "allow_force_pushes": {"enabled": force_pushes},
+            "allow_deletions": {"enabled": deletions}}
+
+
 def ruleset(strict, *sources):
-    return [{"type": "deletion"}, {"type": "required_status_checks", "parameters": {
+    return [{"type": "deletion"}, {"type": "non_fast_forward"}, {"type": "required_status_checks", "parameters": {
         "strict_required_status_checks_policy": strict,
         "required_status_checks": [{"context": name, **({"integration_id": app} if app else {})}
                                    for name, app in sources]}}]
@@ -45,12 +51,13 @@ def runs(*ends):
 
 PINNED = uses("- uses: actions/checkout@v7", f"- uses: mikomiel/merge-guard@{SHA}  # v1")
 BOTH = (("checks", ACTIONS), ("review", ACTIONS))
-OFF = {"enabled": False, "required_status_checks": {"checks": []}}
+OFF = {"enabled": False, "required_status_checks": {"enforcement_level": "off", "checks": []}}
+REPO = {"full_name": "owner/repo", "default_branch": "main", "allow_squash_merge": True}
 GOOD = {
     "user/1": {"id": 1, "login": "reviewer[bot]", "type": "Bot"},
-    "repos/owner/repo": {"default_branch": "main"},
+    "repos/owner/repo": REPO,
     BRANCH: {"protected": True, "protection": required(*BOTH)},
-    PROTECTION: {"required_status_checks": {"strict": True}},
+    PROTECTION: classic(),
     RULES: [],
     f"{FILES}?ref=main": [{"name": REVIEW}, {"name": MERGE}],
     **{f"{FILES}/{name}?ref=main": PINNED for name in (REVIEW, MERGE)},
@@ -118,21 +125,53 @@ def test_a_good_setup_has_no_problem(found, setup):
 @pytest.mark.parametrize(("changes", "expected"), [
     ({"user/1": {"id": 1, "login": "octocat", "type": "User"}},
      [problem("reviewer", "setup_reviewer_mismatch", "octocat", "User")]),
-    ({"repos/owner/repo": {"default_branch": "trunk"}},
+    ({"repos/owner/repo": {**REPO, "default_branch": "trunk"}},
      [problem("base_branch", "setup_base_not_default", "trunk")]),
     ({BRANCH: {"protected": False, "protection": OFF}, PROTECTION: 404},
      [problem("base_branch", "setup_base_not_protected", "main"),
       problem("required_checks", "setup_check_not_required", "checks", "review"),
-      problem("strict", "setup_not_strict", "main")]),
+      problem("strict", "setup_not_strict", "main"),
+      problem("protection", "setup_force_push_allowed", "main"),
+      problem("protection", "setup_deletion_allowed", "main")]),
     ({BRANCH: {"protected": True, "protection": required(("checks", None), ("other", ACTIONS))}},
      [problem("required_checks", "setup_check_not_required", "review"),
       problem("required_checks", "setup_check_source_not_actions", "checks")]),
     ({**RULED, RULES: ruleset(False, ("checks", ACTIONS), ("review", None))},
      [problem("required_checks", "setup_check_source_not_actions", "review"),
       problem("strict", "setup_not_strict", "main")]),
-    ({PROTECTION: {"required_status_checks": {"strict": False}}},
+    ({PROTECTION: classic(strict=False)},
      [problem("strict", "setup_not_strict", "main")]),
-    ({PROTECTION: {}}, [problem("strict", "setup_not_strict", "main")]),
+    ({PROTECTION: {**classic(), "required_status_checks": None}},
+     [problem("strict", "setup_not_strict", "main")]),
+    # Another letter case, and an old name that GitHub redirects.
+    ({"repos/owner/repo": {**REPO, "full_name": "Owner/Repo"}},
+     [problem("repository", "setup_repository_mismatch", "Owner/Repo")]),
+    ({"repos/owner/repo": {**REPO, "full_name": "owner/renamed"}},
+     [problem("repository", "setup_repository_mismatch", "owner/renamed")]),
+    ({"repos/owner/repo": {**REPO, "allow_squash_merge": False}},
+     [problem("squash_merge", "setup_squash_not_allowed", "owner/repo")]),
+    ({BRANCH: {"protected": True, "protection": required(*BOTH, level="non_admins")}},
+     [problem("protection", "setup_admins_can_bypass", "main")]),
+    # A ruleset requires the checks, but only the classic rule requires an up-to-date branch.
+    ({BRANCH: {"protected": True, "protection": required(*BOTH, level="non_admins")},
+      RULES: ruleset(False, *BOTH)},
+     [problem("protection", "setup_admins_can_bypass", "main")]),
+    # The ruleset lacks one check, or takes it from any source.
+    *(({BRANCH: {"protected": True, "protection": required(*BOTH, level="non_admins")},
+        RULES: ruleset(True, *sources)},
+       [problem("protection", "setup_admins_can_bypass", "main")])
+      for sources in (BOTH[:1], (BOTH[0], ("review", None)))),
+    # The classic rule requires no check, so nobody can bypass one.
+    ({BRANCH: {"protected": True, "protection": {**OFF, "enabled": True}}, RULES: ruleset(False, *BOTH),
+      PROTECTION: {**classic(), "required_status_checks": None}},
+     [problem("strict", "setup_not_strict", "main")]),
+    ({PROTECTION: classic(force_pushes=True)},
+     [problem("protection", "setup_force_push_allowed", "main")]),
+    ({PROTECTION: classic(deletions=True)},
+     [problem("protection", "setup_deletion_allowed", "main")]),
+    ({**RULED, RULES: ruleset(True, *BOTH)[2:]},
+     [problem("protection", "setup_force_push_allowed", "main"),
+      problem("protection", "setup_deletion_allowed", "main")]),
     # The file is gone, and GitHub still has the workflow and its runs.
     ({f"{FILES}?ref=main": [{"name": REVIEW}]},
      [problem("workflows", "setup_workflow_missing", MERGE)]),
@@ -157,6 +196,31 @@ def test_each_difference_is_named(found, changes, expected):
     assert found(changes) == expected
 
 
+@pytest.mark.parametrize("changes", [
+    # The ruleset requires all of it, so it does not matter whom the classic rule exempts.
+    {BRANCH: {"protected": True, "protection": required(*BOTH, level="non_admins")},
+     RULES: ruleset(True, *BOTH), PROTECTION: 404},
+    # A ruleset blocks what the classic rule allows.
+    {PROTECTION: classic(force_pushes=True, deletions=True), RULES: ruleset(True, *BOTH)[:2]},
+])
+def test_a_ruleset_covers_what_the_classic_rule_leaves_open(found, changes):
+    assert found(changes) == []
+
+
+@pytest.mark.parametrize(("path", "answer", "check"), [
+    ("repos/owner/repo", {"default_branch": "main", "allow_squash_merge": True}, "repository"),
+    ("repos/owner/repo", {"default_branch": "main", "full_name": "owner/repo"}, "squash_merge"),
+    ("repos/owner/repo", {**REPO, "allow_squash_merge": None}, "squash_merge"),
+    (BRANCH, {"protected": True, "protection": {"enabled": True, "required_status_checks": {
+        "checks": required(*BOTH)["required_status_checks"]["checks"]}}}, "protection"),
+    (BRANCH, {"protected": True, "protection": required(*BOTH, level="new")}, "protection"),
+    (PROTECTION, {"required_status_checks": {"strict": True}}, "protection"),
+    (PROTECTION, {**classic(), "allow_deletions": {"enabled": None}}, "protection"),
+])
+def test_a_setting_that_is_not_in_the_answer_is_not_known(found, path, answer, check):
+    assert found({path: answer}) == [(check, "not_checked", "setup_answer_unusable", None)]
+
+
 @pytest.mark.parametrize("line", [
     "- uses: ./", f"# uses: mikomiel/merge-guard@{SHA}", "- run: python3 scripts/merge_guard.py merge",
     f"uses: mikomiel/merge-guard/.github/workflows/gate.yml@{OLD}",
@@ -169,9 +233,9 @@ def test_a_workflow_without_the_action_itself_is_not_checked(found, doctor, line
 
 @pytest.mark.parametrize("status", [401, 403, 404, 502])
 @pytest.mark.parametrize(("path", "checks"), [
-    ("user/1", ["reviewer"]), ("repos/owner/repo", ["base_branch"]),
-    (BRANCH, ["base_branch", "required_checks", "strict"]),
-    (RULES, ["required_checks", "strict"]), (PROTECTION, ["strict"]),
+    ("user/1", ["reviewer"]), ("repos/owner/repo", ["repository", "squash_merge", "base_branch"]),
+    (BRANCH, ["base_branch", "required_checks", "strict", "protection"]),
+    (RULES, ["required_checks", "strict", "protection"]), (PROTECTION, ["strict", "protection"]),
     (f"{FILES}?ref=main", ["workflows"]), (f"{FLOWS}/{REVIEW}", ["workflows"]),
     (f"{FLOWS}/{MERGE}/runs?per_page=100", ["workflows"]), (f"{FILES}/{MERGE}?ref=main", ["pins"]),
 ])
@@ -182,12 +246,12 @@ def test_a_failed_read_is_not_checked_and_never_ok(found, path, checks, status):
 
 @pytest.mark.parametrize(("path", "answer", "checks"), [
     ("user/1", [], ["reviewer"]), ("user/1", {"id": 2}, ["reviewer"]),
-    ("repos/owner/repo", {"default_branch": None}, ["base_branch"]),
-    (BRANCH, {"protected": None, "protection": OFF}, ["base_branch", "required_checks", "strict"]),
-    (BRANCH, {"protected": True}, ["base_branch", "required_checks", "strict"]),
+    ("repos/owner/repo", {**REPO, "default_branch": None}, ["base_branch"]),
+    (BRANCH, {"protected": None, "protection": OFF}, ["base_branch", "required_checks", "strict", "protection"]),
+    (BRANCH, {"protected": True}, ["base_branch", "required_checks", "strict", "protection"]),
     # Protected, and neither a classic rule nor a ruleset is visible.
-    (BRANCH, {"protected": True, "protection": OFF}, ["required_checks", "strict"]),
-    (RULES, [{}], ["required_checks", "strict"]), (PROTECTION, [], ["strict"]),
+    (BRANCH, {"protected": True, "protection": OFF}, ["required_checks", "strict", "protection"]),
+    (RULES, [{}], ["required_checks", "strict", "protection"]), (PROTECTION, [], ["strict", "protection"]),
     (f"{FILES}?ref=main", {}, ["workflows"]), (f"{FILES}?ref=main", [{}], ["workflows"]),
     (f"{FLOWS}/{REVIEW}", {"state": None}, ["workflows"]),
     (f"{FLOWS}/{REVIEW}/runs?per_page=100", {}, ["workflows"]),
@@ -200,7 +264,7 @@ def test_an_answer_that_proves_nothing_is_not_checked(found, path, answer, check
 
 
 def test_a_problem_stays_when_a_later_read_of_the_check_fails(found):
-    assert found({"repos/owner/repo": {"default_branch": "trunk"}, BRANCH: 403})[:2] == [
+    assert found({"repos/owner/repo": {**REPO, "default_branch": "trunk"}, BRANCH: 403})[:2] == [
         problem("base_branch", "setup_base_not_default", "trunk"),
         ("base_branch", "not_checked", "github_api_failed", None)]
 
@@ -208,7 +272,7 @@ def test_a_problem_stays_when_a_later_read_of_the_check_fails(found):
 def test_a_branch_name_is_one_part_of_the_path(found):
     moved = {path.replace("/main", "/release%2F1").replace("=main", "=release%2F1"): answer
              for path, answer in GOOD.items()}
-    moved["repos/owner/repo"] = {"default_branch": "release/1"}
+    moved["repos/owner/repo"] = {**REPO, "default_branch": "release/1"}
     assert found(moved, policy=POLICY.replace('"main"', '"release/1"')) == []
 
 
@@ -218,13 +282,16 @@ def test_the_text_starts_with_the_counts(doctor, monkeypatch, tmp_path):
                                 "| `setup_check_not_required` | Not there | Add it |\n")
     changes = {BRANCH: {"protected": True, "protection": required(BOTH[0])}, PROTECTION: 403}
     assert doctor(changes, "--text") == (cli.EXIT_OK, """\
-Problems: 1. Not checked: 1. OK: reviewer, base_branch, workflows, pins.
+Problems: 1. Not checked: 2. OK: reviewer, repository, squash_merge, base_branch, workflows, pins.
 
 Problem in required_checks: setup_check_not_required (review)
    Cause: Not there
    Next: Add it
 
 Not checked, strict: github_api_failed (HTTP 403)
+   Token needs: Contents: read, Administration: read
+
+Not checked, protection: github_api_failed (HTTP 403)
    Token needs: Contents: read, Administration: read
 """, "")
 
