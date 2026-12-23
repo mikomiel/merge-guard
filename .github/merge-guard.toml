@@ -6,6 +6,7 @@
 [repository]
 name = "mikomiel/merge-guard"
 base_branch = "main"
+forge = "github"
 
 [review]
 # The reviewer identity the gate trusts. The numeric id is required: a login can
