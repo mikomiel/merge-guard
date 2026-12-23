@@ -67,10 +67,17 @@ decided. A re-run still replaces the older result.
 
 - Who: one of your workflows has two jobs that show the same name, for example a matrix
   with a fixed `name:`.
-- Check: `gh pr checks <number>` on a recent pull request shows one name twice.
+- Check: the command below prints each name that one workflow run has more than once.
+  Use the head commit of a recent pull request. Do not use `gh pr checks`: it hides the
+  repeated name.
 - Change: for a name in `required_checks`, each job must succeed, and a skipped one is
   not enough. If one of them is always skipped, the gate refuses with
   `required_check_not_success` and a re-run does not help: rename one job.
+
+```sh
+gh api --paginate "repos/<owner>/<repo>/commits/<head>/check-runs?per_page=100" \
+  --jq '.check_runs[] | "\(.check_suite.id) \(.name)"' | sort | uniq -d
+```
 
 **Only `*` is a wildcard in `[paths].ordinary`.** `[`, `]` and `?` now stand for
 themselves in every segment.
