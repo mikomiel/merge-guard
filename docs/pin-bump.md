@@ -73,6 +73,9 @@ of the name decided. A re-run still replaces the older result. On Forgejo nothin
 - Change: for a name in `required_checks`, each job must succeed, and a skipped one is
   not enough. If one of them is always skipped, the gate refuses with
   `required_check_not_success` and a re-run does not help: rename one job.
+- Your own code: `latest_check_runs` returns a list, not a dictionary. A forge adapter
+  leaves out the runs of an older attempt, because runs of one check suite no longer
+  replace each other.
 
 ```sh
 gh api --paginate "repos/<owner>/<repo>/commits/<head>/check-runs?per_page=100" \
