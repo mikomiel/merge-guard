@@ -10,7 +10,7 @@ Release becomes visible only when every other channel already works.
 | `actions/release-verify` | Checks the tag and gives its `version` | A tag that is not on `main`, does not match the version files, or moved |
 | `actions/release-python` | Builds and uploads the wheel and the sdist, then installs the wheel in a clean environment and runs its command | A build that does not install or start |
 | `actions/release-image` | Builds amd64 and arm64 with an SBOM and an attestation, then tags the image | An image that has no attestation or that nobody can pull without an account |
-| `actions/release-finalize` | Replaces the files of the draft with the files of this run and `SHA256SUMS`, attests them and publishes the release | A moved tag, files that differ from PyPI, or a published release with other files |
+| `actions/release-finalize` | Replaces the files of the draft with the files of this run and `SHA256SUMS`, attests them and publishes the release | Two files with one name, a moved tag, files that differ from PyPI, or a published release with other files |
 
 Every refusal prints `release_<action>_refused:` and a reason. A refused image gets no
 version tag, and a refused release stays a draft. One check can only run after the
@@ -47,7 +47,10 @@ actions.
 `release-finalize` attaches every artifact of the run whose name starts with
 `release-`. `release-python` uploads `release-python`. A job of your own can add more
 files with an artifact such as `release-binaries`. The artifact holds files without
-folders and no `SHA256SUMS`. Name the job in `needs` of `finalize`: without that, the
+folders and no `SHA256SUMS`. Each file name is used once across all these artifacts:
+two files with one name stop the release with `file_duplicate` before anything is
+attached. A build matrix therefore puts the platform into the file name, not only into
+the artifact name. Name the job in `needs` of `finalize`: without that, the
 release can become public before the files exist. Images stay in the registry.
 
 `release-python` uploads its artifact before it installs the wheel, so the installed
