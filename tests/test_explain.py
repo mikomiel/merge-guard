@@ -6,9 +6,9 @@ import json
 
 import pytest
 from test_batch_preview import DOWN, NOT_READY, Open, policy, sha
-from test_cli import POLICY
+from test_cli import POLICY, next_line, texts
 from test_reasons import _table_codes
-from test_runner import review
+from test_runner import pull, review
 
 from merge_guard import cli, reasons
 from merge_guard import engine as runner
@@ -38,7 +38,7 @@ def faulty(fault, **kwargs):
 
 
 FAULTS = {**NOT_READY, "none": {}, "draft": {"pull": {"draft": True}},
-          "closed": {"pull": {"state": "closed"}}}
+          "closed": {"pull": {"state": "closed", "merged": False}}}
 
 
 @pytest.mark.parametrize("stale", [[], [1]])
@@ -75,9 +75,67 @@ def test_only_the_named_pull_request_is_read():
     assert {number for _, number in fake.calls} == {2}
 
 
-def test_a_pull_request_that_is_not_listed_is_not_ready():
-    result = explain(Open(FILES), 9)
-    assert (result["head"], result["eligible"], codes(result)) == (None, False, ["pull_not_ready"])
+def unlisted(answer):
+    """Pull request 9 is not in the list; reading it alone gives ``answer``."""
+    fake, real = Open(FILES), Open.pull
+
+    def read(number):
+        if number != 9:
+            return real(fake, number)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    fake.pull = read
+    return fake
+
+
+CLOSED = {**pull(9, sha(9), state="closed"), "merged": False}
+OTHER_BASE = {**pull(9, sha(9)), "base": {**pull()["base"], "ref": "next"}}
+
+
+@pytest.mark.parametrize(("answer", "state", "action"), [
+    ({**CLOSED, "merged": True}, "merged", "Nothing to do"),
+    (CLOSED, "closed", "Reopen it"),
+    (OTHER_BASE, "other_base", "Change its base"),
+    ({**OTHER_BASE, "draft": True}, "other_base", "Change its base"),
+    (pull(9, sha(9), draft=True), "draft", "Mark it ready"),
+    (runner.ApiError("github_api_failed", 404), "not_found", "Correct the number"),
+])
+def test_a_pull_request_that_is_not_listed_names_its_state(answer, state, action):
+    result = explain(unlisted(answer), 9)
+    assert (result["head"], result["eligible"], result["reason"]) == (None, False, "pull_not_ready")
+    (blocker,) = result["blockers"]
+    assert (blocker["code"], blocker["state"]) == ("pull_not_ready", state)
+    assert blocker["next_action"].startswith(action)
+    assert blocker["cause"] != texts("pull_not_ready")["cause"]
+
+
+def test_a_pull_request_that_came_back_during_the_run_has_no_state():
+    (blocker,) = explain(unlisted(pull(9, sha(9))), 9)["blockers"]
+    assert blocker == {"code": "pull_not_ready", **texts("pull_not_ready")}
+    assert blocker["next_action"].endswith("run again")
+
+
+def test_a_listed_draft_has_the_state_too():
+    result = explain(faulty(FAULTS["draft"]))
+    assert codes(result) == ["pull_request_is_draft", "pull_not_ready"]
+    assert (result["head"], result["blockers"][1]["state"]) == (sha(1), "draft")
+
+
+@pytest.mark.parametrize(("answer", "code"), [
+    (DOWN, "github_api_failed"), (runner.ApiError("github_api_failed", 403), "github_api_failed"),
+    (None, "github_pull_unreadable"), (pull(8, sha(8)), "github_pull_number_mismatch"),
+    ({**CLOSED, "merged": None}, "github_pull_scope_unusable"),
+    ({**CLOSED, "number": None}, "github_pull_scope_unusable"),
+    ({**OTHER_BASE, "base": None}, "github_pull_scope_unusable"),
+    ({**CLOSED, "state": None}, "github_pull_scope_unusable"),
+])
+def test_a_failed_read_of_an_unlisted_pull_request_fails_the_run(answer, code):
+    with pytest.raises(runner.MergeRunFailed, match=f"^{code}$") as failed:
+        explain(unlisted(answer), 9)
+    result = failed.value.decisions
+    assert (result["eligible"], result["reason"], codes(result)) == (False, code, [code])
 
 
 def test_a_pull_request_that_changes_during_the_run_has_no_further_blocker():
@@ -177,6 +235,16 @@ Pull request 1 at {sha(1)[:12]}: the gate would not merge it.
         f"Pull request 2 at {sha(2)[:12]}: the gate would merge it.\n")
 
 
+def test_the_text_of_a_merged_pull_request_says_that_nothing_is_left(command):
+    assert command(unlisted({**CLOSED, "merged": True}), "--pr", "9", "--text") == (cli.EXIT_OK, """\
+Pull request 9: the gate would not merge it.
+
+1. pull_not_ready (merged)
+   Cause: The pull request is already merged
+   Next: Nothing to do
+""", "")
+
+
 def test_a_failed_read_exits_one_and_still_prints_the_blockers(command):
     broken = {1: ("pull", 2, DOWN)}
     code, out, err = command(Open(FILES, broken), "--pr", "1")
@@ -188,10 +256,11 @@ def test_a_failed_read_exits_one_and_still_prints_the_blockers(command):
 
 
 def test_apply_is_refused_before_anything_is_read(command):
-    refusal = "merge_guard_refused: explain_is_read_only\n"
+    refusal = "merge_guard_refused: explain_is_read_only\n" + next_line("explain_is_read_only")
     code, out, err = command(None, "--pr", "1", "--apply")
     assert (code, json.loads(out), err) == (cli.EXIT_UNUSABLE, {
-        "mode": "explain", "apply": True, "result": None, "error": "explain_is_read_only"}, refusal)
+        "mode": "explain", "apply": True, "result": None, "error": "explain_is_read_only",
+        **texts("explain_is_read_only")}, refusal)
     assert command(None, "--pr", "1", "--apply", "--text") == (cli.EXIT_UNUSABLE, "", refusal)
 
 

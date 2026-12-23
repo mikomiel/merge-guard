@@ -8,7 +8,7 @@ import json
 import subprocess
 
 import pytest
-from test_cli import POLICY
+from test_cli import POLICY, next_line, texts
 
 from merge_guard import cli, reasons
 
@@ -384,6 +384,13 @@ def test_a_branch_name_is_one_part_of_the_path(found):
     assert found(moved, policy=POLICY.replace('"main"', '"release/1"')) == []
 
 
+def test_a_check_that_is_not_required_can_have_a_wrong_name():
+    action = texts("setup_check_not_required")["next_action"]
+    order = [action.index(part) for part in (
+        "exactly the name of a CI job", "correct `required_checks`", "required status checks")]
+    assert order == sorted(order)
+
+
 def test_the_text_starts_with_the_counts(doctor, monkeypatch, tmp_path):
     monkeypatch.setattr(reasons, "DOCUMENT", tmp_path / "reasons.md")
     reasons.DOCUMENT.write_text("| Code | Cause | Next action |\n| --- | --- | --- |\n"
@@ -408,8 +415,8 @@ Not checked, protection: github_api_failed (HTTP 403)
     (["--apply"], "github", "doctor_is_read_only"), ([], "forgejo", "doctor_forge_unsupported")])
 def test_a_run_that_cannot_answer_is_refused_before_a_read(doctor, flags, forge, code):
     policy = POLICY.replace('"github"', f'"{forge}"')
-    refusal = f"merge_guard_refused: {code}\n"
+    refusal = f"merge_guard_refused: {code}\n{next_line(code)}"
     status, out, err = doctor(None, *flags, policy=policy)
     assert (status, json.loads(out), err) == (cli.EXIT_UNUSABLE, {
-        "mode": "doctor", "apply": bool(flags), "result": None, "error": code}, refusal)
+        "mode": "doctor", "apply": bool(flags), "result": None, "error": code, **texts(code)}, refusal)
     assert doctor(None, *flags, "--text", policy=policy) == (cli.EXIT_UNUSABLE, "", refusal)

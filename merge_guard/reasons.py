@@ -13,11 +13,14 @@ from typing import Any
 
 DOCUMENT = Path(__file__).resolve().parents[1] / "docs" / "reasons.md"
 _LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
-_CODE = re.compile(r"`([a-z0-9_]+)(?::[^`]*)?`")
+_CODE = re.compile(r"`([a-z0-9_]+(?:: [a-z_]+)?)(?::[^`]*)?`")
 
 
 def read(path: Path | None = None) -> dict[str, dict[str, str | None]]:
-    """Each code of the document with its ``cause`` and ``next_action``."""
+    """Each code of the document with its ``cause`` and ``next_action``.
+
+    A fixed word after the code, as in ``pull_not_ready: merged``, is part of the key.
+    """
     try:
         lines = (path or DOCUMENT).read_text(encoding="utf-8").splitlines()
     except (OSError, ValueError):
@@ -42,7 +45,8 @@ def read(path: Path | None = None) -> dict[str, dict[str, str | None]]:
 
 
 def describe(blockers: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The blockers, each with the texts of its code."""
+    """The blockers, each with the texts of its code, or of its code and ``state``."""
     texts = read()
-    return [{"cause": None, "next_action": None, **blocker, **texts.get(blocker["code"], {})}
+    return [{"cause": None, "next_action": None, **blocker, **texts.get(blocker["code"], {}),
+             **texts.get(f"{blocker['code']}: {blocker.get('state')}", {})}
             for blocker in blockers]

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from merge_guard import cli, engine
+from merge_guard import cli, engine, reasons
 
 POLICY = """
 [repository]
@@ -25,6 +25,16 @@ required_checks = ["checks"]
 [paths]
 ordinary = ["docs/**"]
 """
+
+
+def texts(code: str) -> dict[str, str | None]:
+    """The keys that a refusal with this code adds to the object."""
+    return reasons.read().get(code, {"cause": None, "next_action": None})
+
+
+def next_line(code: str) -> str:
+    """The last line of a refusal with this code on stderr."""
+    return f"merge_guard_next: {texts(code)['next_action']}\n"
 
 
 @pytest.fixture()
@@ -82,9 +92,11 @@ def test_apply_outside_a_trusted_context_is_refused(monkeypatch, policy_file, ca
     code = cli.main(["review", "--apply", "--policy", str(policy_file)])
     assert code == cli.EXIT_UNUSABLE
     out, err = capsys.readouterr()
-    assert err == "write_refused_outside_trusted_workflow\n"
+    assert err == ("write_refused_outside_trusted_workflow\n"
+                   + next_line("write_refused_outside_trusted_workflow"))
     assert json.loads(out) == {"mode": "review", "apply": True, "result": None,
-                               "error": "write_refused_outside_trusted_workflow"}
+                               "error": "write_refused_outside_trusted_workflow",
+                               **texts("write_refused_outside_trusted_workflow")}
 
 
 def test_an_operational_failure_exits_1(monkeypatch, policy_file, capsys):
@@ -120,10 +132,36 @@ def test_each_unusable_input_is_an_object_and_a_line(monkeypatch, tmp_path, caps
     if content is not None:
         path.write_bytes(content)
     error = error.format(path=path)
+    lookup = {None: "policy_file_unreadable"}.get(content, error.partition(":")[0])
+    about = {"policy": str(path)} if content in (None, b"\xff") else {}
+    detail = f"merge_guard_detail: policy={path}\n" if about else ""
     assert cli.main(["merge", "--policy", str(path), *flags]) == cli.EXIT_UNUSABLE
     out, err = capsys.readouterr()
-    assert err == f"merge_guard_refused: {error}\n"
-    assert json.loads(out) == {"mode": "merge", "apply": bool(flags), "result": None, "error": error}
+    assert err == f"merge_guard_refused: {error}\n{detail}{next_line(lookup)}"
+    assert json.loads(out) == {"mode": "merge", "apply": bool(flags), "result": None, "error": error,
+                               **texts(lookup), **about}
+
+
+def test_a_toml_error_names_the_file_and_the_next_action(tmp_path, capsys):
+    path = tmp_path / "policy.toml"
+    path.write_text("[repository\n")
+    assert cli.main(["status", "--policy", str(path)]) == cli.EXIT_UNUSABLE
+    out, err = capsys.readouterr()
+    refusal = json.loads(out)
+    assert refusal["error"].startswith("Expected ']'") and refusal["policy"] == str(path)
+    assert "not valid TOML" in refusal["cause"] and "Correct that line" in refusal["next_action"]
+    assert err == (f"merge_guard_refused: {refusal['error']}\nmerge_guard_detail: policy={path}\n"
+                   f"merge_guard_next: {refusal['next_action']}\n")
+
+
+def test_a_refusal_without_the_table_keeps_its_line_and_has_no_next_action(
+        monkeypatch, tmp_path, policy_file, capsys):
+    monkeypatch.setattr(reasons, "DOCUMENT", tmp_path / "missing.md")
+    assert cli.main(["status", "--apply", "--policy", str(policy_file)]) == cli.EXIT_UNUSABLE
+    out, err = capsys.readouterr()
+    assert err == "merge_guard_refused: status_is_read_only\n"
+    assert json.loads(out) == {"mode": "status", "apply": True, "result": None,
+                               "error": "status_is_read_only", "cause": None, "next_action": None}
 
 
 @pytest.mark.parametrize("argv", [[], ["nosuch"], ["status", "--text"], ["explain"]])
