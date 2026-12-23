@@ -22,6 +22,8 @@ NOT_A_CODE = {
     "approved_at_head", "checks_green", "doc_only", "eligible_dependency_update", "in_progress",
     "merge_guard_refused", "model_definition", "previous_filename", "pull_request_target",
     "store_true", "tests_and_review", "workflow_runs",
+    # Fields of a GitHub answer that `doctor` reads.
+    "allow_deletions", "allow_force_pushes",
     # The second line of a refusal and the values of its fields: docs/cli.md has them.
     "error_class", "http_error", "merge_guard_detail", "no_status", "not_computed", "too_large",
     # The state of a setting that `doctor` could not read.

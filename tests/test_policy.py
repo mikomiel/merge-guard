@@ -154,6 +154,17 @@ def test_lock_file_only_change_needs_the_exemption():
         True, "eligible_dependency_update")
 
 
+@pytest.mark.parametrize("files", [
+    ["requirements.txt", "deploy.py"], ["deploy.py", "requirements.txt"],
+    # This file holds build settings as well as pins.
+    ["pyproject.toml"],
+])
+def test_the_exemption_covers_only_a_change_of_nothing_but_pins(files):
+    policy = make_policy(paths={"dependency_update_exemption": True})
+    assert decide(policy=policy, pr=pull(changed_files=len(files)), files=files) == (
+        False, "sensitive_paths")
+
+
 def test_nested_manifest_is_not_a_dependency_update():
     policy = make_policy(paths={"dependency_update_exemption": True})
     assert decide(policy=policy, pr=pull(changed_files=1), files=["tools/uv.lock"]) == (
@@ -162,6 +173,34 @@ def test_nested_manifest_is_not_a_dependency_update():
 
 def test_approval_after_ci_is_eligible():
     assert decide() == (True, "eligible")
+
+
+def test_a_review_whose_commit_is_gone_approves_no_head():
+    gone = review("APPROVED", commit=None)
+    assert decide(reviews=[gone]) == (False, "current_head_approval_required")
+    for state in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+        older = review(state, commit=None)
+        assert decide(reviews=[older, review("APPROVED", rid=2)]) == (True, "eligible")
+
+
+def test_a_change_request_whose_commit_is_gone_still_blocks():
+    veto = review("CHANGES_REQUESTED", commit=None, login="owner", kind="User", user_id=99)
+    assert decide(reviews=[review("APPROVED", rid=2), veto], maintainers=[99]) == (
+        False, "changes_requested")
+    assert decide(reviews=[review("APPROVED"), review("CHANGES_REQUESTED", commit=None, rid=2)]) == (
+        False, "changes_requested")
+
+
+@pytest.mark.parametrize("commit", ["", "invalid", HEAD[:12], HEAD.upper(), 0, False, [], {}])
+def test_a_malformed_review_commit_is_refused(commit):
+    reviews = [review("APPROVED", commit=commit), review("APPROVED", rid=2)]
+    assert decide(reviews=reviews) == (False, "invalid_review_commit")
+
+
+def test_a_review_without_a_commit_field_is_refused():
+    incomplete = review("APPROVED")
+    del incomplete["commit_id"]
+    assert decide(reviews=[incomplete]) == (False, "invalid_review_commit")
 
 
 def test_author_review_is_ignored():
@@ -346,6 +385,19 @@ def test_ordinary_is_an_allowlist_and_star_cannot_cross_a_slash():
     assert mg.ordinary("docs/guide.md", policy)
     assert not mg.ordinary("docs/nested/guide.md", policy)
     assert not mg.ordinary("scripts/engine.py", policy)
+
+
+@pytest.mark.parametrize("pattern, path, other", [
+    ("app/[id]*.md", "app/[id]-notes.md", "app/index.md"),
+    ("app/[!a]*.md", "app/[!a]b.md", "app/b.md"),
+    ("docs/v?-*.md", "docs/v?-notes.md", "docs/v2-notes.md"),
+    ("app/[id].md", "app/[id].md", "app/i.md"),
+    ("docs/*]*.md", "docs/a]b.md", "docs/ab.md"),
+])
+def test_only_a_star_is_a_wildcard(pattern, path, other):
+    policy = make_policy(paths={"ordinary": [pattern]})
+    assert mg.ordinary(path, policy)
+    assert not mg.ordinary(other, policy)
 
 
 @pytest.mark.parametrize("pattern", [

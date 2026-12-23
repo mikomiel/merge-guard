@@ -48,7 +48,7 @@ A status `success` is not in this table.
 | `pull_not_ready` | Decision | The pull request is a draft, is not open or does not target the base branch | Mark it ready, reopen it or change its base |
 | `mergeability_not_clean` | Decision | The forge does not report the pull request as cleanly mergeable: a conflict, a branch behind its base, branch protection, or no answer yet | Resolve conflicts, update the branch or satisfy the protection rule. If the forge had no answer yet, run again. The decision names the state: see [a pull request that is not clean](cli.md#a-pull-request-that-is-not-clean) |
 | `required_check_run_missing` | Decision | A required check has no run for this head | Check that the name is the job name. Then close and reopen the pull request. See [troubleshooting](troubleshooting.md#the-pull-request-is-blocked-and-a-required-check-never-ran) |
-| `required_check_not_success` | Decision | A run of a required check is not a completed success. Each workflow with that job name must pass | Wait, or fix and re-run the failed job. See [check runs with one name](cli.md#check-runs-with-one-name) |
+| `required_check_not_success` | Decision | A run of a required check is not a completed success. Each job with that name must pass, in each workflow | Wait, or fix and re-run the failed job. See [check runs with one name](cli.md#check-runs-with-one-name) |
 | `additional_check_not_green` | Decision | Another check run is unfinished or failed | Wait for it, or fix it |
 | `review_status_not_success` | Decision | The head has no successful gate status | Run the review workflow and read its verdict |
 | `untrusted_review_status` | Decision | The newest gate status was not written by GitHub Actions, or on Forgejo by the account of the token | Run the review workflow again. Find out what else writes that status |
@@ -151,11 +151,16 @@ cannot be read or is not TOML gives the error text in place of a code.
 | Code | Cause | Next action |
 | --- | --- | --- |
 | `setup_reviewer_mismatch` | `reviewer_id` belongs to an account with another login or type, so no approval of the reviewer counts | Correct `reviewer_id`, `reviewer_login` and `reviewer_type`. See [how to find the ID](../README.md#2-fill-the-policy) |
+| `setup_repository_mismatch` | GitHub calls the repository by another name, for example in other letter case or after a rename. The gate compares exactly, so each write is refused | Set `name` in `[repository]` to the name that `names` shows |
+| `setup_squash_not_allowed` | The repository does not allow squash merging, the only way that the gate merges | Turn on "Allow squash merging" in the repository settings |
 | `setup_base_not_default` | `base_branch` is not the default branch, and GitHub starts the gate workflows only from the default branch | Correct `base_branch`, or change the default branch |
 | `setup_base_not_protected` | The base branch has no protection, so each write of the gate is refused | [Protect the branch](../README.md#4-merge-the-files-then-protect-the-branch) |
 | `setup_check_not_required` | The branch protection does not require these checks, so a person can merge without them | Add them to the required status checks of the branch |
 | `setup_check_source_not_actions` | The branch protection takes these checks from any source, or from an app that is not GitHub Actions | Select GitHub Actions as the source of each |
 | `setup_not_strict` | GitHub can merge a branch that is behind its base, so the checks did not run on the merged code | Turn on "Require branches to be up to date before merging" |
+| `setup_admins_can_bypass` | The classic branch protection does not apply its required checks to administrators | Turn on "Do not allow bypassing the above settings" in the protection rule |
+| `setup_force_push_allowed` | The base branch accepts a force push, which can replace commits that the gate checked | Turn off "Allow force pushes", or add the ruleset rule "Block force pushes" |
+| `setup_deletion_allowed` | The protection does not stop the deletion of the base branch | Turn off "Allow deletions", or add the ruleset rule "Restrict deletions" |
 | `setup_workflow_missing` | The base branch has no workflow file with this name | Add the file, or correct `review_workflow` or `merge_workflow` |
 | `setup_workflow_disabled` | The workflow is disabled, by a person or by GitHub, for example after a long time without activity | Enable it on the Actions page of the repository |
 | `setup_workflow_never_ran` | The workflow has no run | If it is new, wait for its schedule. Otherwise compare its `on:` block with the [example](../examples/review.yml) |
@@ -163,7 +168,7 @@ cannot be read or is not TOML gives the error text in place of a code.
 | `setup_pin_not_a_commit` | The workflow uses the action by a tag, a branch, a short SHA or the zeros of the example | Pin the full commit SHA of a release. See [updating the action](pin-bump.md#updating-the-action) |
 | `setup_pins_differ` | The workflows use different commits of the action | Change every pin in one pull request |
 | `setup_pin_not_found` | The workflow does not use the action directly: it runs a local copy or a reusable workflow | Nothing, when that is what you want. `doctor` cannot tell which release runs |
-| `setup_answer_unusable` | The answer of GitHub does not have the expected shape, or does not show what protects the branch | Run again with the token of an administrator. If it repeats, report a bug with the code |
+| `setup_answer_unusable` | The answer of GitHub does not have the expected shape, or does not show the setting to this token | Run again with a token that has the permissions in `needs`, or with the token of an administrator. If it repeats, report a bug with the code |
 
 ## Classifier
 

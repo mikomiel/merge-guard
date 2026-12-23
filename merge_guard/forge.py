@@ -19,7 +19,8 @@ Records:
   ``base.sha``, ``base.repo.full_name``, ``head.sha``, ``user.login``.
 - review: ``id`` (ordered by time), ``user.id``, ``user.login``, ``user.type``
   (``User`` for a person), ``state`` (``APPROVED``, ``CHANGES_REQUESTED``,
-  ``DISMISSED``, ``COMMENTED`` or ``PENDING``), ``commit_id``,
+  ``DISMISSED``, ``COMMENTED`` or ``PENDING``), ``commit_id`` (None when the
+  forge no longer has the commit: such a review never approves a head),
   ``submitted_at``. When ``policy.require_reviewed_head`` is on, the engine
   also attaches ``edit_state`` from ``review_edit_state``: the raw Markdown
   ``body`` and ``last_edited_at``, which is None only for a review that was
@@ -29,9 +30,10 @@ Records:
   engine counts a required check only when ``app.id`` is
   ``policy.ACTIONS_APP_ID``, which means the forge's own CI service wrote it.
   Optional: ``workflow_id`` and ``check_suite.id``. For that app they say which
-  runs of one name replace each other. Without ``workflow_id`` only a run of the
-  same suite replaces a run; without both, nothing does, so an older red run
-  still refuses.
+  runs of one name replace each other: a run of a newer suite of the same
+  workflow does. Without ``workflow_id`` nothing does, so an older red run still
+  refuses. Runs of one suite never replace each other, so an adapter leaves out
+  the runs of an older attempt.
 - status: any other commit status, the gate's own included. ``id``,
   ``context``, ``state``, ``description``, ``creator.login``, ``creator.type``.
   The gate's own status counts only when its creator is

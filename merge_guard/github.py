@@ -10,7 +10,9 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from collections.abc import Iterator
 from typing import Any
+from urllib.parse import quote
 
 from . import policy as mg
 from .forge import ApiError, MergeLanded
@@ -24,6 +26,11 @@ MAX_PAGES = 10
 #: REST list can return (``pages``), so a pull request that the REST read
 #: accepts is not refused by the edit-state read for its size alone.
 REVIEW_EDIT_PAGE_SIZE = 100
+#: The two fields that the engine reads from the pull list. ``gh`` drops the
+#: rest, descriptions included, so the size of a page does not depend on what
+#: authors write. An answer that is not a list stays as it is and is refused.
+PULL_LIST_FIELDS = ('if type == "array" then map({number: .number, head: {sha: .head.sha}}) '
+                    "else . end")
 #: GitHub writes the second one when it moves a pull request itself, because its
 #: base branch was merged and deleted. There is then no ``base_ref_changed``.
 BASE_CHANGE_EVENTS = frozenset({"base_ref_changed", "automatic_base_change_succeeded"})
@@ -52,8 +59,11 @@ def _failed(code: str, cause: subprocess.CompletedProcess[str] | Exception) -> A
         return ApiError(code, error_class="timeout" if timeout else "no_status")
     if cause.returncode == 0:
         return ApiError(code, error_class="too_large")
-    # gh ends its error line with the status, when GitHub answered at all.
-    status = re.search(r"\(HTTP (\d{3})\)$", cause.stderr or "", re.MULTILINE)
+    # gh ends its error line with the status, when GitHub answered at all. The
+    # line is only the status when the body held no message that gh could read.
+    stderr = cause.stderr or ""
+    status = (re.search(r"\(HTTP (\d{3})\)$", stderr, re.MULTILINE)
+              or re.search(r"^gh: HTTP (\d{3})$", stderr, re.MULTILINE))
     return ApiError(code, int(status[1]) if status else None, "no_status")
 
 
@@ -68,16 +78,23 @@ class GitHub:
         self.policy = policy
         self.apply = apply
 
-    def request(self, path: str, method: str = "GET", body: Any = None) -> Any:
-        return self.call(f"repos/{self.policy.repository}/{path}", method, body)
+    def request(self, path: str, method: str = "GET", body: Any = None,
+                jq: str | None = None) -> Any:
+        return self.call(f"repos/{self.policy.repository}/{path}", method, body, jq)
 
-    def call(self, path: str, method: str = "GET", body: Any = None) -> Any:
-        """One request to a path that is not inside the repository's own."""
+    def call(self, path: str, method: str = "GET", body: Any = None,
+             jq: str | None = None) -> Any:
+        """One request to a path that is not inside the repository's own.
+
+        With ``jq``, ``gh`` applies that filter before the answer is captured.
+        """
         if method != "GET" and not self.apply:
             raise ApiError("write_disabled")
         command = ["gh", "api", "--hostname", "github.com", "--method", method, path]
         if body is not None:
             command += ["--input", "-"]
+        if jq is not None:
+            command += ["--jq", jq]
         try:
             result = subprocess.run(
                 command, input=json.dumps(body) if body is not None else None,
@@ -94,19 +111,25 @@ class GitHub:
             # digit limit; RecursionError a body nested past the recursion limit.
             raise ApiError("github_response_unreadable") from exc
 
-    def pages(self, path: str) -> list[Any]:
-        items: list[Any] = []
+    def _each_page(self, path: str, **options: str) -> Iterator[list[Any]]:
+        """The pages of a list in order. A list longer than MAX_PAGES ends in a refusal."""
         for page in range(1, MAX_PAGES + 1):
-            chunk = self.request(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
+            chunk = self.request(
+                f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}", **options)
             if not isinstance(chunk, list):
                 raise ApiError("github_page_unreadable")
-            items.extend(chunk)
+            yield chunk
             if len(chunk) < 100:
-                return items
+                return
         raise ApiError("github_pagination_exhausted")
 
+    def pages(self, path: str, **options: str) -> list[Any]:
+        return [item for chunk in self._each_page(path, **options) for item in chunk]
+
     def pulls(self) -> list[dict[str, Any]]:
-        return self.pages(f"pulls?state=open&base={self.policy.base_branch}")
+        """The number and the head of each open pull request into the base branch."""
+        base = quote(self.policy.base_branch, safe="")
+        return self.pages(f"pulls?state=open&base={base}", jq=PULL_LIST_FIELDS)
 
     def pull(self, number: int) -> dict[str, Any]:
         if type(number) is not int or number < 1:
@@ -210,7 +233,28 @@ class GitHub:
         return date
 
     def branch_head(self, branch: str) -> str:
-        return self.request(f"git/ref/heads/{branch}").get("object", {}).get("sha", "")
+        return self.request(f"git/ref/heads/{quote(branch)}").get("object", {}).get("sha", "")
+
+    def _gate_status(self, sha: str) -> dict[str, Any] | None:
+        """The newest status of the gate's own context, or None when none was found.
+
+        GitHub lists the newest status first, so the first page that holds one
+        is enough. None also covers a head with more statuses than MAX_PAGES
+        holds: ``publish`` then writes, and never takes that for unchanged.
+        """
+        try:
+            for chunk in self._each_page(f"commits/{sha}/statuses"):
+                if any(not isinstance(status, dict) or type(status.get("id")) is not int
+                       or not isinstance(status.get("context"), str) or not status["context"]
+                       for status in chunk):
+                    raise ApiError("github_status_unusable")
+                own = [status for status in chunk if status["context"] == self.policy.gate_context]
+                if own:
+                    return max(own, key=lambda status: status["id"])
+        except ApiError as exc:
+            if str(exc) != "github_pagination_exhausted":
+                raise
+        return None
 
     def publish(self, sha: str, state: str, description: str) -> None:
         """Publish unless the newest gate status already says exactly this.
@@ -218,15 +262,7 @@ class GitHub:
         Only this workflow's own bot identity counts as unchanged; a status
         written by anything else is replaced rather than trusted.
         """
-        latest: dict[str, dict[str, Any]] = {}
-        for status in self.statuses(sha):
-            if (not isinstance(status, dict) or type(status.get("id")) is not int
-                    or not isinstance(status.get("context"), str) or not status["context"]):
-                raise ApiError("github_status_unusable")
-            key = status["context"]
-            if key not in latest or status["id"] > latest[key]["id"]:
-                latest[key] = status
-        current = latest.get(self.policy.gate_context)
+        current = self._gate_status(sha)
         if current is not None:
             creator = current.get("creator") if isinstance(current.get("creator"), dict) else {}
             if (current.get("state") == state and current.get("description") == description[:140]

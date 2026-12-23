@@ -293,7 +293,8 @@ for at most three pull requests in one run.
 ## The setup check
 
 `doctor` compares your policy file with the settings of the repository on GitHub, and
-names each difference that stops the gate or weakens it. In a clone of merge-guard, run
+names each difference that stops the gate or weakens it, as far as the checks below read
+it. In a clone of merge-guard, run
 `python3 scripts/merge_guard.py doctor --forge github --policy <path to your policy>`:
 
 ```json
@@ -312,9 +313,12 @@ the exit code as a gate: read `problems` and `not_checked`.**
 | Check | What must be true | Permissions of the token |
 | --- | --- | --- |
 | `reviewer` | `reviewer_id`, `reviewer_login` and `reviewer_type` are one account | none: the data is public |
+| `repository` | `name` in `[repository]` is exactly the name on GitHub, with its letter case | `Metadata: read` |
+| `squash_merge` | The repository allows squash merging | `Contents: write`: GitHub shows the merge settings to no token with less |
 | `base_branch` | `base_branch` is the default branch, and it is protected | `Contents: read` |
 | `required_checks` | The protection requires each of `required_checks` and `gate_context`, from GitHub Actions | `Contents: read` |
 | `strict` | The protection requires an up-to-date branch | `Contents: read`, and `Administration: read` without a ruleset that requires it |
+| `protection` | Administrators cannot bypass the required checks of the classic protection, and the base branch allows no force push and no deletion | `Contents: read`, and `Administration: read` for a classic protection without a ruleset that blocks both |
 | `workflows` | The files of `review_workflow` and `merge_workflow` are on the base branch, are enabled and have run, and GitHub started the newest run of each event | `Contents: read`, `Actions: read` |
 | `pins` | Both files use the action at one full commit SHA | `Contents: read` |
 
@@ -322,10 +326,13 @@ the exit code as a gate: read `problems` and `not_checked`.**
 - `not_checked` means that a setting could not be read, so it says nothing about the
   setting. For `pins` it can also mean that a file does not use the action directly, for
   example with `uses: ./`; `needs` is then `null`. GitHub also answers 404 when the token
-  lacks the permission in `needs`.
+  lacks the permission in `needs`. A setting that the answer does not hold is
+  `not_checked` too, with `setup_answer_unusable`.
 - `names` holds the settings that the problem is about: the missing checks, the workflow
-  file with its state or events, or the account, default branch or pins that GitHub has.
+  file with its state or events, the base branch, or the account, repository name,
+  default branch or pins that GitHub has.
 - Branch protection and active rulesets both count.
+- No check reads who can bypass a ruleset. Look at its bypass list yourself.
 - `workflows` reads the newest 100 runs of each file. No check reads the triggers or the
   `permissions` of a workflow.
 - `cause`, `next_action` and `--text` work as in `explain`.
@@ -411,7 +418,8 @@ An `ordinary` entry has one of these forms:
 
 - An exact path, for example `README.md`.
 - A path with `*` in one or more segments, for example `docs/*.md`. `*` never
-  crosses a `/`.
+  crosses a `/`. No other character is a wildcard: `[`, `]` and `?` stand for
+  themselves.
 - `DIR/**` for `DIR` itself and everything under it, where `DIR` is an exact path
   without `*`.
 
@@ -437,11 +445,16 @@ sensitive path, and so are the workflows that read it.
 
 This section is about GitHub. For Forgejo, see [Forgejo](#forgejo).
 
-Several workflows can have a job with the same name. The gate reads the runs of
-that name on the exact head as follows:
+Several jobs can have the same name, in one workflow or in different ones. The
+gate reads the runs of that name on the exact head as follows:
 
-- **One workflow.** Its newest run counts. A re-run of failed jobs, a new run
-  after a reopen and a run by `workflow_dispatch` each replace the older run.
+- **One workflow.** Its newest run counts. A re-run of all jobs or of the failed
+  jobs, a new run after a reopen and a run by `workflow_dispatch` each replace the
+  older run.
+- **Several jobs in one workflow run**, for example a matrix job with a fixed
+  `name`. Every one of them counts. A required name needs `success` from each: a
+  skipped job is not enough, although another job of that name passed. Any other
+  name must be `success`, `neutral` or `skipped` in each.
 - **Different workflows.** Each workflow is separate evidence. A required name
   needs `success` from every workflow that has a run of it: a run that was
   skipped in one workflow is not enough, although another workflow passed. Any
@@ -451,6 +464,10 @@ that name on the exact head as follows:
 - **Another app**, for example code scanning. Its newest run of a name counts.
 
 The refusals are `required_check_not_success` and `additional_check_not_green`.
+
+The attempts of one workflow run share a check suite. The gate asks GitHub for the
+latest check runs only (`filter=latest`), and that answer leaves out the runs of
+an older attempt.
 
 A check run does not name its workflow. When runs of one name from GitHub
 Actions are in more than one check suite and one of them is not `success`, the
@@ -703,8 +720,9 @@ as follows:
 - **Maintainers.** The rules for a maintainer's review are the same. Forgejo
   reports a maintainer's permission as `write`, `admin` or `owner`. A Forgejo
   login can hold `_` and `.`. A login that starts with `.` or holds `..` is
-  refused with `maintainer_identity_unusable`. On GitHub the login alphabet and
-  the permissions do not change.
+  refused with `maintainer_identity_unusable`. On GitHub a login can hold `_`,
+  as the login of an enterprise managed user does, but not `.`, and the
+  permissions do not change.
 - **Mergeability.** A pull request can merge only when Forgejo reports it as
   `mergeable`.
 - **Merge.** The adapter merges with `head_commit_id` set to the head that the
