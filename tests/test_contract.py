@@ -142,3 +142,16 @@ def test_the_action_captures_the_envelope_and_reports_it_through_github_output()
     # Nothing templated reaches shell source.
     assert "${" + "{" not in guard["run"]
     assert "${" + "{" not in report["run"]
+
+
+def test_the_action_writes_the_job_summary_and_the_step_cannot_change_the_result():
+    action = yaml.safe_load((ROOT / "action.yml").read_text(encoding="utf-8"))
+    [step] = [item for item in action["runs"]["steps"] if "GITHUB_STEP_SUMMARY" in item.get("run", "")]
+    assert step is action["runs"]["steps"][-1]
+    # Also after a failed run, but never with the file of an earlier use of the action.
+    assert step["if"] == "always() && steps.guard.outcome != 'skipped'"
+    assert step["continue-on-error"] is True
+    assert step["env"] == {"MERGE_GUARD_ENVELOPE": "${{ runner.temp }}/merge-guard-envelope.json"}
+    assert step["run"].strip() == (
+        'python3 "$GITHUB_ACTION_PATH/scripts/merge_guard_envelope.py" '
+        '--summary "$MERGE_GUARD_ENVELOPE" "$GITHUB_STEP_SUMMARY"')
