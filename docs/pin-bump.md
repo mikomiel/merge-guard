@@ -42,6 +42,16 @@ file, which release it came from. The copy is generated, never authored.
 Each item below says who it concerns, how to check and what to change. Coming from an
 older release, read every section from yours to the new one.
 
+### From 0.9.0 to 0.10.0
+
+**`release-finalize` expects every wheel of the run on PyPI.** Before, PyPI had to serve
+exactly one wheel and one sdist. Now it must serve each wheel that the run built for the
+project, and the sdist if there is one. One wheel with one sdist works as before.
+
+- Who: you set `pypi-project`, and a run has one more wheel of that project that you do
+  not upload to PyPI.
+- Change: upload that wheel too, or leave it out of the `release-*` artifacts.
+
 ### From 0.8.0 to 0.9.0
 
 **An approval counts only after the last base change.** A pull request that gets
@@ -87,7 +97,9 @@ themselves in every segment.
 
 - Who: an entry has `[` or `?` in a segment that also has `*`.
 - Check: `grep -nE '[][?]' <path to your policy>`, and look at the entries of `ordinary`.
-- Change: write one entry for each path that you meant.
+- Change: write one entry for each path that you meant. For many files, `*` can replace a
+  form such as `[!.]*`, but it also matches names that start with a dot. Then a hidden file
+  merges without a person: let a required check refuse such names.
 
 **`release-finalize` refuses a repeated file name.** Two `release-*` artifacts that hold
 a file with one name now stop the release with `file_duplicate`, also when the files are
