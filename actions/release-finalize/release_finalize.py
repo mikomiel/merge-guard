@@ -23,6 +23,9 @@ from typing import Any
 CHECKSUMS = "SHA256SUMS"
 # GitHub replaces other characters in the name of an asset.
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
+# The project and the version. A wheel can have a build number before its three tags.
+WHEEL = re.compile(r"([^-]+)-([^-]+)(?:-[^-]+)?(?:-[^-]+){3}\.whl")
+SDIST = re.compile(r"(.+)-([^-]+)\.tar\.gz")
 ATTEMPTS = 12
 PAUSE_SECONDS = 10
 
@@ -86,8 +89,24 @@ def write_checksums(directory: Path) -> None:
     print(text, end="")
 
 
+def distributions(project: str, version: str, files: dict[str, str]) -> dict[str, str]:
+    """The wheels and the sdist of *project* in *files*. Other archives do not go to PyPI."""
+
+    def plain(name: str) -> str:
+        return re.sub(r"[-_.]+", "-", name).lower()
+
+    def ours(name: str) -> bool:
+        match = WHEEL.fullmatch(name) or SDIST.fullmatch(name)
+        return bool(match) and (plain(match[1]), match[2]) == (plain(project), version)
+
+    return {name: digest for name, digest in files.items() if ours(name)}
+
+
 def check_pypi(project: str, version: str, files: dict[str, str]) -> None:
-    """PyPI must serve one wheel and one sdist, and both must be files of this run."""
+    """PyPI must serve every wheel and the sdist, if any, of this run, and nothing else."""
+    built = distributions(project, version, files)
+    if not any(name.endswith(".whl") for name in built):
+        raise Refused(f"pypi_mismatch: this run has no wheel of {project} {version}")
 
     def read() -> dict[str, str]:
         url = f"https://pypi.org/pypi/{project}/{version}/json"
@@ -98,10 +117,7 @@ def check_pypi(project: str, version: str, files: dict[str, str]) -> None:
             return {}
         return {item["filename"]: item["digests"]["sha256"] for item in served}
 
-    def same(served: dict[str, str]) -> bool:
-        return len(served) == 2 and served.items() <= files.items()
-
-    if not same(_wait(read, same)):
+    if _wait(read, lambda served: served == built) != built:
         raise Refused(f"pypi_mismatch: PyPI does not serve the files of {project} {version}")
 
 

@@ -8,7 +8,9 @@ inputs:
     required: false
     default: "true"
   pypi-project:
-    description: The PyPI project that must already serve the same wheel and sdist. Empty skips the check.
+    description: >-
+      The PyPI project that must already serve exactly the wheels, and the sdist if there
+      is one, of this run. Empty skips the check.
     required: false
     default: ""
 runs:

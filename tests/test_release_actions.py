@@ -388,28 +388,33 @@ def test_a_published_release_with_other_files_is_refused_and_left_alone(github, 
     assert github.writes == []
 
 
+def _serve(monkeypatch, served, known, project="x"):
+    """PyPI answers with *served*: each name, and whether it has the bytes of this run."""
+
+    def urlopen(url, timeout):
+        assert url == f"https://pypi.org/pypi/{project}/1.0.0/json"
+        if served is None:
+            raise finalize.urllib.error.URLError("404")
+        return io.StringIO(json.dumps({"urls": [
+            {"filename": name, "digests": {"sha256": known.get(name) if same else "0" * 64}}
+            for name, same in served.items()]}))
+
+    monkeypatch.setattr(finalize.urllib.request, "urlopen", urlopen)
+
+
 @pytest.mark.parametrize(
     ("served", "accepted"),
     [
         ({"x-1.0.0-py3-none-any.whl": True, "x-1.0.0.tar.gz": True}, True),
         ({"x-1.0.0-py3-none-any.whl": True, "x-1.0.0.tar.gz": False}, False),
         ({"x-1.0.0-py3-none-any.whl": True}, False),
+        ({"x-1.0.0-py3-none-any.whl": True, "x-1.0.0-linux.tar.gz": True}, False),
         (None, False),
     ],
-    ids=["same", "other bytes", "no sdist", "not found"],
+    ids=["same", "other bytes", "no sdist", "another archive for the sdist", "not found"],
 )
 def test_pypi_must_serve_the_same_distributions_first(github, files, monkeypatch, served, accepted):
-    known = finalize.digests(files)
-
-    def urlopen(url, timeout):
-        assert url == "https://pypi.org/pypi/x/1.0.0/json"
-        if served is None:
-            raise finalize.urllib.error.URLError("404")
-        return io.StringIO(json.dumps({"urls": [
-            {"filename": name, "digests": {"sha256": known[name] if same else "0" * 64}}
-            for name, same in served.items()]}))
-
-    monkeypatch.setattr(finalize.urllib.request, "urlopen", urlopen)
+    _serve(monkeypatch, served, finalize.digests(files))
     if accepted:
         _publish(files, pypi="x")
         assert github.writes[-1] == EDIT
@@ -417,6 +422,59 @@ def test_pypi_must_serve_the_same_distributions_first(github, files, monkeypatch
         with pytest.raises(finalize.Refused, match="pypi_mismatch"):
             _publish(files, pypi="x")
         assert github.writes == []
+
+
+LINUX = "my_tool-1.0.0-py3-none-manylinux_2_17_x86_64.whl"
+MAC = "my_tool-1.0.0-py3-none-macosx_11_0_arm64.whl"
+WINDOWS = "my_tool-1.0.0-py3-none-win_amd64.whl"
+PLATFORMS = {LINUX: True, MAC: True, WINDOWS: True}
+
+
+@pytest.mark.parametrize(
+    ("served", "accepted"),
+    [
+        (PLATFORMS, True),
+        ({LINUX: True, MAC: True}, False),
+        (PLATFORMS | {MAC: False}, False),
+        (PLATFORMS | {"my_tool-1.0.0.tar.gz": False}, False),
+        (PLATFORMS | {"other-1.0.0-py3-none-any.whl": True}, False),
+    ],
+    ids=["same", "a wheel is missing", "other bytes", "a file of another run", "another project"],
+)
+def test_pypi_must_serve_every_platform_wheel_when_there_is_no_sdist(monkeypatch, served, accepted):
+    known = {name: name * 2 for name in (
+        *PLATFORMS, "other-1.0.0-py3-none-any.whl", "my-tool-1.0.0-linux.tar.gz")}
+    monkeypatch.setattr(finalize, "PAUSE_SECONDS", 0)
+    _serve(monkeypatch, served, known, "My.Tool")
+    if accepted:
+        finalize.check_pypi("My.Tool", "1.0.0", known)
+    else:
+        with pytest.raises(finalize.Refused, match="pypi_mismatch"):
+            finalize.check_pypi("My.Tool", "1.0.0", known)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("my_tool-1.0.0-py3-none-any.whl", True),
+        ("My.Tool-1.0.0-1-cp312-abi3-win_amd64.whl", True),
+        ("my_tool-1.0.0.tar.gz", True),
+        ("my-tool-1.0.0.tar.gz", True),
+        ("my_tool-1.0.0.4-py3-none-any.whl", False),
+        ("my_tool_1-0.0-py3-none-any.whl", False),
+        ("my_tool_extra-1.0.0-py3-none-any.whl", False),
+        ("my-tool-1.0.0-linux.tar.gz", False),
+        ("my_tool-1.0.0.4.tar.gz", False),
+        ("my_tool-1.0.0.zip", False),
+    ],
+)
+def test_a_file_belongs_to_the_project_only_with_its_exact_version(name, expected):
+    assert (name in finalize.distributions("my-tool", "1.0.0", {name: "a"})) is expected
+
+
+def test_a_run_without_a_wheel_of_the_project_is_refused_before_pypi_is_read():
+    with pytest.raises(finalize.Refused, match="pypi_mismatch: this run has no wheel"):
+        finalize.check_pypi("x", "1.0.0", {"x-1.0.0.tar.gz": "a", "x-1.0.1-py3-none-any.whl": "b"})
 
 
 @pytest.mark.parametrize(
