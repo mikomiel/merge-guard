@@ -356,6 +356,8 @@ the exit code as a gate: read `problems` and `not_checked`.**
   the classic protection or a ruleset without a bypass list enforces the same for everyone.
   An entry "For pull requests only" allows no push, so it does not count for the block of
   force pushes and deletions.
+  The classic protection counts as enforced for everyone only when it includes
+  administrators ("Do not allow bypassing the above settings").
   The bypass list of a ruleset of an organization or an enterprise needs a token that can
   change that ruleset.
 - `workflows` reads the newest 100 runs of each file. No check reads the triggers or the

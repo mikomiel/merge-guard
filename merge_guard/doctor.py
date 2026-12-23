@@ -207,6 +207,12 @@ def _ruleset_bypass(setup: _Setup) -> Iterator[Problem]:
             raise ApiError("setup_answer_unusable")
         return all(actor["bypass_mode"] in harmless for actor in actors)
 
+    def binds_admins() -> bool:
+        enabled = setup.protection["enforce_admins"]["enabled"]
+        if type(enabled) is not bool:
+            raise ApiError("setup_answer_unusable")
+        return enabled
+
     # Each source, what it gives, and whether that holds for everyone.
     sources: list[tuple[set[Any], Callable[[], bool]]] = []
     if setup.classic:
@@ -216,9 +222,9 @@ def _ruleset_bypass(setup: _Setup) -> Iterator[Problem]:
              lambda: setup.classic_level == "everyone"),
             ({"strict"}, lambda: setup.classic_level == "everyone"
              and setup.protection["required_status_checks"]["strict"] is True),
-            # These two hold for administrators at each level.
-            ({"non_fast_forward"}, lambda: not setup.allows("allow_force_pushes")),
-            ({"deletion"}, lambda: not setup.allows("allow_deletions"))]
+            # GitHub does not say clearly that these two hold for exempt administrators.
+            ({"non_fast_forward"}, lambda: binds_admins() and not setup.allows("allow_force_pushes")),
+            ({"deletion"}, lambda: binds_admins() and not setup.allows("allow_deletions"))]
     blocks = {"non_fast_forward", "deletion"}
     for number, needs in given.items():
         # A bypass for pull requests only allows no push, so these blocks still hold.

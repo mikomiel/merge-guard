@@ -29,9 +29,9 @@ def required(*sources, level="everyone"):
         "checks": [{"context": name, "app_id": app} for name, app in sources]}}
 
 
-def classic(strict=True, force_pushes=False, deletions=False):
+def classic(strict=True, force_pushes=False, deletions=False, admins=True):
     return {"required_status_checks": {"strict": strict}, "allow_force_pushes": {"enabled": force_pushes},
-            "allow_deletions": {"enabled": deletions}}
+            "allow_deletions": {"enabled": deletions}, "enforce_admins": {"enabled": admins}}
 
 
 def ruleset(strict, *sources, number=7):
@@ -269,8 +269,14 @@ EXEMPT = {"protected": True, "protection": required(*BOTH, level="non_admins")}
     # The classic rule can still give the rest, so nothing is proven.
     ({PROTECTION: 403, RULES: ruleset(True, *BOTH), SEVEN: bypass("always")}, [UNREADABLE]),
     # Only the ruleset with a rule that nothing else gives is named.
-    ({BRANCH: EXEMPT, RULES: ruleset(True, *BOTH) + ruleset(True, number=8)[:2],
+    ({BRANCH: {"protected": True, "protection": required(BOTH[0])},
+      RULES: ruleset(True, *BOTH) + ruleset(True, number=8)[:2],
       SEVEN: bypass("always"), EIGHT: bypass("always")}, [BYPASS]),
+    # A classic rule that exempts administrators does not prove its blocks for them.
+    ({BRANCH: EXEMPT, PROTECTION: classic(admins=False), SEVEN: bypass("always"),
+      RULES: ruleset(True, *BOTH) + ruleset(True, *BOTH, number=8)[2:]}, [BYPASS]),
+    ({BRANCH: EXEMPT, PROTECTION: {**classic(), "enforce_admins": {}}, SEVEN: bypass("always"),
+      RULES: ruleset(True, *BOTH) + ruleset(True, *BOTH, number=8)[2:]}, [UNKNOWN]),
     ({**RULED, RULES: [{**rule, "ruleset_id": "7"} for rule in ruleset(True, *BOTH)]}, [UNKNOWN]),
     # The classic rule holds for administrators too, but not all that the gate needs.
     ({PROTECTION: classic(deletions=True), RULES: ruleset(True, *BOTH), SEVEN: bypass("always")}, [BYPASS]),
@@ -280,7 +286,8 @@ EXEMPT = {"protected": True, "protection": required(*BOTH, level="non_admins")}
     ({**RULED, RULES: ruleset(True, *BOTH) + ruleset(True, number=8)[2:],
       SEVEN: bypass("always"), EIGHT: bypass()}, [BYPASS]),
     # The classic rule exempts administrators, and somebody can bypass the ruleset.
-    ({BRANCH: EXEMPT, RULES: ruleset(True, *BOTH), SEVEN: bypass("always")}, [BYPASS]),
+    ({BRANCH: EXEMPT, PROTECTION: classic(admins=False), RULES: ruleset(True, *BOTH),
+      SEVEN: bypass("always")}, [BYPASS]),
 ])
 def test_a_bypass_of_a_ruleset_is_named_or_not_known(found, changes, expected):
     assert found(changes) == expected
@@ -297,8 +304,9 @@ def test_a_bypass_of_a_ruleset_is_named_or_not_known(found, changes, expected):
      RULES: ruleset(True, *BOTH) + ruleset(True, number=8)[:2]},
     {BRANCH: {"protected": True, "protection": required(BOTH[0])}, PROTECTION: classic(strict=False),
      RULES: ruleset(True, *BOTH) + ruleset(True, BOTH[1], number=8)[2:]},
-    # The classic rule exempts administrators from its checks, but not from its blocks.
-    {BRANCH: EXEMPT, RULES: ruleset(True, *BOTH) + ruleset(True, *BOTH, number=8)[2:]},
+    # The classic rule gives only its blocks, for administrators too.
+    {BRANCH: {"protected": True, "protection": required(level="off")}, PROTECTION: classic(),
+     RULES: ruleset(True, *BOTH) + ruleset(True, *BOTH, number=8)[2:]},
     # A bypass for pull requests only allows no force push and no deletion.
     {PROTECTION: classic(force_pushes=True, deletions=True), RULES: ruleset(True, number=9)[:2],
      "repos/owner/repo/rulesets/9": bypass("pull_request")},
