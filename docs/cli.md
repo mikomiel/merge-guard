@@ -165,7 +165,9 @@ one alone, against the base branch as it is now, so several can have `eligible: 
 decides the others again.
 
 On GitHub, a pull request that waits for its first review costs about three requests, and
-one whose review verdict is a success costs about ten. The number grows with
+one whose review verdict is a success costs about twelve. Two of them read the
+[base changes](trusted-relay.md#what-an-approval-proves). In a `review` run that is one
+request, and only for an approval that would count. The number grows with
 `require_reviewed_head`, with each person who reviewed, with an approval that carries over
 from an older head, and with lists over 100 entries.
 
@@ -496,6 +498,8 @@ With the switch on, an approval counts for the head only when all of these hold:
 - It passes the timestamp check: an approval that was submitted more than 300
   seconds before the head's committer date is ignored, as it is with the switch
   off, and it produces no `reviewed_head_*` code.
+- It was submitted after the last change of the base branch of the pull request, as
+  with the switch off ([what an approval proves](trusted-relay.md#what-an-approval-proves)).
 - It was never edited. "Edited" means that the GraphQL field
   `PullRequestReview.lastEditedAt` of the review is not null. Every edit refuses,
   the reviewer's own included. The gate does not infer an edit from any other
@@ -527,7 +531,8 @@ The verdict is the first of these that applies:
 1. A change request from a trusted identity: `failure`, `changes_requested`.
 2. An approval that attests the head: `success`, `approved_at_head`.
 3. The `reviewed_head_*` code of the newest approval of the head (the highest
-   review id) that was set aside for its edit or its line: `pending`.
+   review id) that was set aside for its edit or its line, or
+   `approval_before_base_change` when its line is good: `pending`.
 4. `pending`, `current_head_approval_required`.
 
 A `reviewed_head_*` code applies only to an approval whose `commit_id` is the head.
@@ -607,7 +612,7 @@ environment:
 | Variable | Meaning |
 | --- | --- |
 | `FORGEJO_URL` | The base URL of the instance, for example `https://forgejo.example`. It must use `https`, or `http` to `localhost`, `127.0.0.1` or `::1`. It must not contain a user name or a password, not even an empty one before an `@`, and it must not contain `?`, `#`, a space or a control character (Unicode category Cc: U+0000 to U+001F and U+007F to U+009F). The host and the port must not hold `%`, percent-encoded or not. A port, when it names one, is a number from 1 to 65535 |
-| `FORGEJO_TOKEN` | An access token with the scopes `read:user` and `read:repository`. A caller that writes through the library also needs `write:repository` and `write:issue` |
+| `FORGEJO_TOKEN` | An access token with the scopes `read:user`, `read:repository` and `read:issue`. A caller that writes through the library also needs `write:repository` and `write:issue` |
 
 The account of the token needs admin permission on the repository. Forgejo
 shows the permission of another account only to an administrator, and the gate
@@ -685,6 +690,15 @@ as follows:
   list left out, for example a change request. A review list that does not
   hold its count is refused with `forgejo_review_list_incomplete`, and the pull
   request is [a pull request that cannot be
+  read](#a-pull-request-that-cannot-be-read).
+- **Base changes.** The adapter reads them from the timeline of the pull request
+  (`issues/<number>/timeline`, type `change_target_branch`), which needs the scope
+  `read:issue`. It asks for the list without a page, because Forgejo then returns the
+  whole list, and the count of a page is only the length of that page. This was
+  checked on Forgejo 17.0.1. Forgejo gives the time when a review was started, so a
+  review that was started before the base change does not count, even when it was
+  submitted after it: approve again. When the list does not hold its count, is over 4 MiB or
+  cannot be read, the pull request is [a pull request that cannot be
   read](#a-pull-request-that-cannot-be-read).
 - **Maintainers.** The rules for a maintainer's review are the same. Forgejo
   reports a maintainer's permission as `write`, `admin` or `owner`. A Forgejo

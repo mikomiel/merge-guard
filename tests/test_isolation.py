@@ -83,7 +83,8 @@ def test_an_unreadable_pull_request_is_pending_alone_and_fails_the_run(broken, e
 
 
 @pytest.mark.parametrize("change", [
-    {"head": {"sha": "9" * 40}}, {"head": None}, {"draft": True}, {"state": "closed"}])
+    {"head": {"sha": "9" * 40}}, {"head": None}, {"draft": True}, {"state": "closed"},
+    {"base": {**pull()["base"], "sha": "9" * 40}}])
 def test_changed_refs_are_pending_alone_and_do_not_fail_the_run(change):
     fake = Several({1: HEAD, 2: OTHER}, {2: ("pull", 2, {**pull(2, OTHER), **change})})
     assert run_review(fake) == {"heads": {HEAD: SUCCESS, OTHER: REFS_CHANGED}}

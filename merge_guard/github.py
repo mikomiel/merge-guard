@@ -31,6 +31,9 @@ REVIEW_EDIT_PAGE_SIZE = 100
 #: authors write. An answer that is not a list stays as it is and is refused.
 PULL_LIST_FIELDS = ('if type == "array" then map({number: .number, head: {sha: .head.sha}}) '
                     "else . end")
+#: GitHub writes the second one when it moves a pull request itself, because its
+#: base branch was merged and deleted. There is then no ``base_ref_changed``.
+BASE_CHANGE_EVENTS = frozenset({"base_ref_changed", "automatic_base_change_succeeded"})
 BOT_CREATOR = ("github-actions[bot]", "Bot")
 
 
@@ -135,6 +138,10 @@ class GitHub:
 
     def reviews(self, number: int) -> list[dict[str, Any]]:
         return self.pages(f"pulls/{number}/reviews")
+
+    def base_changed_at(self, number: int) -> str | None:
+        return mg.newest_base_change(self.pages(f"issues/{number}/events"), "event",
+                                     BASE_CHANGE_EVENTS)
 
     def check_runs(self, sha: str) -> list[dict[str, Any]]:
         if not mg.valid_sha(sha):
