@@ -94,11 +94,12 @@ def test_long_descriptions_do_not_make_the_pull_list_unreadable(monkeypatch):
 
 @NEEDS_JQ
 def test_the_pull_list_filter_never_drops_an_entry():
-    entries = [{"number": 1, "head": None}, {"head": {}}, {"number": 3, "head": {"sha": HEAD}}]
+    entries = [{"number": 1, "head": None}, {"head": {}}, {"number": 3, "head": {"sha": HEAD}},
+               {"number": 4, "head": "text"}, "text"]
+    nothing = {"number": None, "head": {"sha": None}}
     assert json.loads(jq(json.dumps(entries)).stdout) == [
-        {"number": 1, "head": {"sha": None}}, {"number": None, "head": {"sha": None}},
-        {"number": 3, "head": {"sha": HEAD}}]
-    assert jq('[{"number": 1}, "text"]').returncode != 0
+        {**nothing, "number": 1}, nothing, {"number": 3, "head": {"sha": HEAD}},
+        {**nothing, "number": 4}, nothing]
     # An answer that is not a list must not become an empty one.
     assert json.loads(jq("{}").stdout) == {}
 

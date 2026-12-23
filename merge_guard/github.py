@@ -28,9 +28,12 @@ MAX_PAGES = 10
 REVIEW_EDIT_PAGE_SIZE = 100
 #: The two fields that the engine reads from the pull list. ``gh`` drops the
 #: rest, descriptions included, so the size of a page does not depend on what
-#: authors write. An answer that is not a list stays as it is and is refused.
-PULL_LIST_FIELDS = ('if type == "array" then map({number: .number, head: {sha: .head.sha}}) '
-                    "else . end")
+#: authors write. A field that cannot be read becomes null, so that the engine
+#: still sees the entry. An answer that is not a list stays as it is and is refused.
+PULL_LIST_FIELDS = ('if type == "array" then map({number: (try .number catch null), '
+                    "head: {sha: (try .head.sha catch null)}}) else . end")
+#: What ``gh --include`` writes before the answer.
+HEADERS = re.compile(r"HTTP/\S+ (\d{3})\b.*?\n\n", re.DOTALL)
 #: GitHub writes the second one when it moves a pull request itself, because its
 #: base branch was merged and deleted. There is then no ``base_ref_changed``.
 BASE_CHANGE_EVENTS = frozenset({"base_ref_changed", "automatic_base_change_succeeded"})
@@ -52,7 +55,30 @@ def _database_id(value: Any) -> int | None:
     return None
 
 
-def _failed(code: str, cause: subprocess.CompletedProcess[str] | Exception) -> ApiError:
+def _gh(command: list[str], body: Any = None) -> subprocess.CompletedProcess[str]:
+    """Run ``gh``. Bytes that are not UTF-8 stay in the text, and ``_read`` refuses them."""
+    return subprocess.run(
+        command, input=json.dumps(body) if body is not None else None, encoding="utf-8",
+        errors="surrogateescape", capture_output=True, timeout=30, check=False)
+
+
+def _too_large(text: str) -> bool:
+    return len(text.encode(errors="surrogateescape")) > MAX_RESPONSE_BYTES
+
+
+def _read(text: str) -> Any:
+    """The JSON of an answer, or a ValueError or a RecursionError.
+
+    ValueError covers bytes that are not UTF-8, a decode error and an integer
+    longer than Python's digit limit; RecursionError a body nested past the
+    recursion limit.
+    """
+    text.encode()
+    return json.loads(text)
+
+
+def _failed(code: str, cause: subprocess.CompletedProcess[str] | Exception,
+            headers: re.Match[str] | None = None) -> ApiError:
     """The refusal for a ``gh`` call that failed, with what is known about the failure."""
     if isinstance(cause, Exception):
         timeout = isinstance(cause, subprocess.TimeoutExpired)
@@ -64,6 +90,9 @@ def _failed(code: str, cause: subprocess.CompletedProcess[str] | Exception) -> A
     stderr = cause.stderr or ""
     status = (re.search(r"\(HTTP (\d{3})\)$", stderr, re.MULTILINE)
               or re.search(r"^gh: HTTP (\d{3})$", stderr, re.MULTILINE))
+    if status is None and headers is not None and headers[1] >= "400":
+        # With a filter, gh ends on a body that is not JSON before it names the status.
+        status = headers
     return ApiError(code, int(status[1]) if status else None, "no_status")
 
 
@@ -94,21 +123,17 @@ class GitHub:
         if body is not None:
             command += ["--input", "-"]
         if jq is not None:
-            command += ["--jq", jq]
+            command += ["--include", "--jq", jq]
         try:
-            result = subprocess.run(
-                command, input=json.dumps(body) if body is not None else None,
-                text=True, capture_output=True, timeout=30, check=False,
-            )
+            result = _gh(command, body)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise _failed("github_transport_unavailable", exc) from exc
-        if result.returncode != 0 or len(result.stdout.encode()) > MAX_RESPONSE_BYTES:
-            raise _failed("github_api_failed", result)
+        headers = HEADERS.match(result.stdout) if jq is not None else None
+        if result.returncode != 0 or _too_large(result.stdout):
+            raise _failed("github_api_failed", result, headers)
         try:
-            return json.loads(result.stdout)
+            return _read(result.stdout[headers.end() if headers else 0:])
         except (ValueError, RecursionError) as exc:
-            # ValueError covers a decode error and an integer longer than Python's
-            # digit limit; RecursionError a body nested past the recursion limit.
             raise ApiError("github_response_unreadable") from exc
 
     def _each_page(self, path: str, **options: str) -> Iterator[list[Any]]:
@@ -233,7 +258,12 @@ class GitHub:
         return date
 
     def branch_head(self, branch: str) -> str:
-        return self.request(f"git/ref/heads/{quote(branch)}").get("object", {}).get("sha", "")
+        answer = self.request(f"git/ref/heads/{quote(branch)}")
+        target = answer.get("object") if isinstance(answer, dict) else None
+        sha = target.get("sha") if isinstance(target, dict) else None
+        if not mg.valid_sha(sha):
+            raise ApiError("invalid_head")
+        return sha
 
     def _gate_status(self, sha: str) -> dict[str, Any] | None:
         """The newest status of the gate's own context, or None when none was found.
@@ -289,9 +319,10 @@ class GitHub:
             raise MergeLanded(str(exc), exc.status, exc.error_class) from exc
         if not isinstance(after, dict):
             raise MergeLanded("merge_postcondition_unproven")
+        now, into = after.get("head"), after.get("base")
         if (after.get("merged") is not True or after.get("state") != "closed"
-                or (after.get("head") or {}).get("sha") != sha
-                or (after.get("base") or {}).get("ref") != self.policy.base_branch
+                or not isinstance(now, dict) or now.get("sha") != sha
+                or not isinstance(into, dict) or into.get("ref") != self.policy.base_branch
                 or after.get("merge_commit_sha") != result["sha"]):
             raise ApiError("merge_postcondition_unproven")
 
@@ -376,17 +407,15 @@ class GitHub:
         if cursor is not None:
             command += ["-f", f"after={cursor}"]
         try:
-            completed = subprocess.run(command, text=True, capture_output=True,
-                                       timeout=30, check=False)
-        except (OSError, subprocess.TimeoutExpired) as exc:
+            completed = _gh(command)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            # ValueError: the cursor of an answer cannot be an argument.
             raise ApiError("closing_issues_unreadable") from exc
-        if completed.returncode != 0 or len(completed.stdout.encode()) > MAX_RESPONSE_BYTES:
+        if completed.returncode != 0 or _too_large(completed.stdout):
             raise ApiError("closing_issues_unreadable")
         try:
-            payload = json.loads(completed.stdout)
+            payload = _read(completed.stdout)
         except (ValueError, RecursionError) as exc:
-            # ValueError covers a decode error and an integer past Python's digit
-            # limit; RecursionError a body nested past the recursion limit.
             raise ApiError("closing_issues_unreadable") from exc
         data = payload.get("data") if isinstance(payload, dict) else None
         repository = data.get("repository") if isinstance(data, dict) else None
@@ -471,17 +500,15 @@ class GitHub:
         if cursor is not None:
             command += ["-f", f"after={cursor}"]
         try:
-            completed = subprocess.run(command, text=True, capture_output=True,
-                                       timeout=30, check=False)
-        except (OSError, subprocess.TimeoutExpired) as exc:
+            completed = _gh(command)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            # ValueError: the cursor of an answer cannot be an argument.
             raise _failed("review_edit_state_unusable", exc) from exc
-        if completed.returncode != 0 or len(completed.stdout.encode()) > MAX_RESPONSE_BYTES:
+        if completed.returncode != 0 or _too_large(completed.stdout):
             raise _failed("review_edit_state_unusable", completed)
         try:
-            payload = json.loads(completed.stdout)
+            payload = _read(completed.stdout)
         except (ValueError, RecursionError) as exc:
-            # ValueError covers a decode error and an integer past Python's digit
-            # limit; RecursionError a body nested past the recursion limit.
             raise ApiError("review_edit_state_unusable") from exc
         if not isinstance(payload, dict) or payload.get("errors"):
             # An answer that carries errors is partial at best: never read it.
