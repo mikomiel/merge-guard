@@ -155,6 +155,6 @@ for an event that this token causes.
 **What to do.** Give the workflow a `workflow_call` trigger, and call it from
 `merge-guard-merge.yml` in a job with `needs: merge` and
 `if: needs.merge.outputs.merged == 'true'`. The commented `release` job in
-[`examples/merge.yml`](../examples/merge.yml) has this form. One merge run can land
-several pull requests, and the job then runs once. If the workflow also keeps its
+[`examples/merge.yml`](../examples/merge.yml) has this form. One merge run lands at most
+one pull request, so the job runs once for each. If the workflow also keeps its
 `push` trigger, it still runs after a merge by a person.
