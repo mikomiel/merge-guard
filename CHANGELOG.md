@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.9.0](https://github.com/mikomiel/merge-guard/compare/v0.8.0...v0.9.0) (2026-12-23)
+
+
+### Features
+
+* **doctor:** check name, squash merging and protection bypass ([#145](https://github.com/mikomiel/merge-guard/issues/145)) ([aefed94](https://github.com/mikomiel/merge-guard/commit/aefed949288503202c1d917d04a725b97ca2c0aa))
+
+
+### Bug Fixes
+
+* **actions:** refuse two release artifacts with the same file name ([#141](https://github.com/mikomiel/merge-guard/issues/141)) ([5b2ece0](https://github.com/mikomiel/merge-guard/commit/5b2ece0388e72377a050e359971b75a703ee1a25))
+* **classifier:** read and write paths as UTF-8 bytes in every locale ([#142](https://github.com/mikomiel/merge-guard/issues/142)) ([d9349d5](https://github.com/mikomiel/merge-guard/commit/d9349d5550f475086192540afab4bdde3c225f83))
+* **github:** keep long lists and managed-user logins readable ([#144](https://github.com/mikomiel/merge-guard/issues/144)) ([8fc6540](https://github.com/mikomiel/merge-guard/commit/8fc6540b4741619906f2744b19e6917fc7f23fa8))
+* **policy:** count an approval only after the last base change ([#139](https://github.com/mikomiel/merge-guard/issues/139)) ([5f77f1d](https://github.com/mikomiel/merge-guard/commit/5f77f1d53ec58d4937ad69b34d7248438c346c91))
+* **policy:** count every job of one name in a workflow run ([#143](https://github.com/mikomiel/merge-guard/issues/143)) ([0a74e6a](https://github.com/mikomiel/merge-guard/commit/0a74e6a5bda05a374835d650f3b792c1b4c436ec))
+
 ## [0.8.0](https://github.com/mikomiel/merge-guard/compare/v0.7.0...v0.8.0) (2026-12-22)
 
 
