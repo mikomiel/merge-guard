@@ -315,6 +315,10 @@ def _latest_decisive(reviews: list[Any], author: str, maintainers: Any,
     Trusted is the configured reviewer, or a user whose id is in ``maintainers``.
     The pull request author never counts. Every review is validated, counted or
     not, so a malformed one is refused whoever wrote it.
+
+    GitHub documents ``commit_id`` null for a commit that no longer exists. Such
+    a review can still request changes or withdraw a change request, but as an
+    approval it is for no head: null never equals one.
     """
     latest: dict[int, dict[str, Any]] = {}
     for item in reviews:
@@ -332,7 +336,8 @@ def _latest_decisive(reviews: list[Any], author: str, maintainers: Any,
             user.get("type") == "User" and user["id"] in maintainers)
         if not trusted or user.get("login") == author or state not in DECISIVE:
             continue
-        if not valid_sha(item.get("commit_id")):
+        if "commit_id" not in item or not (
+                item["commit_id"] is None or valid_sha(item["commit_id"])):
             raise Unusable("invalid_review_commit")
         previous = latest.get(user["id"])
         if previous is None or item["id"] > previous["id"]:
@@ -479,29 +484,36 @@ def review_plan(prs: Any, policy: Policy) -> dict[str, tuple[str, str]]:
     return result
 
 
+def _check_suite(run: dict[str, Any]) -> int | None:
+    suite = run.get("check_suite")
+    return suite["id"] if isinstance(suite, dict) and type(suite.get("id")) is int else None
+
+
 def _check_source(run: dict[str, Any]) -> tuple[str, int] | None:
     """What a newer run of the same name and app must share to replace this one.
 
     For the Actions app it is the workflow, which the adapter adds as
-    ``workflow_id``. A run whose workflow is unknown is replaced only inside its
-    own check suite, and without a suite by nothing: it stays separate evidence.
+    ``workflow_id``. A run whose workflow is unknown has its own check suite as
+    the source, or itself without a suite: it stays separate evidence.
     Another app has no workflow, so its newest run of a name counts.
     """
     if run["app"]["id"] != ACTIONS_APP_ID:
         return None
     if type(run.get("workflow_id")) is int:
         return "workflow", run["workflow_id"]
-    suite = run.get("check_suite")
-    if isinstance(suite, dict) and type(suite.get("id")) is int:
-        return "suite", suite["id"]
-    return "run", run["id"]
+    suite = _check_suite(run)
+    return ("run", run["id"]) if suite is None else ("suite", suite)
 
 
-def latest_check_runs(runs: Any, head: str) -> dict[tuple[Any, ...], dict[str, Any]]:
-    """The newest check run per (name, app, source) for this exact head.
+def latest_check_runs(runs: Any, head: str) -> list[dict[str, Any]]:
+    """The check runs that count for this exact head.
 
     Runs of one name from different workflows are separate evidence, so a newer
     run of one workflow never replaces the run of another (:func:`_check_source`).
+    Of one workflow, every run of the name in its newest check suite counts: they
+    are different jobs of one attempt, so none replaces another. The adapter
+    leaves out the runs of an older attempt, which has the same suite
+    (``filter=latest`` on GitHub), so a re-run still replaces what it ran again.
 
     A snapshot about another commit is unusable, not evidence of absence: the
     missing-required-run state (#14) must never be inferred from a response that
@@ -509,7 +521,8 @@ def latest_check_runs(runs: Any, head: str) -> dict[tuple[Any, ...], dict[str, A
     """
     if not isinstance(runs, list) or not valid_sha(head):
         raise Unusable("invalid_check_snapshot")
-    latest: dict[tuple[Any, ...], dict[str, Any]] = {}
+    newest: dict[tuple[Any, ...], dict[str, Any]] = {}
+    keyed: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     for run in runs:
         if (not isinstance(run, dict) or type(run.get("id")) is not int
                 or not isinstance(run.get("name"), str) or not run["name"]
@@ -518,9 +531,11 @@ def latest_check_runs(runs: Any, head: str) -> dict[tuple[Any, ...], dict[str, A
         if run.get("head_sha") != head:
             raise Unusable("check_head_mismatch")
         key = (run["name"], run["app"]["id"], _check_source(run))
-        if key not in latest or run["id"] > latest[key]["id"]:
-            latest[key] = run
-    return latest
+        keyed.append((key, run))
+        if key not in newest or run["id"] > newest[key]["id"]:
+            newest[key] = run
+    return [run for key, run in keyed if run is newest[key] or (
+        run["app"]["id"] == ACTIONS_APP_ID and _check_suite(run) == _check_suite(newest[key]))]
 
 
 def missing_required_check(runs: Any, head: str, policy: Policy) -> str | None:
@@ -529,7 +544,7 @@ def missing_required_check(runs: Any, head: str, policy: Policy) -> str | None:
     Absence is a different state from a failed or pending run: the remedy is
     recovery (dispatch the workflow for the branch), not a code change (#14).
     """
-    present = {key[:2] for key in latest_check_runs(runs, head)}
+    present = {(run["name"], run["app"]["id"]) for run in latest_check_runs(runs, head)}
     for name in policy.required_checks:
         if (name, ACTIONS_APP_ID) not in present:
             return name
@@ -541,8 +556,8 @@ def checks_green(runs: Any, statuses: Any, head: str, policy: Policy) -> tuple[b
 
     A required context with no run for this head is the named
     ``required_check_run_missing`` refusal; a run that exists but is not
-    completed successfully stays ``required_check_not_success``. Every workflow
-    that has a run of a required name must have passed it. The gate status
+    completed successfully stays ``required_check_not_success``. Every job of a
+    required name must have passed, in every workflow that has one. The gate status
     must be published by the Actions app itself (`github-actions[bot]`), which is
     the identity a workflow using the repository token gets. Only the
     default-branch workflows hold `statuses: write`, and `trusted_context` pins
@@ -559,7 +574,8 @@ def _check_blockers(runs: Any, statuses: Any, head: str, policy: Policy) -> Iter
     latest_runs = latest_check_runs(runs, head)
     required = {(name, ACTIONS_APP_ID) for name in policy.required_checks}
     for name in policy.required_checks:
-        named = [run for key, run in latest_runs.items() if key[:2] == (name, ACTIONS_APP_ID)]
+        named = [run for run in latest_runs
+                 if (run["name"], run["app"]["id"]) == (name, ACTIONS_APP_ID)]
         if not named:
             yield "required_check_run_missing"
         elif any(run.get("status") != "completed" or run.get("conclusion") != "success"
@@ -567,7 +583,7 @@ def _check_blockers(runs: Any, statuses: Any, head: str, policy: Policy) -> Iter
             yield "required_check_not_success"
     # A required run has its own code above, and the gate status has one below.
     if any(r.get("status") != "completed" or r.get("conclusion") not in {"success", "neutral", "skipped"}
-           for key, r in latest_runs.items() if key[:2] not in required):
+           for r in latest_runs if (r["name"], r["app"]["id"]) not in required):
         yield "additional_check_not_green"
     latest_statuses: dict[str, dict[str, Any]] = {}
     for status in statuses:
@@ -634,7 +650,7 @@ def changed_paths(comparison: Any, declared: Any, base: str) -> list[str]:
 
 
 def _segment_match(pattern: str, path: str) -> bool:
-    """Glob that never lets `*` cross a `/` boundary."""
+    """Glob that never lets `*` cross a `/` boundary. Only `*` is a wildcard."""
     pattern_parts = pattern.split("/")
     path_parts = path.split("/")
     if len(pattern_parts) != len(path_parts):
@@ -644,7 +660,8 @@ def _segment_match(pattern: str, path: str) -> bool:
             continue
         if "*" in want:
             import fnmatch
-            if fnmatch.fnmatchcase(got, want):
+            # fnmatch also reads `[` and `?`. In brackets each is a plain character.
+            if fnmatch.fnmatchcase(got, re.sub(r"[\[?]", r"[\g<0>]", want)):
                 continue
         return False
     return True

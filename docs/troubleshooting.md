@@ -129,8 +129,8 @@ Check, in this order:
 
 1. **The required checks, on this head.** Every name in `required_checks` needs a
    completed, successful run for the exact head, from the Actions app. A run on an
-   earlier head does not count. When several workflows have a job with that name, it
-   must pass in each of them:
+   earlier head does not count. When several jobs have that name, in one workflow
+   or in several, each must pass:
    [Check runs with one name](cli.md#check-runs-with-one-name). If a newer green run
    does not replace an older red one after you raise the pin, check that the workflow
    that merges grants `actions: read`.
