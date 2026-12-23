@@ -52,8 +52,8 @@
       "bytes": 1926
     },
     "scripts/assurance.py": {
-      "sha256": "8f219b8b60a4db4542a249b28b0053b8b6a8c73bd9b59fef0c0c6ca6163210bd",
-      "bytes": 21172
+      "sha256": "6b4c88d652e5f7be9f9250cbd92971c32c10e76daf98737778ab7545ccf780f1",
+      "bytes": 21498
     },
     "scripts/merge_guard.py": {
       "sha256": "5e5369409b73c6f0a1fb55e5d3f29d92d3d11aa370bc16c32285edd102cc054a",

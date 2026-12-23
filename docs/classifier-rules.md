@@ -87,7 +87,9 @@ script prints the refusal below, prints no rows and exits 2. Any other argument
 prints the usage line `usage: assurance.py --rules FILE < changed-paths` and
 exits 2. Only the line ending (`\n` or `\r\n`) is cut from a line, because white
 space at either end is part of the name; a line of nothing but white space is
-skipped.
+skipped. The script reads paths and writes rows as UTF-8 in every locale. A byte
+that is not UTF-8 stays as it is: such a path is classified like any other, and
+its row holds the same bytes.
 
 A file that cannot be used prints `merge_guard_refused: <reason>` on stderr,
 prints no rows and exits 2, like the other refusals of this project
