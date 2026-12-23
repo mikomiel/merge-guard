@@ -710,12 +710,19 @@ as follows:
   read](#a-pull-request-that-cannot-be-read).
 - **Base changes.** The adapter reads them from the timeline of the pull request
   (`issues/<number>/timeline`, type `change_target_branch`), which needs the scope
-  `read:issue`. It asks for the list without a page, because Forgejo then returns the
-  whole list, and the count of a page is only the length of that page. This was
-  checked on Forgejo 17.0.1. Forgejo gives the time when a review was started, so a
-  review that was started before the base change does not count, even when it was
-  submitted after it: approve again. When the list does not hold its count, is over 4 MiB or
-  cannot be read, the pull request is [a pull request that cannot be
+  `read:issue`. It first asks for the list without a page. Forgejo 17 then returns
+  the whole list; this was checked on Forgejo 17.0.1. The source of Forgejo 18.0,
+  which was not released when this was written, always returns pages
+  ([#13960](https://codeberg.org/forgejo/forgejo/pulls/13960)) and counts the whole
+  list ([#15352](https://codeberg.org/forgejo/forgejo/pulls/15352)). When the count
+  is larger than the first answer, the adapter reads the list in pages, as
+  described under **Lists**, and they must hold that count. It reads at most 10 pages, so
+  a longer timeline is refused. An entry that is deleted while the pages are read can
+  hide another one when a new entry replaces it in the count. This is tested with
+  synthetic responses only, not on Forgejo 18.0. Forgejo gives the time when a review
+  was started, so a review that was started before the base change does not count, even
+  when it was submitted after it: approve again. When the list does not hold its count,
+  is over 4 MiB or cannot be read, the pull request is [a pull request that cannot be
   read](#a-pull-request-that-cannot-be-read).
 - **Maintainers.** The rules for a maintainer's review are the same. Forgejo
   reports a maintainer's permission as `write`, `admin` or `owner`. A Forgejo

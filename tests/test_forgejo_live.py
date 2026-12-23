@@ -366,6 +366,19 @@ def test_an_approval_from_before_a_base_change_does_not_count_on_a_live_forgejo(
     assert _verdict(api, live.policy, head) == UNCHECKED
 
 
+def test_a_base_change_after_the_first_page_of_the_timeline_is_read_on_a_live_forgejo(live):
+    repo = f"/repos/{live.repository}"
+    live.admin.call("POST", f"{repo}/branches",
+                    {"new_branch_name": "long", "old_ref_name": "main"})
+    number, _, _ = live.open_pull("long-timeline", "docs/long-timeline.md", base="long")
+    api = live.adapter()
+    for index in range(api._limit() + 1):
+        live.admin.call("POST", f"{repo}/issues/{number}/comments", {"body": f"note {index}"})
+    assert api.base_changed_at(number) is None
+    live.admin.call("PATCH", f"{repo}/pulls/{number}", {"base": "main"})
+    assert datetime.fromisoformat(api.base_changed_at(number)).tzinfo is not None
+
+
 def _decision(api: forgejo.Forgejo, policy: mg.Policy, number: int) -> dict[str, Any]:
     [decision] = [item for item in engine.run_merge(api, policy, False)
                   if item["number"] == number]

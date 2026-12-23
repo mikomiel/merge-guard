@@ -152,7 +152,41 @@ def test_the_adapters_read_the_newest_base_change(forge, kind, monkeypatch):
         assert outcome([noise] * 100, [new]) == SET_ASIDE
         assert outcome(*[[noise] * 100] * 10) == "github_pagination_exhausted"
     else:
-        assert outcome([noise], count=2) == "forgejo_pagination_incomplete"
+        assert outcome([noise, noise], count=1) == "forgejo_pagination_incomplete"
+
+
+@pytest.mark.parametrize("change_at, pages, counts, expected", [
+    # Forgejo 17: one answer holds the whole list, and no page is read.
+    (119, [], [120], SET_ASIDE),
+    (None, [], [120], SUCCESS),
+    # A Forgejo that always returns pages: the first answer holds 30 of 120 entries.
+    (119, [(0, 50), (50, 100), (100, 120)], [120] * 4, SET_ASIDE),
+    (None, [(0, 50), (50, 100), (100, 120)], [120] * 4, SUCCESS),
+    # The count of a page is only the length of that page.
+    (119, [(0, 50)], [120, 50], "forgejo_pagination_incomplete"),
+    (119, [(0, 50), (50, 100), (100, 119)], [120] * 4, "forgejo_pagination_incomplete"),
+    (119, [(0, 50), (49, 99), (100, 120)], [120] * 4, "forgejo_page_item_repeated"),
+    (119, [(0, 50), (50, 100)], [120, 120, 121], "forgejo_page_total_changed"),
+    (119, [(0, 50)] * 10, [501] * 11, "forgejo_pagination_exhausted"),
+    (119, [], [None], "forgejo_pagination_incomplete"),
+], ids=["whole", "whole-unchanged", "pages", "pages-unchanged", "page-count", "short", "repeated",
+        "count-changed", "endless", "no-count"])
+def test_the_forgejo_timeline_is_proven_complete(change_at, pages, counts, expected, monkeypatch):
+    case = load(CASES / "forgejo" / "approved-at-head.json")
+    entries = [{"id": index, "type": "label", "created_at": "2020-01-01T00:00:00Z"}
+               for index in range(120)]
+    if change_at is not None:
+        entries[change_at] = {**change("change_target_branch", "2099-01-01T00:00:00Z"), "id": change_at}
+    path = "/repos/example/widgets/issues/7/timeline"
+    reads = [(path, entries[:30] if pages else entries)] + [
+        (f"{path}?limit=50&page={page}", entries[first:end])
+        for page, (first, end) in enumerate(pages, 1)]
+    recorded = [{"request": {"method": "GET", "path": target}, "response": {
+        "status": 200, "headers": {} if count is None else {"X-Total-Count": str(count)}, "body": body}}
+        for (target, body), count in zip(reads, counts, strict=True)]
+    result, unused = replay({**case, "exchanges": case["exchanges"] + recorded}, monkeypatch)
+    assert [item for item in unused if item in recorded] == []
+    assert (result.get("refusal") or tuple(result["result"]["heads"][HEAD])) == expected
 
 
 def test_a_pull_request_that_leaves_the_base_branch_during_a_merge_run_does_not_merge():
