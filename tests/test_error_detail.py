@@ -8,6 +8,7 @@ import subprocess
 import urllib.error
 
 import pytest
+from test_cli import next_line, texts
 from test_forgejo import FORGEJO_TOKEN, FORGEJO_URL, Raising
 from test_isolation import SUCCESS, THIRD, UNAVAILABLE, Several, verdicts
 from test_merge_report import adapter
@@ -182,9 +183,10 @@ def test_a_refusal_keeps_its_line_and_the_detail_follows(monkeypatch, tmp_path, 
     monkeypatch.setattr(cli, "run_review", failed)
     assert cli.main(["status", "--forge", "github"]) == cli.EXIT_OPERATIONAL
     out, err = capsys.readouterr()
-    assert err == f"merge_guard_refused: {error}\n{second}"
+    assert err == (f"merge_guard_refused: {error}\n{second}"
+                   + (next_line(str(error)) if error is TIMEOUT else ""))
     assert json.loads(out) == {"mode": "status", "apply": False, "result": None, "error": str(error),
-                               **getattr(error, "detail", {})}
+                               **texts(str(error)), **getattr(error, "detail", {})}
 
 
 @pytest.mark.parametrize("mode", [["status"], ["review"], ["merge"], ["batch"], ["explain", "--pr", "1"]])
@@ -196,7 +198,9 @@ def test_a_refusal_never_holds_the_answer_of_the_forge_or_a_token(monkeypatch, c
     assert cli.main([*mode, "--forge", "github"]) == cli.EXIT_OPERATIONAL
     out, err = capsys.readouterr()
     assert json.loads(out) == {"mode": mode[0], "apply": False, "result": None,
-                               "error": "github_api_failed", "error_class": "http_error", "http_status": 403}
+                               "error": "github_api_failed", "error_class": "http_error", "http_status": 403,
+                               **texts("github_api_failed")}
+    assert err.endswith("http_status=403\n" + next_line("github_api_failed"))
     assert "secret-value" not in out + err
 
 
@@ -259,6 +263,25 @@ def test_nothing_merges_after_the_time_is_used_up(monkeypatch):
         run(fake)
     assert caught.value.decisions[4]["reason"] == "forge_read_time_exhausted"
     assert (fake.merged, fake.calls["pull", 1]) == ([], 1)
+
+
+def test_the_read_before_a_merge_counts_for_the_time(monkeypatch):
+    fake = Silent(HEADS, {}, monkeypatch)
+    read = fake.pull
+
+    def pull_just_before_the_merge(number):
+        answer = read(number)
+        if fake.calls["pull", number] == 3:
+            fake.clock += 30
+            raise TIMEOUT
+        return answer
+
+    fake.pull = pull_just_before_the_merge
+    with pytest.raises(runner.MergeRunFailed, match="^github_transport_unavailable$") as caught:
+        run(fake)
+    assert [item["reason"] for item in caught.value.decisions] == (
+        ["github_transport_unavailable"] * 4 + ["forge_read_time_exhausted"] * 3)
+    assert (fake.merged, fake.clock) == ([], 120)
 
 
 def test_an_answered_error_does_not_use_up_the_time(monkeypatch):

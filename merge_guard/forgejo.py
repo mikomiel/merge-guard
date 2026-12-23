@@ -401,16 +401,23 @@ class Forgejo:
         raise ApiError("review_edit_state_unusable")
 
     def base_changed_at(self, number: int) -> str | None:
-        """From the timeline, read in one response.
+        """From the timeline, which one answer or its pages must prove complete.
 
-        Forgejo drops the review comments of a page after it cut the page, and
-        ``X-Total-Count`` is then the length of that page, so pages cannot prove
-        the list complete. A request that names no page gets the whole list.
+        The first request names no page. Forgejo 17 then returns the whole list,
+        and its ``X-Total-Count`` is the length of the answer. For a page that
+        count is only the length of the page, so on Forgejo 17 pages prove
+        nothing. A Forgejo that always returns pages counts the whole list. Only
+        that Forgejo names more items than it returned, so only then does the
+        adapter read pages, and they must hold that first count.
         """
-        headers, entries = self._send("GET", self._repo(f"issues/{number}/timeline"))
+        path = f"issues/{number}/timeline"
+        headers, entries = self._send("GET", self._repo(path))
         if not isinstance(entries, list):
             raise ApiError("forgejo_page_unreadable")
-        if _count(headers.get("x-total-count")) != len(entries):
+        count = _count(headers.get("x-total-count"))
+        if count is not None and count > len(entries):
+            entries = self._pages(path)
+        if count != len(entries):
             raise ApiError("forgejo_pagination_incomplete")
         return mg.newest_base_change(entries, "type", BASE_CHANGE_TYPES)
 
@@ -592,7 +599,9 @@ class Forgejo:
 
     def branch_head(self, branch: str) -> str:
         sha = _at(self._get(f"branches/{urllib.parse.quote(branch, safe='/')}"), "commit", "id")
-        return sha if isinstance(sha, str) else ""
+        if not mg.valid_sha(sha):
+            raise ApiError("invalid_head")
+        return sha
 
     # Writes --------------------------------------------------------------------
 
@@ -636,6 +645,7 @@ class Forgejo:
             raise MergeLanded("merge_postcondition_unproven")
         if (after.get("merged") is not True
                 or after.get("state") != "closed" or _at(after, "head", "sha") != sha
+                or _at(after, "base", "ref") != self.policy.base_branch
                 or not mg.valid_sha(after.get("merge_commit_sha"))):
             raise ApiError("merge_postcondition_unproven")
 

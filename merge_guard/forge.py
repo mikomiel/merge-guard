@@ -54,8 +54,9 @@ Records:
 
 Writes (``publish``, ``merge``, ``comment``, ``close_issue``) need an adapter
 built with ``apply=True``. ``merge`` is the expected-head merge: it merges
-``sha`` or refuses, and it proves the result by re-reading the pull request. When
-the forge confirmed the merge and only that read failed, it raises ``MergeLanded``.
+``sha`` or refuses, and it proves the result, the base branch included, by re-reading
+the pull request. When the forge confirmed the merge and only that read failed, it
+raises ``MergeLanded``.
 ``close_issue`` proves the issue reports ``state: closed`` or refuses.
 """
 
@@ -149,7 +150,10 @@ class Forge(Protocol):
         ...
 
     def branch_head(self, branch: str) -> str:
-        """The commit the branch points at now, or ``""`` when unreadable."""
+        """The commit the branch points at now.
+
+        An answer that names no commit raises ``ApiError("invalid_head")``.
+        """
         ...
 
     def publish(self, sha: str, state: str, description: str) -> None:

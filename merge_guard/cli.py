@@ -15,7 +15,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from . import __version__
+from . import __version__, reasons
 from . import policy as mg
 from .doctor import run_doctor
 from .engine import (
@@ -97,7 +97,8 @@ def explanation(result: dict[str, Any], error: str | None) -> str:
     verdict = "would merge it" if result["eligible"] else "would not merge it"
     lines = [f"Pull request {result['number']}{head}: the gate {verdict}."]
     for count, item in enumerate(result["blockers"], 1):
-        state = f" ({item['mergeability']})" if "mergeability" in item else ""
+        state = item.get("mergeability") or item.get("state")
+        state = f" ({state})" if state else ""
         lines += ["", f"{count}. {item['code']}{state}"]
         lines += _texts(item)
     if error:
@@ -117,11 +118,21 @@ def main(argv: list[str] | None = None) -> int:
                           sort_keys=True)
 
     def refuse(error: object, code: int = EXIT_UNUSABLE, *, prefix: str = "merge_guard_refused: ",
-               result: Any = None, **detail: Any) -> int:
-        """Print the refusal for a program and for a person. Text needs a result."""
+               result: Any = None, reason: str | None = None, **detail: Any) -> int:
+        """Print the refusal for a program and for a person. Text needs a result.
+
+        ``reason`` is the code to look up when ``error`` holds the text of the system.
+        """
+        texts = reasons.describe([{"code": reason or str(error).partition(":")[0]}])[0]
+        del texts["code"]
         if result is not None or not args.text:
-            print(envelope(result, error=str(error), **detail))
+            print(envelope(result, error=str(error), **texts, **detail))
         print(f"{prefix}{error}", file=sys.stderr)
+        if detail:
+            print("merge_guard_detail:", *(f"{name}={value}" for name, value
+                                           in detail.items()), file=sys.stderr)
+        if texts["next_action"]:
+            print(f"merge_guard_next: {texts['next_action']}", file=sys.stderr)
         return code
 
     if args.apply and args.mode in READ_ONLY:
@@ -134,8 +145,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         policy = read_policy(args.policy)
     except UnicodeDecodeError:
-        return refuse("policy_not_utf8")
-    except (OSError, tomllib.TOMLDecodeError, mg.Unusable) as exc:
+        return refuse("policy_not_utf8", policy=args.policy)
+    except OSError as exc:
+        return refuse(exc, reason="policy_file_unreadable", policy=args.policy)
+    except tomllib.TOMLDecodeError as exc:
+        return refuse(exc, reason="policy_not_toml", policy=args.policy)
+    except mg.Unusable as exc:
         return refuse(exc)
     try:
         policy = mg.require_forge(policy, args.forge)
@@ -171,11 +186,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ApiError, mg.Unusable) as exc:
         detail = exc.detail if isinstance(exc, ApiError) else {}
         decided = exc.decisions if isinstance(exc, MergeRunFailed) else None
-        code = refuse(exc, EXIT_OPERATIONAL, result=decided, **detail)
-        if detail:
-            print("merge_guard_detail:", *(f"{name}={value}" for name, value
-                                           in detail.items()), file=sys.stderr)
-        return code
+        return refuse(exc, EXIT_OPERATIONAL, result=decided, **detail)
     print(envelope(result))
     return EXIT_OK
 
