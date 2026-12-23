@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import pytest
+from test_cli import texts
 from test_forgejo import adapter as forgejo_adapter
 from test_isolation import SUCCESS, THIRD, UNAVAILABLE, Several, run_review, verdicts
 from test_merge_report import adapter
@@ -141,7 +142,7 @@ def test_an_answer_that_is_not_utf8_is_one_json_refusal(monkeypatch, capsys, mod
                                                         code, expected):
     answer(monkeypatch, stdout, stderr, code)
     assert refusal(monkeypatch, capsys, mode) == {
-        "mode": mode[0], "apply": False, "result": None, **expected}
+        "mode": mode[0], "apply": False, "result": None, **expected, **texts(expected["error"])}
 
 
 @pytest.mark.parametrize(("read", "code"), [
@@ -184,7 +185,8 @@ NOT_JSON = "invalid character '<' looking for beginning of value\n"
 def test_the_pull_list_keeps_the_status_of_an_error(monkeypatch, capsys, status, detail):
     commands = answer(monkeypatch, HEADERS.format(status).encode(), NOT_JSON, 1)
     assert refusal(monkeypatch, capsys, ["status"]) == {
-        "mode": "status", "apply": False, "result": None, "error": "github_api_failed", **detail}
+        "mode": "status", "apply": False, "result": None, "error": "github_api_failed", **detail,
+        **texts("github_api_failed")}
     assert commands[0][-3:] == ["--include", "--jq", github.PULL_LIST_FIELDS]
 
 

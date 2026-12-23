@@ -800,6 +800,31 @@ def run_batch(api: Forge, policy: mg.Policy) -> dict[str, Any]:
     return result
 
 
+def _unlisted_state(api: Forge, number: int, policy: mg.Policy) -> str | None:
+    """Why the list of open pull requests does not have this one.
+
+    None means that it belongs there now, so it changed during the run.
+    """
+    try:
+        pr = _read_pull(api, number)
+    except ApiError as exc:
+        # The list was readable, so this is not a missing permission.
+        if exc.status == 404:
+            return "not_found"
+        raise
+    state, merged, base = pr.get("state"), pr.get("merged"), pr.get("base")
+    ref = base.get("ref") if isinstance(base, dict) else None
+    known = (state == "open" and isinstance(ref, str)
+             or state == "closed" and type(merged) is bool)
+    if pr.get("number") is None or not known:
+        raise ApiError(f"{_forge_name(api)}_pull_scope_unusable")
+    if state == "closed":
+        return "merged" if merged else "closed"
+    if ref != policy.base_branch:
+        return "other_base"
+    return "draft" if pr.get("draft") is True else None
+
+
 def run_explain(api: Forge, policy: mg.Policy, number: int) -> dict[str, Any]:
     """Every blocker of one pull request, found by the code that decides a merge.
 
@@ -817,14 +842,19 @@ def run_explain(api: Forge, policy: mg.Policy, number: int) -> dict[str, Any]:
             continue
         for code in mg.merge_blockers(*evidence):
             state = ({"mergeability": _mergeability(current)}
-                     if code == "mergeability_not_clean" else {})
+                     if code == "mergeability_not_clean" else
+                     {"state": "draft"} if code == "pull_not_ready" and current["draft"] else {})
             queue.refuse(decision, code, **state)
         accepted = mg.merge_decision(*evidence)[1]
     found = queue.decisions[0] if queue.decisions else {"head": None}
-    blockers = found.get("blockers", [])
-    if not blockers and accepted is None:
+    if not found.get("blockers") and accepted is None:
         # The listing has every open pull request into the base branch, and not this one.
-        blockers = [{"code": "pull_not_ready"}]
+        try:
+            why = queue.silence.read(_unlisted_state, api, number, policy)
+            queue.refuse(found, "pull_not_ready", **({"state": why} if why else {}))
+        except ApiError as exc:
+            queue.unreadable(found, exc)
+    blockers = found.get("blockers", [])
     result = {"number": number, "head": found["head"], "eligible": not blockers,
               "reason": blockers[0]["code"] if blockers else accepted,
               "blockers": reasons.describe(blockers)}
