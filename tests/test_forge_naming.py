@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from test_cli import next_line
 
 from merge_guard import cli, forgejo
 from merge_guard import policy as mg
@@ -126,7 +127,8 @@ def test_a_malformed_forgejo_url_is_an_unusable_input(tmp_path, monkeypatch, cap
     monkeypatch.setattr(cli, "run_review", None)
     code = cli.main(["status", "--policy", write(tmp_path, "forgejo")])
     assert code == cli.EXIT_UNUSABLE
-    assert capsys.readouterr().err == "merge_guard_refused: forgejo_url_invalid\n"
+    assert capsys.readouterr().err == (
+        "merge_guard_refused: forgejo_url_invalid\n" + next_line("forgejo_url_invalid"))
 
 
 @pytest.mark.parametrize("mode", ["review", "merge"])
@@ -149,7 +151,8 @@ def test_the_command_line_writes_to_github_only(tmp_path, monkeypatch, capsys, m
     code = cli.main([mode, "--apply", "--policy", write(tmp_path, "forgejo")])
     assert code == cli.EXIT_UNUSABLE
     err = capsys.readouterr().err
-    assert err == "merge_guard_refused: forgejo_write_unsupported\n"
+    assert err == ("merge_guard_refused: forgejo_write_unsupported\n"
+                   + next_line("forgejo_write_unsupported"))
     assert "write_refused_outside_trusted_workflow" not in err
 
 
@@ -158,7 +161,9 @@ def test_a_github_write_outside_the_trusted_context_keeps_its_code(tmp_path, mon
         monkeypatch.delenv(name, raising=False)
     code = cli.main(["review", "--apply", "--policy", write(tmp_path, "github")])
     assert code == cli.EXIT_UNUSABLE
-    assert capsys.readouterr().err == "write_refused_outside_trusted_workflow\n"
+    assert capsys.readouterr().err == (
+        "write_refused_outside_trusted_workflow\n"
+        + next_line("write_refused_outside_trusted_workflow"))
 
 
 def test_the_action_names_github_on_its_run_line():

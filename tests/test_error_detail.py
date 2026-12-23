@@ -8,6 +8,7 @@ import subprocess
 import urllib.error
 
 import pytest
+from test_cli import next_line, texts
 from test_forgejo import FORGEJO_TOKEN, FORGEJO_URL, Raising
 from test_isolation import SUCCESS, THIRD, UNAVAILABLE, Several, verdicts
 from test_merge_report import adapter
@@ -182,9 +183,10 @@ def test_a_refusal_keeps_its_line_and_the_detail_follows(monkeypatch, tmp_path, 
     monkeypatch.setattr(cli, "run_review", failed)
     assert cli.main(["status", "--forge", "github"]) == cli.EXIT_OPERATIONAL
     out, err = capsys.readouterr()
-    assert err == f"merge_guard_refused: {error}\n{second}"
+    assert err == (f"merge_guard_refused: {error}\n{second}"
+                   + (next_line(str(error)) if error is TIMEOUT else ""))
     assert json.loads(out) == {"mode": "status", "apply": False, "result": None, "error": str(error),
-                               **getattr(error, "detail", {})}
+                               **texts(str(error)), **getattr(error, "detail", {})}
 
 
 @pytest.mark.parametrize("mode", [["status"], ["review"], ["merge"], ["batch"], ["explain", "--pr", "1"]])
@@ -196,7 +198,9 @@ def test_a_refusal_never_holds_the_answer_of_the_forge_or_a_token(monkeypatch, c
     assert cli.main([*mode, "--forge", "github"]) == cli.EXIT_OPERATIONAL
     out, err = capsys.readouterr()
     assert json.loads(out) == {"mode": mode[0], "apply": False, "result": None,
-                               "error": "github_api_failed", "error_class": "http_error", "http_status": 403}
+                               "error": "github_api_failed", "error_class": "http_error", "http_status": 403,
+                               **texts("github_api_failed")}
+    assert err.endswith("http_status=403\n" + next_line("github_api_failed"))
     assert "secret-value" not in out + err
 
 

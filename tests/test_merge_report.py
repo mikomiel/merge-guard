@@ -7,6 +7,7 @@ import subprocess
 from dataclasses import replace
 
 import pytest
+from test_cli import next_line, texts
 from test_forgejo import FORGEJO_TOKEN, FORGEJO_URL
 from test_isolation import THIRD, Several
 from test_runner import HEAD, MERGE, OTHER, policy, pull
@@ -265,6 +266,7 @@ def test_a_failed_merge_run_prints_its_decisions_and_exits_1(monkeypatch, tmp_pa
     out, err = capsys.readouterr()
     assert json.loads(out) == {"mode": "merge", "apply": False, "result": [decision],
                                "error": "github_api_failed", "error_class": "http_error",
-                               "http_status": 403}
+                               "http_status": 403, **texts("github_api_failed")}
     assert err == ("merge_guard_refused: github_api_failed\n"
-                   "merge_guard_detail: error_class=http_error http_status=403\n")
+                   "merge_guard_detail: error_class=http_error http_status=403\n"
+                   + next_line("github_api_failed"))

@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
+from test_cli import next_line
 from test_policy import (
     HEAD,
     HEAD_COMMITTED_AT,
@@ -558,7 +559,7 @@ def test_the_command_line_refuses_an_unusable_switch_before_any_forge_is_built(
     monkeypatch.setattr(cli, "Forgejo", None)
     exit_code = cli.main(["status", *flag, "--policy", write(tmp_path, forge, review)])
     assert exit_code == cli.EXIT_UNUSABLE
-    assert capsys.readouterr().err == f"merge_guard_refused: {code}\n"
+    assert capsys.readouterr().err == f"merge_guard_refused: {code}\n{next_line(code)}"
 
 
 def test_the_command_line_accepts_the_switch_on_github(tmp_path, monkeypatch):

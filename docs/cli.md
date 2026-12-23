@@ -82,14 +82,18 @@ stdout is one JSON object, for a completed run and for a refusal:
 ```
 
 **The exit code says whether the run completed. An object on stdout does not.** A refusal
-exits 1 or 2, prints its line on stderr, and prints the object with one more key, `error`:
+exits 1 or 2, prints its line on stderr, and prints the object with `error` and its texts:
 
 ```json
-{"mode": "<mode>", "apply": false, "result": null, "error": "github_api_failed", "error_class": "http_error", "http_status": 403}
+{"mode": "<mode>", "apply": false, "result": null, "error": "github_api_failed", "cause": "<text>", "next_action": "<text>", "error_class": "http_error", "http_status": 403}
 ```
 
 - `error` holds the text of the refusal line without `merge_guard_refused: `, and a failed
   request adds its [detail](#detail-of-a-failed-request).
+- `cause` and `next_action` are the texts of [the reason table](reasons.md) for that code.
+  Both are `null` when the table has no row for it or cannot be read.
+- `policy` is the path of the policy file, only when that file cannot be read, is not
+  UTF-8 or is not TOML.
 - `result` is `null` when the run made no result. An `explain` run that fails on a read of
   its pull request, and a `merge` run that fails after it made its decisions, keep every
   blocker or decision in `result`. An explicit request keeps its decision only when the
@@ -119,12 +123,15 @@ Wrong command-line arguments print the usage on stderr and no object, exit 2.
 - `apply` is the flag of the command line. A completed `status`, `batch`, `explain` or
   `doctor` run always reports `false`. Their refusal of `--apply` reports `true`.
 
-Refusals go to stderr, one line each: `merge_guard_refused: <code>` for an
-unusable input or a failed operation (a failed request adds [a second
-line](#detail-of-a-failed-request)), and `write_refused_outside_trusted_workflow`
+Refusals go to stderr. The first line is `merge_guard_refused: <code>` for an
+unusable input or a failed operation, and `write_refused_outside_trusted_workflow`
 for a write attempted outside the trusted context. A write to Forgejo is the
 unusable input `merge_guard_refused: forgejo_write_unsupported`: no context
 makes it, so it is not the trusted-context refusal.
+
+A failed request adds [a second line](#detail-of-a-failed-request), and so does a policy
+file that cannot be read or is not TOML: `merge_guard_detail: policy=<path>`. The last line is
+`merge_guard_next: <next action>`, when the reason table has one.
 
 [Reason codes](reasons.md) lists every refusal code with its cause and the next
 action.
@@ -288,7 +295,11 @@ for at most three pull requests in one run.
 - `explain` knows the other pull requests only from the list, so it does not see one that
   moved to the same head during the run. `merge` still refuses then.
 - A number that is not an open pull request into the base branch gives `pull_not_ready`,
-  with `head` as `null`.
+  with `head` as `null`. `explain` then reads that one pull request, and the blocker has
+  the field `state`: `merged`, `closed`, `draft`, `other_base` or `not_found`, each with its
+  own `cause` and `next_action`. For `merged` there is nothing to do. When that read fails,
+  the run exits 1. A listed draft has the `state` `draft` too, and keeps its `head`. There
+  is no `state` when the pull request came back into the list during the run.
 
 ## The setup check
 
