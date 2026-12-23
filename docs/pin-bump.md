@@ -29,6 +29,24 @@ file, which release it came from. The copy is generated, never authored.
 
 ## Updating the action
 
+Each version needs the new pin. This table shows what else changes for the gate. "-"
+means nothing, and "pin only" means that no file needs another change. Read every row
+from your version to the new one, then the linked sections: they also cover the
+release actions, the classifier and your own code.
+
+| Update to | Policy | Review workflow | Relay | Merge workflow |
+| --- | --- | --- | --- | --- |
+| [0.11.0](#from-0100-to-0110) | - | pin only | - | pin only |
+| [0.10.0](#from-090-to-0100) | - | pin only | - | pin only |
+| [0.9.0](#from-080-to-090) | `[` and `?` in `ordinary` are no wildcards | pin only | add `edited` and the `if` of the job | pin only |
+| [0.8.0](#from-060-or-070-to-080) | - | pin only | - | pin only, but the description of the pull request becomes the commit message |
+| [0.7.0](../CHANGELOG.md) | - | pin only | - | pin only |
+| [0.6.0](#from-040-or-050-to-060) | `**` in `ordinary` only as a trailing `/**`, with no `*` before it | pin only | - | add `actions: read` |
+| [0.5.0](#changes-that-need-no-action) | - | optional: copy the example without `pull_request_target`, together with the relay | optional: copy it together with the review workflow | pin only |
+
+Versions 0.6.0 and 0.9.0 also change how jobs with one name count, so look at the names
+of your CI jobs.
+
 1. Get the commit of the new release:
    `gh api repos/mikomiel/merge-guard/commits/<new tag> --jq .sha`.
 2. See what changed in the examples. In a clone of merge-guard, run
@@ -41,6 +59,30 @@ file, which release it came from. The copy is generated, never authored.
 
 Each item below says who it concerns, how to check and what to change. Coming from an
 older release, read every section from yours to the new one.
+
+### From 0.10.0 to 0.11.0
+
+The gate needs no change in your files. These points concern programs that read its output.
+
+**A refusal says what to do next.** The JSON object of a refusal also has `cause` and
+`next_action`, and stderr can end with a new line `merge_guard_next: ...`.
+
+- Who: your program reads the last line of stderr.
+- Change: read the first line, which stays the same, or `error` in the JSON object.
+
+**`doctor` also checks the merge methods and the bypass lists of rulesets.**
+
+- Who: a program or a scheduled job of yours acts on `ok`, `problems` or `not_checked`.
+- Check: run `doctor` once with the new version. The new check `ruleset_bypass` can be
+  `not_checked`, and then `ok` is false, when the gate depends on a ruleset that your token
+  cannot change ([the setup check](cli.md#the-setup-check)).
+
+**An answer of the wrong shape is refused with a code.** Before, some ended in a
+traceback, or a person without a readable permission silently did not count.
+
+- Who: you have your own forge adapter.
+- Change: `branch_head` raises `ApiError("invalid_head")` when the answer names no commit.
+  After a merge, the adapter also checks that the base branch is still the expected one.
 
 ### From 0.9.0 to 0.10.0
 
@@ -266,6 +308,47 @@ release that you return to. A policy with the new `ordinary` forms can stay for 
   - Without `request_sender_id`, the gate is a queue again: it merges with no
     request. If you set it, first follow the roll back steps of
     [explicit requests](trusted-relay.md#explicit-requests).
+
+## Switch the gate off
+
+Do the first step first, also when the gate itself is broken. While the branch requires
+the status `review`, nothing merges without the gate, and deleting its workflows does
+not change that.
+
+**After step 1 no approval is needed.** With the protection from the README, only your
+other required checks still protect the branch: anyone with write access can merge a
+green pull request, on every path. If no required check is left, they can also push
+straight to the branch. To keep a review, first turn on "Require a pull request before
+merging" with at least one approval, and dismiss stale approvals.
+
+1. Remove the required status of the gate. The name is `gate_context` in your policy.
+   For the classic branch protection, a person with admin rights runs this:
+
+   ```sh
+   gh api -X DELETE \
+     repos/OWNER/REPO/branches/main/protection/required_status_checks/contexts \
+     -f 'contexts[]=review'
+   ```
+
+   The answer lists the checks that are still required. For a ruleset, open the
+   repository settings, Rules, Rulesets, and remove `review` from the required status
+   checks. An organization ruleset is in the settings of the organization. If both a
+   classic protection and a ruleset require it, change both.
+2. Stop the workflows, with the file names from your policy. If the merge workflow calls
+   a release or a deployment, give that workflow another trigger first:
+
+   ```sh
+   gh workflow disable merge-guard-merge.yml -R OWNER/REPO
+   gh workflow disable merge-guard-review.yml -R OWNER/REPO
+   ```
+
+3. To remove the gate for good, delete both files, `review-relay.yml` and
+   `.github/merge-guard.toml` in one pull request.
+
+To switch the gate on again, enable the workflows with `gh workflow enable`, require
+`review` from GitHub Actions again
+([step 4 of the setup](../README.md#4-merge-the-files-then-protect-the-branch)), and run
+[`doctor`](cli.md#the-setup-check).
 
 ## The closure
 
