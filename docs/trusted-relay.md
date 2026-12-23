@@ -41,6 +41,11 @@ status. The merger checks live open state, refs, approval and checks again.
 - **The oldest eligible pull request merges first**, and one run lands at most one.
   A merge that the forge refused does not hold the next one. A merge that may have
   landed does ([cli.md](cli.md#a-merge-call-that-fails)).
+- **The refs are read once more directly before the merge.** The merge call names the
+  head, but not the base branch. A head or base branch that changed before that read stops
+  the merge of this pull request. A base branch that changes after it is reported after
+  the merge. An explicit request also checks the tip of `main` and the mergeability in
+  that last read.
 - **Queue mode runs when the gate publishes.** `merge-guard-merge.yml` is
   triggered by `workflow_run` on `merge-guard review`, and by nothing else
   except the hourly schedule, so one completed gate run yields one merge
