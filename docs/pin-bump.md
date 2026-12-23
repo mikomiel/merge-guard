@@ -42,6 +42,63 @@ file, which release it came from. The copy is generated, never authored.
 Each item below says who it concerns, how to check and what to change. Coming from an
 older release, read every section from yours to the new one.
 
+### From 0.8.0 to 0.9.0
+
+**An approval counts only after the last base change.** A pull request that gets
+another base branch after its approval becomes `pending` with
+`approval_before_base_change`, and needs a new approval
+([what an approval proves](trusted-relay.md#what-an-approval-proves)).
+
+- Who: you have a workflow with `mode: review` or `mode: merge`.
+- Check: compare your `review-relay.yml` with
+  [the example](../examples/review-relay.yml).
+- Change: copy the new trigger type `edited` and the `if` of the job. Without them the
+  gate still refuses to merge, but it corrects the `review` status only at its next run,
+  for example on the schedule.
+- On Forgejo, the token now also needs the scope `read:issue`. Without it, a pull
+  request whose approval would count cannot be read.
+- Your own code: a forge adapter needs the method `base_changed_at`, and each snapshot
+  for `review_plan` needs the key `base_changed_at`. A direct call of `review_verdict` or
+  `merge_decision` must pass that time: the default `None` means that the base never
+  changed.
+
+**On GitHub, every job of one name in a workflow run counts.** Before, the newest job
+of the name decided. A re-run still replaces the older result. On Forgejo nothing changes.
+
+- Who: one of your workflows has two jobs that show the same name, for example a matrix
+  with a fixed `name:`.
+- Check: the command below prints each name that one workflow run has more than once.
+  Use the head commit of a recent pull request. Do not use `gh pr checks`: it hides the
+  repeated name.
+- Change: for a name in `required_checks`, each job must succeed, and a skipped one is
+  not enough. If one of them is always skipped, the gate refuses with
+  `required_check_not_success` and a re-run does not help: rename one job.
+
+```sh
+gh api --paginate "repos/<owner>/<repo>/commits/<head>/check-runs?per_page=100" \
+  --jq '.check_runs[] | "\(.check_suite.id) \(.name)"' | sort | uniq -d
+```
+
+**Only `*` is a wildcard in `[paths].ordinary`.** `[`, `]` and `?` now stand for
+themselves in every segment.
+
+- Who: an entry has `[` or `?` in a segment that also has `*`.
+- Check: `grep -nE '[][?]' <path to your policy>`, and look at the entries of `ordinary`.
+- Change: write one entry for each path that you meant.
+
+**`release-finalize` refuses a repeated file name.** Two `release-*` artifacts that hold
+a file with one name now stop the release with `file_duplicate`, also when the files are
+identical. Before, only one of them was attached.
+
+- Who: you use `release-finalize`, and more than one job uploads a `release-*` artifact.
+- Check: look for a file that each of these jobs adds, such as a licence.
+- Change: upload that file from one job only, or give each copy its own name.
+
+**`doctor` checks more settings.** It can now name a problem in a repository that it
+called healthy before: the exact repository name, squash merging, and a protection that
+administrators can bypass or that allows a force push or a deletion. It is advice and
+stops nothing ([the setup check](cli.md#the-setup-check)).
+
 ### From 0.6.0 or 0.7.0 to 0.8.0
 
 **The gate writes the text of the squash commit.** The title is the title of the pull
