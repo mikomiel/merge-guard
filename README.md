@@ -69,6 +69,12 @@ access can turn `review` green, but only the configured reviewer's approval merg
 Keep each `permissions` block: the review workflow writes statuses, the merge
 workflow writes contents, pull requests and issues. You need no secret.
 
+**A merge by the gate starts no `on: push` workflow.** The gate merges with the
+workflow token, and GitHub starts no `push` run for what that token does. If a
+deployment, a release or a check runs on a push to your base branch, call it from
+the merge workflow, as the `release` job in `merge-guard-merge.yml` shows
+([more](docs/troubleshooting.md#a-workflow-did-not-run-after-a-merge)).
+
 Which file wakes which:
 
 - Your CI and `review-relay.yml` wake `merge-guard-review.yml`.

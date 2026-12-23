@@ -44,6 +44,8 @@ jobs:
           mode: merge
           token: ${{ github.token }}
 
+  # A merge with the workflow token starts no `on: push` workflow. Call a workflow
+  # that must run after a merge from here.
   # Optional: run the release workflow only when this merge run landed something.
   # To turn it on, remove the "# " from the lines below. It needs a
   # .github/workflows/release-please.yml with a `workflow_call` trigger.
