@@ -104,6 +104,9 @@ def test_one_run_waits_for_three_pull_requests_at_most(sleeps):
     ((1, "", "secret-value\n"), {"error_class": "no_status"}),
     ((1, "secret-value", "gh: secret-value (HTTP 403)\n"),
      {"error_class": "http_error", "http_status": 403}),
+    ((1, "<html>secret-value</html>", "gh: HTTP 502\n"),
+     {"error_class": "http_error", "http_status": 502}),
+    ((1, "", "gh: HTTP 502 secret-value\n"), {"error_class": "no_status"}),
     ((0, "x" * (4 * 1024 * 1024 + 1), ""), {"error_class": "too_large"})])
 def test_the_github_adapter_names_how_a_request_failed(monkeypatch, read, outcome, detail):
     def gh(command, **_):

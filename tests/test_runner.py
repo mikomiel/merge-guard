@@ -229,7 +229,7 @@ def test_pulls_are_filtered_to_the_base_branch():
     api = runner.GitHub(policy())
     seen = []
 
-    def request(path, method="GET", body=None):
+    def request(path, method="GET", body=None, jq=None):
         seen.append(path)
         return []
 
@@ -294,8 +294,8 @@ def test_commit_time_reads_the_commit_it_asked_for():
 def test_publish_dedups_only_an_unchanged_bot_status():
     api = runner.GitHub(policy(), apply=True)
     posts = []
-    api.statuses = lambda sha: [status(), status(rid=2, state="pending", description="other")]
-    api.request = lambda path, method="GET", body=None: posts.append((method, path))
+    statuses = [status(), status(rid=2, state="pending", description="other")]
+    api.request = lambda path, method="GET", body=None: posts.append((method, path)) or statuses
     api.publish(HEAD, "success", "approved_at_head")
     # The highest id is "pending", so publishing success is required.
     assert [path for method, path in posts if method == "POST"]
@@ -304,8 +304,8 @@ def test_publish_dedups_only_an_unchanged_bot_status():
 def test_publish_skips_an_identical_official_status():
     api = runner.GitHub(policy(), apply=True)
     posts = []
-    api.statuses = lambda sha: [status()]
-    api.request = lambda path, method="GET", body=None: posts.append((method, path))
+    statuses = [status()]
+    api.request = lambda path, method="GET", body=None: posts.append((method, path)) or statuses
     api.publish(HEAD, "success", "approved_at_head")
     assert [path for method, path in posts if method == "POST"] == []
 
@@ -335,8 +335,8 @@ def test_maintainer_ids_binds_the_permission_to_the_reviewer_id():
 def test_publish_republishes_when_the_official_status_was_not_from_the_bot():
     api = runner.GitHub(policy(), apply=True)
     posts = []
-    api.statuses = lambda sha: [status(login="someone-else")]
-    api.request = lambda path, method="GET", body=None: posts.append((method, path))
+    statuses = [status(login="someone-else")]
+    api.request = lambda path, method="GET", body=None: posts.append((method, path)) or statuses
     api.publish(HEAD, "success", "approved_at_head")
     assert [path for method, path in posts if method == "POST"]
 
