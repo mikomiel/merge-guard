@@ -145,7 +145,8 @@ Only the action does this, not the command line.
   `not merged` or `not known` (`merge_unproven`), the reason code and the next action
   of [the reason table](reasons.md).
 - `review` gives one row for each head commit, because its `result` has no pull request
-  numbers: the state of the status, the reason code and the next action.
+  numbers: the state of the status, the reason code and the next action. A carried approval
+  has no code, so its reason only points to the log.
 - A run that failed also shows its `error` code. An error that is not a code, and output
   that is not JSON, only point to the log.
 - The table never holds a title, a login, a branch name or the name of a check.
