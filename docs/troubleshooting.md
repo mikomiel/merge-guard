@@ -42,7 +42,10 @@ run's own SHA, so it produces no evidence for the new head.
 ## The gate says `pending` and the review looks approved
 
 Read the status description. `approved_at_head` means a qualifying approval is at
-this head. `current_head_approval_required` means none is, and two causes are
+this head. `approval_before_base_change` means that the pull request got another base
+branch after the approval: it needs
+[a new approval](trusted-relay.md#what-an-approval-proves).
+`current_head_approval_required` means none is at this head, and two causes are
 worth checking:
 
 - **The approval is at an earlier commit.** With

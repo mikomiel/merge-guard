@@ -140,7 +140,8 @@ success into a refusal.
 
 The rank, highest first, is `changes_requested`, `approved_at_head`, the
 `reviewed_head_*` code of the newest approval of the head set aside for its line
-or its edit, and `current_head_approval_required`. A `reviewed_head_*` code
+or its edit (`approval_before_base_change` when only the base branch changed after
+it), and `current_head_approval_required`. A `reviewed_head_*` code
 applies only to an approval whose `commit_id` is the head, and only after the
 #19 timestamp check accepted it. An approval of an earlier head keeps
 `current_head_approval_required`. A draft still reads `pull_request_is_draft`. A

@@ -73,6 +73,9 @@ class Fake:
     def reviews(self, number):
         return self.reviews_by.get(number, [self.reviews_by.get("default", [review()])][0])
 
+    def base_changed_at(self, number):
+        return None
+
     def check_runs(self, sha):
         return [check()]
 
