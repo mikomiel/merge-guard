@@ -24,8 +24,8 @@
       "bytes": 5647
     },
     "merge_guard/doctor.py": {
-      "sha256": "1cf8d15cc8569d5d3dc843323933d0b6e07d380f85af96127e01589780d2eba3",
-      "bytes": 10247
+      "sha256": "2a8df5eae07923b5f99edd40f32d725f76258d566350644dfb658d0870201ec5",
+      "bytes": 10312
     },
     "merge_guard/engine.py": {
       "sha256": "5222e4420a213979664748a2763117bd4604bf98741573407d2825281233487f",
