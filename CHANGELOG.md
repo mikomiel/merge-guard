@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.0](https://github.com/mikomiel/merge-guard/compare/v0.11.0...v0.12.0) (2026-12-23)
+
+
+### Features
+
+* **doctor:** check the merge method of the policy ([#170](https://github.com/mikomiel/merge-guard/issues/170)) ([e476de3](https://github.com/mikomiel/merge-guard/commit/e476de3751194ae9484bcd22ae69e9d3a36f2b46)), refs [#167](https://github.com/mikomiel/merge-guard/issues/167)
+* **policy:** let a repository choose a merge commit ([#168](https://github.com/mikomiel/merge-guard/issues/168)) ([340d157](https://github.com/mikomiel/merge-guard/commit/340d15778f02aca19b4871797ea3134fa45013de)), refs [#167](https://github.com/mikomiel/merge-guard/issues/167)
+
 ## [0.11.0](https://github.com/mikomiel/merge-guard/compare/v0.10.0...v0.11.0) (2026-12-23)
 
 
