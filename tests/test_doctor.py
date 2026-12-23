@@ -15,6 +15,7 @@ from merge_guard import cli, reasons
 BRANCH = "repos/owner/repo/branches/main"
 PROTECTION = f"{BRANCH}/protection"
 RULES = "repos/owner/repo/rules/branches/main?per_page=100&page=1"
+SEVEN, EIGHT = (f"repos/owner/repo/rulesets/{number}" for number in (7, 8))
 FILES = "repos/owner/repo/contents/.github/workflows"
 FLOWS = "repos/owner/repo/actions/workflows"
 REVIEW, MERGE = "merge-guard-review.yml", "merge-guard-merge.yml"
@@ -33,11 +34,20 @@ def classic(strict=True, force_pushes=False, deletions=False):
             "allow_deletions": {"enabled": deletions}}
 
 
-def ruleset(strict, *sources):
-    return [{"type": "deletion"}, {"type": "non_fast_forward"}, {"type": "required_status_checks", "parameters": {
+def ruleset(strict, *sources, number=7):
+    rules = [{"type": "deletion"}, {"type": "non_fast_forward"}, {"type": "required_status_checks", "parameters": {
         "strict_required_status_checks_policy": strict,
         "required_status_checks": [{"context": name, **({"integration_id": app} if app else {})}
                                    for name, app in sources]}}]
+    return [{**rule, "ruleset_id": number} for rule in rules]
+
+
+def pull_request(number=7, **parameters):
+    return {"type": "pull_request", "ruleset_id": number, "parameters": parameters}
+
+
+def bypass(*modes):
+    return {"bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": mode} for mode in modes]}
 
 
 def uses(*lines):
@@ -59,12 +69,15 @@ GOOD = {
     BRANCH: {"protected": True, "protection": required(*BOTH)},
     PROTECTION: classic(),
     RULES: [],
+    **{f"repos/owner/repo/rulesets/{number}": {"bypass_actors": []} for number in (7, 8)},
     f"{FILES}?ref=main": [{"name": REVIEW}, {"name": MERGE}],
     **{f"{FILES}/{name}?ref=main": PINNED for name in (REVIEW, MERGE)},
     **{f"{FLOWS}/{name}": {"state": "active"} for name in (REVIEW, MERGE)},
     **{f"{FLOWS}/{name}/runs?per_page=100": runs(("schedule", "failure"), ("workflow_run", None))
        for name in (REVIEW, MERGE)},
 }
+#: What is not known when the branch cannot be read.
+UNREAD = ["squash_merge", "base_branch", "required_checks", "strict", "protection", "ruleset_bypass"]
 #: The same setup with a ruleset. GitHub then has no classic protection to read.
 RULED = {BRANCH: {"protected": True, "protection": OFF}, PROTECTION: 404, RULES: ruleset(True, *BOTH)}
 
@@ -207,6 +220,100 @@ def test_a_ruleset_covers_what_the_classic_rule_leaves_open(found, changes):
     assert found(changes) == []
 
 
+@pytest.mark.parametrize(("methods", "expected"), [
+    (["merge", "squash", "rebase"], []), (["squash"], []),
+    (["merge", "rebase"], [problem("squash_merge", "setup_ruleset_blocks_squash", "8")]),
+    *((unusable, [("squash_merge", "not_checked", "setup_answer_unusable", None)])
+      for unusable in (None, "squash", [])),
+])
+def test_each_ruleset_must_allow_a_squash_merge(found, methods, expected):
+    rules = [pull_request(allowed_merge_methods=["squash"]), pull_request(8, allowed_merge_methods=methods)]
+    assert found({RULES: rules}) == expected
+
+
+def test_a_ruleset_without_the_merge_methods_is_not_known(found):
+    assert found({RULES: [pull_request()]}) == [("squash_merge", "not_checked", "setup_answer_unusable", None)]
+
+
+def test_a_ruleset_that_blocks_squash_is_named_when_the_repository_setting_is_hidden(found):
+    assert found({"repos/owner/repo": {"default_branch": "main", "full_name": "owner/repo"},
+                  RULES: [pull_request(allowed_merge_methods=["merge"])]}) == [
+        problem("squash_merge", "setup_ruleset_blocks_squash", "7"),
+        ("squash_merge", "not_checked", "setup_answer_unusable", None)]
+
+
+BYPASS = problem("ruleset_bypass", "setup_ruleset_bypass", "7")
+UNKNOWN = ("ruleset_bypass", "not_checked", "setup_answer_unusable", None)
+UNREADABLE = ("ruleset_bypass", "not_checked", "github_api_failed", None)
+EXEMPT = {"protected": True, "protection": required(*BOTH, level="non_admins")}
+
+
+@pytest.mark.parametrize(("changes", "expected"), [
+    *(({**RULED, SEVEN: bypass(mode)}, [BYPASS]) for mode in ("always", "pull_request", "exempt")),
+    # Both rulesets have the rules, and somebody can bypass each.
+    ({**RULED, RULES: ruleset(True, *BOTH) + ruleset(True, *BOTH, number=8),
+      SEVEN: bypass("always"), EIGHT: bypass("always")},
+     [problem("ruleset_bypass", "setup_ruleset_bypass", "7", "8")]),
+    # GitHub leaves the list out for a token that cannot change the ruleset.
+    ({**RULED, SEVEN: {"current_user_can_bypass": "never"}}, [UNKNOWN]),
+    ({**RULED, SEVEN: {"bypass_actors": {}}}, [UNKNOWN]),
+    ({**RULED, RULES: ruleset(True, *BOTH) + ruleset(True, *BOTH[:1], number=8),
+      SEVEN: bypass("always"), EIGHT: {}}, [BYPASS, UNKNOWN]),
+    ({**RULED, SEVEN: 404}, [UNREADABLE]),
+    # A later or an earlier failed read does not hide what is proven.
+    *(({**RULED, RULES: rules, SEVEN: bypass("always"), EIGHT: 404}, [BYPASS, UNREADABLE])
+      for rules in (ruleset(True, *BOTH) + ruleset(True, *BOTH[:1], number=8),
+                    ruleset(True, *BOTH[:1], number=8) + ruleset(True, *BOTH))),
+    ({BRANCH: {"protected": True, "protection": required(BOTH[0])}, PROTECTION: 403,
+      RULES: ruleset(True, *BOTH), SEVEN: bypass("always")}, [BYPASS, UNREADABLE]),
+    # The classic rule can still give the rest, so nothing is proven.
+    ({PROTECTION: 403, RULES: ruleset(True, *BOTH), SEVEN: bypass("always")}, [UNREADABLE]),
+    # Only the ruleset with a rule that nothing else gives is named.
+    ({BRANCH: EXEMPT, RULES: ruleset(True, *BOTH) + ruleset(True, number=8)[:2],
+      SEVEN: bypass("always"), EIGHT: bypass("always")}, [BYPASS]),
+    ({**RULED, RULES: [{**rule, "ruleset_id": "7"} for rule in ruleset(True, *BOTH)]}, [UNKNOWN]),
+    # The classic rule holds for administrators too, but not all that the gate needs.
+    ({PROTECTION: classic(deletions=True), RULES: ruleset(True, *BOTH), SEVEN: bypass("always")}, [BYPASS]),
+    ({BRANCH: {"protected": True, "protection": required(BOTH[0])},
+      RULES: ruleset(True, *BOTH), SEVEN: bypass("always")}, [BYPASS]),
+    # A ruleset without a check does not make GitHub require an up-to-date branch.
+    ({**RULED, RULES: ruleset(True, *BOTH) + ruleset(True, number=8)[2:],
+      SEVEN: bypass("always"), EIGHT: bypass()}, [BYPASS]),
+    # The classic rule exempts administrators, and somebody can bypass the ruleset.
+    ({BRANCH: EXEMPT, RULES: ruleset(True, *BOTH), SEVEN: bypass("always")}, [BYPASS]),
+])
+def test_a_bypass_of_a_ruleset_is_named_or_not_known(found, changes, expected):
+    assert found(changes) == expected
+
+
+@pytest.mark.parametrize("answer", [bypass("always"), {}, 404])
+@pytest.mark.parametrize("changes", [
+    # The classic rule, or another ruleset, holds for everyone.
+    {RULES: ruleset(True, *BOTH)},
+    {**RULED, RULES: ruleset(True, *BOTH) + ruleset(True, *BOTH, number=8)},
+    {PROTECTION: 403, RULES: ruleset(True, *BOTH) + ruleset(True, *BOTH, number=8)},
+    # Each of them holds for everyone in a part, and together they give all of it.
+    {PROTECTION: classic(force_pushes=True, deletions=True),
+     RULES: ruleset(True, *BOTH) + ruleset(True, number=8)[:2]},
+    {BRANCH: {"protected": True, "protection": required(BOTH[0])}, PROTECTION: classic(strict=False),
+     RULES: ruleset(True, *BOTH) + ruleset(True, BOTH[1], number=8)[2:]},
+    # The classic rule exempts administrators from its checks, but not from its blocks.
+    {BRANCH: EXEMPT, RULES: ruleset(True, *BOTH) + ruleset(True, *BOTH, number=8)[2:]},
+    # A bypass for pull requests only allows no force push and no deletion.
+    {PROTECTION: classic(force_pushes=True, deletions=True), RULES: ruleset(True, number=9)[:2],
+     "repos/owner/repo/rulesets/9": bypass("pull_request")},
+    # The gate does not need the rule.
+    {**RULED, RULES: [*ruleset(True, *BOTH, number=8), pull_request(allowed_merge_methods=["squash"])]},
+])
+def test_a_bypass_that_leaves_the_gate_protected_is_no_problem(found, changes, answer):
+    assert found({**changes, SEVEN: answer}) == []
+
+
+def test_the_text_names_the_permission_for_the_bypass_list(doctor):
+    assert ("Not checked, ruleset_bypass: setup_answer_unusable\n"
+            "   Token needs: Contents: read, Administration: write\n") in doctor({**RULED, SEVEN: {}}, "--text")[1]
+
+
 @pytest.mark.parametrize(("path", "answer", "check"), [
     ("repos/owner/repo", {"default_branch": "main", "allow_squash_merge": True}, "repository"),
     ("repos/owner/repo", {"default_branch": "main", "full_name": "owner/repo"}, "squash_merge"),
@@ -234,8 +341,9 @@ def test_a_workflow_without_the_action_itself_is_not_checked(found, doctor, line
 @pytest.mark.parametrize("status", [401, 403, 404, 502])
 @pytest.mark.parametrize(("path", "checks"), [
     ("user/1", ["reviewer"]), ("repos/owner/repo", ["repository", "squash_merge", "base_branch"]),
-    (BRANCH, ["base_branch", "required_checks", "strict", "protection"]),
-    (RULES, ["required_checks", "strict", "protection"]), (PROTECTION, ["strict", "protection"]),
+    (BRANCH, UNREAD),
+    (RULES, [check for check in UNREAD if check != "base_branch"]),
+    (PROTECTION, ["strict", "protection"]),
     (f"{FILES}?ref=main", ["workflows"]), (f"{FLOWS}/{REVIEW}", ["workflows"]),
     (f"{FLOWS}/{MERGE}/runs?per_page=100", ["workflows"]), (f"{FILES}/{MERGE}?ref=main", ["pins"]),
 ])
@@ -247,11 +355,11 @@ def test_a_failed_read_is_not_checked_and_never_ok(found, path, checks, status):
 @pytest.mark.parametrize(("path", "answer", "checks"), [
     ("user/1", [], ["reviewer"]), ("user/1", {"id": 2}, ["reviewer"]),
     ("repos/owner/repo", {**REPO, "default_branch": None}, ["base_branch"]),
-    (BRANCH, {"protected": None, "protection": OFF}, ["base_branch", "required_checks", "strict", "protection"]),
-    (BRANCH, {"protected": True}, ["base_branch", "required_checks", "strict", "protection"]),
+    (BRANCH, {"protected": None, "protection": OFF}, UNREAD),
+    (BRANCH, {"protected": True}, UNREAD),
     # Protected, and neither a classic rule nor a ruleset is visible.
-    (BRANCH, {"protected": True, "protection": OFF}, ["required_checks", "strict", "protection"]),
-    (RULES, [{}], ["required_checks", "strict", "protection"]), (PROTECTION, [], ["strict", "protection"]),
+    (BRANCH, {"protected": True, "protection": OFF}, [check for check in UNREAD if check != "base_branch"]),
+    (RULES, [{}], [check for check in UNREAD if check != "base_branch"]), (PROTECTION, [], ["strict", "protection"]),
     (f"{FILES}?ref=main", {}, ["workflows"]), (f"{FILES}?ref=main", [{}], ["workflows"]),
     (f"{FLOWS}/{REVIEW}", {"state": None}, ["workflows"]),
     (f"{FLOWS}/{REVIEW}/runs?per_page=100", {}, ["workflows"]),
@@ -264,7 +372,7 @@ def test_an_answer_that_proves_nothing_is_not_checked(found, path, answer, check
 
 
 def test_a_problem_stays_when_a_later_read_of_the_check_fails(found):
-    assert found({"repos/owner/repo": {**REPO, "default_branch": "trunk"}, BRANCH: 403})[:2] == [
+    assert found({"repos/owner/repo": {**REPO, "default_branch": "trunk"}, BRANCH: 403})[1:3] == [
         problem("base_branch", "setup_base_not_default", "trunk"),
         ("base_branch", "not_checked", "github_api_failed", None)]
 
@@ -282,7 +390,7 @@ def test_the_text_starts_with_the_counts(doctor, monkeypatch, tmp_path):
                                 "| `setup_check_not_required` | Not there | Add it |\n")
     changes = {BRANCH: {"protected": True, "protection": required(BOTH[0])}, PROTECTION: 403}
     assert doctor(changes, "--text") == (cli.EXIT_OK, """\
-Problems: 1. Not checked: 2. OK: reviewer, repository, squash_merge, base_branch, workflows, pins.
+Problems: 1. Not checked: 2. OK: reviewer, repository, squash_merge, base_branch, ruleset_bypass, workflows, pins.
 
 Problem in required_checks: setup_check_not_required (review)
    Cause: Not there
