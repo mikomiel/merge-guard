@@ -23,6 +23,9 @@ from typing import Any
 CHECKSUMS = "SHA256SUMS"
 # GitHub replaces other characters in the name of an asset.
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
+# The project and the version. A wheel can have a build number before its three tags.
+WHEEL = re.compile(r"([^-]+)-([^-]+)(?:-[^-]+)?(?:-[^-]+){3}\.whl")
+SDIST = re.compile(r"(.+)-([^-]+)\.tar\.gz")
 ATTEMPTS = 12
 PAUSE_SECONDS = 10
 
@@ -92,13 +95,11 @@ def distributions(project: str, version: str, files: dict[str, str]) -> dict[str
     def plain(name: str) -> str:
         return re.sub(r"[-_.]+", "-", name).lower()
 
-    stem = plain(f"{project}-{version}")
-    return {
-        name: digest
-        for name, digest in files.items()
-        if (name.endswith(".whl") and plain(name).startswith(f"{stem}-"))
-        or (name.endswith(".tar.gz") and plain(name) == f"{stem}-tar-gz")
-    }
+    def ours(name: str) -> bool:
+        match = WHEEL.fullmatch(name) or SDIST.fullmatch(name)
+        return bool(match) and (plain(match[1]), match[2]) == (plain(project), version)
+
+    return {name: digest for name, digest in files.items() if ours(name)}
 
 
 def check_pypi(project: str, version: str, files: dict[str, str]) -> None:

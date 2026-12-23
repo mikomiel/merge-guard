@@ -57,7 +57,9 @@ With `pypi-project`, PyPI must already serve exactly the files of that project f
 run: every wheel, and the sdist if the run has one. A missing wheel, one more file or
 other bytes stop the release with `pypi_mismatch`. `release-python` builds one wheel and
 one sdist. For a wheel for each platform, or for a release without an sdist, build the
-wheels in a job of your own and upload them as `release-*` artifacts.
+wheels in a job of your own and upload them as `release-*` artifacts. The `pypi` job of
+the example downloads only `release-python`: let it download those artifacts instead, and
+name your job in its `needs`.
 
 `release-python` uploads its artifact before it installs the wheel, so the installed
 code cannot change the files. The artifact therefore also exists when that check fails.

@@ -453,6 +453,25 @@ def test_pypi_must_serve_every_platform_wheel_when_there_is_no_sdist(monkeypatch
             finalize.check_pypi("My.Tool", "1.0.0", known)
 
 
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("my_tool-1.0.0-py3-none-any.whl", True),
+        ("My.Tool-1.0.0-1-cp312-abi3-win_amd64.whl", True),
+        ("my_tool-1.0.0.tar.gz", True),
+        ("my-tool-1.0.0.tar.gz", True),
+        ("my_tool-1.0.0.4-py3-none-any.whl", False),
+        ("my_tool_1-0.0-py3-none-any.whl", False),
+        ("my_tool_extra-1.0.0-py3-none-any.whl", False),
+        ("my-tool-1.0.0-linux.tar.gz", False),
+        ("my_tool-1.0.0.4.tar.gz", False),
+        ("my_tool-1.0.0.zip", False),
+    ],
+)
+def test_a_file_belongs_to_the_project_only_with_its_exact_version(name, expected):
+    assert (name in finalize.distributions("my-tool", "1.0.0", {name: "a"})) is expected
+
+
 def test_a_run_without_a_wheel_of_the_project_is_refused_before_pypi_is_read():
     with pytest.raises(finalize.Refused, match="pypi_mismatch: this run has no wheel"):
         finalize.check_pypi("x", "1.0.0", {"x-1.0.0.tar.gz": "a", "x-1.0.1-py3-none-any.whl": "b"})
