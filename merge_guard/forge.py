@@ -119,6 +119,15 @@ class Forge(Protocol):
         """
         ...
 
+    def base_changed_at(self, number: int) -> str | None:
+        """When the pull request last got another base branch, or None for never.
+
+        The time is the forge's own, like ``submitted_at``. An automatic change
+        counts too. The engine asks only when an approval would count. A list
+        that is not proven complete, or that has an unusable entry, is refused.
+        """
+        ...
+
     def request(self, path: str) -> Any:
         """A repository-relative read: collaborator permission, and the issue a close names."""
         ...

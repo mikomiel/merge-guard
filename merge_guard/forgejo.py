@@ -65,6 +65,8 @@ STATUS_EVENTS = frozenset({"push", "pull_request", "release"})
 #: through, and the engine refuses it as ``unknown_review_state``.
 REVIEW_STATES = {"APPROVED": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED",
                  "COMMENT": "COMMENTED", "PENDING": "PENDING"}
+#: The timeline entry of a changed base branch, also when Forgejo changed it.
+BASE_CHANGE_TYPES = frozenset({"change_target_branch"})
 #: A plain-HTTP URL sends the token in clear text, so it is accepted only for a
 #: forge on this machine, and its requests never go through a proxy.
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -397,6 +399,20 @@ class Forgejo:
         itself still gets a refusal, never an unedited review.
         """
         raise ApiError("review_edit_state_unusable")
+
+    def base_changed_at(self, number: int) -> str | None:
+        """From the timeline, read in one response.
+
+        Forgejo drops the review comments of a page after it cut the page, and
+        ``X-Total-Count`` is then the length of that page, so pages cannot prove
+        the list complete. A request that names no page gets the whole list.
+        """
+        headers, entries = self._send("GET", self._repo(f"issues/{number}/timeline"))
+        if not isinstance(entries, list):
+            raise ApiError("forgejo_page_unreadable")
+        if _count(headers.get("x-total-count")) != len(entries):
+            raise ApiError("forgejo_pagination_incomplete")
+        return mg.newest_base_change(entries, "type", BASE_CHANGE_TYPES)
 
     def request(self, path: str) -> Any:
         """A repository-relative read; the engine reads collaborator permission."""
