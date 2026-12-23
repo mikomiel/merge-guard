@@ -53,6 +53,12 @@ attached. A build matrix therefore puts the platform into the file name, not onl
 the artifact name. Name the job in `needs` of `finalize`: without that, the
 release can become public before the files exist. Images stay in the registry.
 
+With `pypi-project`, PyPI must already serve exactly the files of that project from this
+run: every wheel, and the sdist if the run has one. A missing wheel, one more file or
+other bytes stop the release with `pypi_mismatch`. `release-python` builds one wheel and
+one sdist. For a wheel for each platform, or for a release without an sdist, build the
+wheels in a job of your own and upload them as `release-*` artifacts.
+
 `release-python` uploads its artifact before it installs the wheel, so the installed
 code cannot change the files. The artifact therefore also exists when that check fails.
 Every job that publishes the files must name the `python` job in `needs`, directly or
