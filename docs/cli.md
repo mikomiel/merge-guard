@@ -336,9 +336,12 @@ for at most three pull requests in one run.
 | --- | --- |
 | `reason` | What a `merge` run would report: the first blocker, or `eligible` or `eligible_dependency_update` |
 | `blockers` | Every blocker that is visible now, each code once. The fields of [a failed request](#detail-of-a-failed-request) and `mergeability` are added as in a `merge` decision |
+| `checks` | With `required_check_run_missing`, `required_check_not_success` and `additional_check_not_green`: the names of the checks that block, each name once |
+| `state` of a check | With `required_check_not_success` and `additional_check_not_green`: `failed` when one of these runs ended in `failure`, `timed_out` or `startup_failure`. Else `unfinished` when one has not finished. Else `not_passed`: they ended without success. A blocker that would be `unfinished` has no `state` when a check of the head failed, because a job that waits for a failed job can stay unfinished |
 | `cause`, `next_action` | The texts of [the reason table](reasons.md), their only source. Both are `null` when an installation has no copy of `docs/reasons.md`, which is not in the release manifest, or when the table cannot be read. Nothing else changes then |
 
-`--text` prints the same answer as a short text for a person.
+`--text` prints the same answer as a short text for a person. In a name of a check, it
+writes a character that is not printable as an escape, for example `\n`.
 
 - One cause can give several codes. A branch behind its base can give `refs_changed`,
   `mergeability_not_clean` and `head_is_behind_base`.

@@ -10,7 +10,7 @@ example `merge_error` and `merge_unproven`.
 | Place | What you see |
 | --- | --- |
 | Status | The description of the `review` status, and `result.heads` of a `status` or `review` run |
-| Decision | `reason` of a pull request in the output of a `merge` or `batch` run, and each blocker of `explain`, which gives the word after `pull_not_ready: ` in `state`. A review verdict other than success is also the reason there |
+| Decision | `reason` of a pull request in the output of a `merge` or `batch` run, and each blocker of `explain`, which gives in `state` the word after `pull_not_ready: ` or after the code of a check. A review verdict other than success is also the reason there |
 | Refusal | `merge_guard_refused: <code>` on stderr, and `error` in the JSON output. Exit 1 is a failed operation, exit 2 is an unusable input |
 
 A refusal of a failed request has a second line, `merge_guard_detail:`, with the
@@ -55,7 +55,13 @@ A status `success` is not in this table.
 | `mergeability_not_clean` | Decision | The forge does not report the pull request as cleanly mergeable: a conflict, a branch behind its base, branch protection, or no answer yet | Resolve conflicts, update the branch or satisfy the protection rule. If the forge had no answer yet, run again. The decision names the state: see [a pull request that is not clean](cli.md#a-pull-request-that-is-not-clean) |
 | `required_check_run_missing` | Decision | A required check has no run for this head | Check that the name is the job name. Then close and reopen the pull request. See [troubleshooting](troubleshooting.md#the-pull-request-is-blocked-and-a-required-check-never-ran) |
 | `required_check_not_success` | Decision | A run of a required check is not a completed success. Each job with that name must pass, in each workflow | Wait, or fix and re-run the failed job. See [check runs with one name](cli.md#check-runs-with-one-name) |
+| `required_check_not_success: failed` | `state` in `explain` | A run of a required check failed | Open the failed job, fix the cause, then push or re-run the job |
+| `required_check_not_success: unfinished` | `state` in `explain` | A run of a required check has not finished, and no check of this head failed | Wait for it to finish, then run `explain` again |
+| `required_check_not_success: not_passed` | `state` in `explain` | A run of a required check ended without success, for example cancelled or skipped | Re-run the check. If it is always skipped, correct the job or `required_checks` |
 | `additional_check_not_green` | Decision | Another check run is unfinished or failed | Wait for it, or fix it |
+| `additional_check_not_green: failed` | `state` in `explain` | Another check run failed | Open the failed job, fix the cause, then push or re-run the job |
+| `additional_check_not_green: unfinished` | `state` in `explain` | Another check run has not finished, and no check of this head failed | Wait for it to finish, then run `explain` again |
+| `additional_check_not_green: not_passed` | `state` in `explain` | Another check run ended without success, for example cancelled or waiting for an action | Re-run the check, or do the action that it asks for |
 | `review_status_not_success` | Decision | The head has no successful gate status | Run the review workflow and read its verdict |
 | `untrusted_review_status` | Decision | The newest gate status was not written by GitHub Actions, or on Forgejo by the account of the token | Run the review workflow again. Find out what else writes that status |
 | `additional_status_not_green` | Decision | Another commit status is not `success` | Wait for that system, or fix the failure |
