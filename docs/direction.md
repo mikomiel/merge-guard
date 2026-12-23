@@ -22,6 +22,12 @@ here changes it.
 - **Batch preview**: the read-only command `batch` shows which pull requests could
   land together: [cli.md](cli.md#the-batch-preview). Functions that prove the combined
   tree exist, but no command uses them yet: [design/batch.md](design/batch.md).
+- **Help for one pull request and one repository**: `explain` says why a pull request
+  does not merge, with the checks that block it, and `doctor` says what is wrong in
+  the setup of a repository. Both only read:
+  [cli.md](cli.md#why-a-pull-request-does-not-merge).
+- **Two merge methods**: the policy selects a squash or a merge commit for the whole
+  repository: [cli.md](cli.md#the-merge-commit).
 - **Two forges**: one engine behind a forge port, with a GitHub adapter and a
   Forgejo adapter
   ([#34](https://github.com/mikomiel/merge-guard/issues/34)). The command line
@@ -29,15 +35,12 @@ here changes it.
 
 ## Planned
 
-- **One CI evidence rule**, with its reason codes and tests. It is the first part
-  of the merge executor import
-  ([#99](https://github.com/mikomiel/merge-guard/issues/99)).
-- **Command line help for one pull request**: why it does not merge, and what is
-  wrong in the setup of its repository
-  ([#101](https://github.com/mikomiel/merge-guard/issues/101)).
+- **The merge executor**: all of it moves here in small steps, after its source is
+  stable. CI evidence with its reason codes and tests comes first, and the queue and
+  merging come last ([#99](https://github.com/mikomiel/merge-guard/issues/99)).
 - **Landing a batch**: whether a later mode merges several pull requests in one step
-  is not decided. It needs a trial first
-  ([#102](https://github.com/mikomiel/merge-guard/issues/102)).
+  is not decided. A trial comes first, and only when the preview shows that batches
+  save enough ([#102](https://github.com/mikomiel/merge-guard/issues/102)).
 
 ## Target layers
 
