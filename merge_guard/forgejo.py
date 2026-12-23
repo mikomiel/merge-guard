@@ -631,12 +631,14 @@ class Forgejo:
     def merge(self, number: int, sha: str, title: str, message: str) -> None:
         """Merge exactly ``sha``: Forgejo refuses a moved head (``head_commit_id``).
 
-        The title and the message are not sent: Forgejo writes its own text.
+        The title and the message are not sent: Forgejo writes its own title and no body.
         """
-        if not self.apply or type(number) is not int or not mg.valid_sha(sha):
+        method = self.policy.merge_method
+        if (not self.apply or type(number) is not int or not mg.valid_sha(sha)
+                or method not in mg.MERGE_METHODS):
             raise ApiError("merge_write_refused")
         self._send("POST", self._repo(f"pulls/{number}/merge"),
-                   {"Do": "squash", "head_commit_id": sha})
+                   {"Do": method, "head_commit_id": sha})
         try:
             after = self.pull(number)
         except ApiError as exc:

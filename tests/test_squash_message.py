@@ -1,4 +1,4 @@
-"""The gate writes the squash commit from the title and the description it decided on."""
+"""The gate writes its commit from the title and the description it decided on."""
 
 from __future__ import annotations
 
@@ -7,11 +7,13 @@ import subprocess
 from dataclasses import replace
 
 import pytest
+from forge_replay import FORGEJO_TOKEN, FORGEJO_URL
 from test_isolation import THIRD, Several
 from test_merge_report import Merging, merged_pull, not_merged
+from test_reviewed_head_engine import Edits, record, strict
 from test_runner import HEAD, MERGE, OTHER, TITLE, policy, pull
 
-from merge_guard import cli
+from merge_guard import cli, forgejo
 from merge_guard import engine as runner
 from merge_guard import policy as mg
 
@@ -78,8 +80,34 @@ def test_the_commit_gets_the_text_of_the_read_that_the_decision_used():
     assert fake.texts == [(f"{TITLE} (#1)", "Decided.")]
 
 
+@pytest.mark.parametrize(("body", "message"), [(None, ""), ("Text.\nCo-authored-by: A", "Text.")])
+@pytest.mark.parametrize(("method", "title"), [
+    ("squash", "fix: a b (#12)"), ("merge", "Merge pull request #12: fix: a b")])
+def test_each_method_has_its_title_and_the_same_message(method, title, body, message):
+    current = {**pull(12), "title": "  fix:\ta\r\n b ", "body": body}
+    assert mg.merge_text(current, replace(policy(), merge_method=method)) == (title, message)
+
+
+def test_a_merge_commit_run_lands_and_prints_the_same_json_as_a_squash(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "trusted_context", lambda policy, mode: True)
+    printed, texts = [], []
+    for method in ("squash", "merge"):
+        fake = Edits([{1: record()}])
+        chosen = replace(strict(), forge="github", merge_method=method)
+        monkeypatch.setattr(cli, "GitHub", lambda policy, apply, fake=fake: fake)
+        monkeypatch.setattr(cli, "read_policy", lambda path, chosen=chosen: chosen)
+        assert cli.main(["merge", "--apply"]) == cli.EXIT_OK
+        printed.append(json.loads(capsys.readouterr().out))
+        texts += fake.texts
+    assert printed[0] == printed[1]
+    assert printed[1]["result"] == [
+        {"number": 1, "head": HEAD, "eligible": True, "merged": True, "reason": "eligible"}]
+    assert texts == [(f"{TITLE} (#1)", ""), (f"Merge pull request #1: {TITLE}", "")]
+
+
+@pytest.mark.parametrize("method", ["squash", "merge"])
 @pytest.mark.parametrize("message", ["Text.\n\nCloses #3", ""])
-def test_the_request_names_the_method_the_head_and_the_text(monkeypatch, message):
+def test_the_request_names_the_method_the_head_and_the_text(monkeypatch, message, method):
     sent = []
 
     def gh(command, input=None, **_):
@@ -87,12 +115,39 @@ def test_the_request_names_the_method_the_head_and_the_text(monkeypatch, message
         return subprocess.CompletedProcess(command, 0, json.dumps({"merged": True, "sha": MERGE}), "")
 
     monkeypatch.setattr(subprocess, "run", gh)
-    api = runner.GitHub(policy(), apply=True)
+    api = runner.GitHub(replace(policy(), merge_method=method), apply=True)
     api.pull = lambda number: merged_pull(number, HEAD)
     api.merge(1, HEAD, "fix: a (#1)", message)
     assert sent == [(["PUT", "repos/o/r/pulls/1/merge"], {
-        "sha": HEAD, "merge_method": "squash", "commit_title": "fix: a (#1)",
+        "sha": HEAD, "merge_method": method, "commit_title": "fix: a (#1)",
         "commit_message": message})]
+
+
+@pytest.mark.parametrize("method", ["squash", "merge"])
+def test_forgejo_gets_the_method_and_the_head_and_no_text(method):
+    chosen = replace(policy(), forge="forgejo", merge_method=method)
+    api = forgejo.Forgejo(chosen, FORGEJO_URL, FORGEJO_TOKEN, apply=True)
+    sent = []
+    api._send = lambda *request: sent.append(request)
+    api.pull = lambda number: merged_pull(number, HEAD)
+    api.merge(1, HEAD, "fix: a (#1)", "Text.")
+    assert sent == [("POST", f"{FORGEJO_URL}/api/v1/repos/o/r/pulls/1/merge",
+                     {"Do": method, "head_commit_id": HEAD})]
+
+
+@pytest.mark.parametrize("method", ["rebase", "", None])
+def test_an_adapter_with_an_unknown_method_makes_no_request(monkeypatch, method):
+    def request(*_, **__):
+        raise AssertionError("a request was made")
+
+    monkeypatch.setattr(subprocess, "run", request)
+    unknown = replace(policy(), merge_method=method)
+    other = forgejo.Forgejo(replace(unknown, forge="forgejo"), FORGEJO_URL, FORGEJO_TOKEN,
+                            apply=True)
+    other._send = request
+    for api in (runner.GitHub(unknown, apply=True), other):
+        with pytest.raises(runner.ApiError, match="merge_write_refused"):
+            api.merge(1, HEAD, "title", "")
 
 
 def test_a_text_that_github_refuses_stops_no_other_merge_and_is_never_printed(

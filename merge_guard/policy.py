@@ -30,6 +30,8 @@ DEPENDENCY_MANIFESTS = frozenset({
 SEVERITY = {"success": 0, "pending": 1, "failure": 2}
 #: The forges a policy can name. There is no default: see :func:`require_forge`.
 FORGES = ("github", "forgejo")
+#: How the gate merges. Both forge APIs take these words.
+MERGE_METHODS = ("squash", "merge")
 #: The creator the gate trusts for its own status, as (login, type). On GitHub
 #: it is the identity that a workflow using the repository token writes as. A
 #: Forgejo adapter reports a status written by its own account this way.
@@ -96,13 +98,14 @@ class Policy:
     require_reviewed_head: bool = False
     request_sender_id: int | None = None
     require_app_approval: bool = False
+    merge_method: str = "squash"
 
 
 #: Every field the schema accepts. An unknown field is a refusal, not a warning:
 #: a typo would otherwise silently change which rule runs. ``docs/cli.md`` owns
 #: the prose and ``tests/test_contract.py`` pins these sets against it.
 KNOWN_FIELDS: dict[str, frozenset[str]] = {
-    "repository": frozenset({"name", "base_branch", "forge"}),
+    "repository": frozenset({"name", "base_branch", "forge", "merge_method"}),
     "review": frozenset({
         "reviewer_id", "reviewer_login", "reviewer_type", "required_checks",
         "gate_context", "review_workflow", "merge_workflow", "carry_unchanged_diff",
@@ -125,6 +128,7 @@ def load_policy(data: Any) -> Policy:
         repository = repo["name"]
         base_branch = repo["base_branch"]
         forge = repo.get("forge")
+        merge_method = repo.get("merge_method", "squash")
         reviewer_id = review["reviewer_id"]
         reviewer_login = review["reviewer_login"]
         reviewer_type = review.get("reviewer_type", "Bot")
@@ -171,6 +175,10 @@ def load_policy(data: Any) -> Policy:
         # switch stops trusting, and the key is true when absent. Retired with
         # the key (docs/design/reviewed-head.md, "Carry and refresh").
         raise Unusable("policy_reviewed_head_requires_carry_off")
+    if merge_method not in MERGE_METHODS:
+        raise Unusable("policy_merge_method_invalid")
+    if merge_method == "merge" and carry:
+        raise Unusable("policy_merge_method_requires_carry_off")
     if forge is not None and forge not in FORGES:
         raise Unusable("policy_forge_invalid")
     app_only = review.get("require_app_approval", False)
@@ -190,7 +198,8 @@ def load_policy(data: Any) -> Policy:
             raise Unusable("policy_request_requires_strict_github")
     return Policy(repository, base_branch, reviewer_id, reviewer_login, reviewer_type,
                   tuple(checks), gate, tuple(ordinary), exemption,
-                  review_workflow, merge_workflow, carry, forge, reviewed_head, sender, app_only)
+                  review_workflow, merge_workflow, carry, forge, reviewed_head, sender, app_only,
+                  merge_method)
 
 
 def require_forge(policy: Policy, named: str | None = None) -> Policy:
@@ -213,6 +222,9 @@ def require_forge(policy: Policy, named: str | None = None) -> Policy:
     forge = policy.forge or named
     if policy.require_reviewed_head and forge == "forgejo":
         raise Unusable("policy_reviewed_head_forge_unsupported")
+    # A merge commit on GitHub needs the reviewed-head rule, so it waits for the forge too.
+    if policy.merge_method == "merge" and forge == "github" and not policy.require_reviewed_head:
+        raise Unusable("policy_merge_method_requires_reviewed_head")
     return replace(policy, forge=forge)
 
 
@@ -848,6 +860,14 @@ def squash_message(pr: dict[str, Any]) -> tuple[str, str]:
     message = "\n".join(line for line in lines if not _CO_AUTHOR.match(line))
     return (f"{' '.join(title.split())} (#{pr['number']})",
             _LEADING_BLANK_LINES.sub("", message).rstrip())
+
+
+def merge_text(pr: dict[str, Any], policy: Policy) -> tuple[str, str]:
+    """The title and the message of the commit that the policy's method writes."""
+    title, message = squash_message(pr)  # also refuses an unusable text
+    if policy.merge_method == "merge":
+        title = f"Merge pull request #{pr['number']}: {' '.join(pr['title'].split())}"
+    return title, message
 
 
 def same_refs(before: Any, after: Any, policy: Policy) -> bool:

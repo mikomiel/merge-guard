@@ -107,7 +107,8 @@ Wrong command-line arguments print the usage on stderr and no object, exit 2.
 - `status` and `review` return `result.heads`: a map from head SHA to a
   `[state, reason]` pair.
 - `merge` returns a list of `{number, head, eligible, merged, reason?, merge_error?, merge_unproven?, error_class?, http_status?, mergeability?, issues_closed?, issues_unclosed?, issues_unread?}`.
-  [The squash commit](#the-squash-commit) says what the merge writes.
+  [The squash commit](#the-squash-commit) and [The merge commit](#the-merge-commit) say
+  what the merge writes.
   Explicit requests never issue separate writes to close issues. In queue mode,
   after a proven merge the engine asks the forge which issues the pull request
   closes (`closingIssuesReferences`, the forge's own parse of the body) and closes
@@ -204,8 +205,9 @@ from an older head, and with lists over 100 entries.
 
 ## The squash commit
 
-On GitHub, `merge` writes the text of the commit itself. Your repository settings for
-the default squash message have no effect on it.
+`merge` squashes unless the policy asks for [a merge commit](#the-merge-commit). On
+GitHub, it writes the text of the commit itself. Your repository settings for the default
+squash message have no effect on it.
 
 - The title is the title of the pull request on one line, and its number: `fix: a typo (#12)`.
 - The message is the description of the pull request, with LF line ends, without blank
@@ -223,6 +225,33 @@ the default squash message have no effect on it.
 
 [Explicit requests](trusted-relay.md#explicit-requests) get the same text. The proof
 after a merge covers the head, the base branch and the merge commit, not the text.
+
+## The merge commit
+
+With `[repository] merge_method = "merge"`, `merge` makes a merge commit. The policy must
+then set `carry_unchanged_diff = false`, and on GitHub also `require_reviewed_head = true`.
+The repository and each ruleset for the base branch must allow merge commits, which a
+required linear history does not.
+
+On GitHub, the gate writes the text:
+
+- The title is `Merge pull request #12: <the title of the pull request on one line>`.
+- The message is the same as [for a squash](#the-squash-commit).
+
+On Forgejo, the gate sends no text: Forgejo writes its own title and no body.
+
+The base branch gets more than the change:
+
+- Every commit of the branch lands, with its message, author and email.
+- `sensitive_paths` looks only at the net change. A file that the branch adds and later
+  removes is in the history.
+- GitHub marks another pull request as merged when its commits
+  [become reachable](https://docs.github.com/en/pull-requests/reference/pull-request-merges#indirect-merges)
+  from the base branch, also without an approval.
+- A closing keyword in a commit of the branch can close an issue that the output does not
+  name.
+
+If you release with release-please, use `squash`.
 
 ## A merge call that fails
 
@@ -448,6 +477,7 @@ warning: a typo would otherwise silently change which rule runs.
 | `[repository]` | `name` | `OWNER/REPO` this policy governs |
 | | `base_branch` | Branch a merge lands on |
 | | `forge` | The forge this policy governs: `github` or `forgejo`. There is no default: see [The forge](#the-forge) |
+| | `merge_method` | `squash` by default, or `merge` for a merge commit. `merge` requires `carry_unchanged_diff = false`, and on GitHub `require_reviewed_head = true`. See [The merge commit](#the-merge-commit) |
 | `[review]` | `reviewer_id` | Numeric reviewer identity (a login can be renamed; an id cannot) |
 | | `reviewer_login` | Reviewer login, checked together with the id |
 | | `reviewer_type` | Reviewer actor type, `Bot` by default |

@@ -161,7 +161,9 @@ class Forge(Protocol):
         ...
 
     def merge(self, number: int, sha: str, title: str, message: str) -> None:
-        """Squash exactly ``sha`` or raise; ``MergeLanded`` when only the re-read failed.
+        """Merge exactly ``sha`` by the policy's ``merge_method``, or raise.
+
+        ``MergeLanded`` means that only the re-read failed.
 
         ``title`` and ``message`` are the text of the commit. Only GitHub gets them.
         """

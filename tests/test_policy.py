@@ -478,3 +478,39 @@ def test_the_example_policy_loads():
     assert policy.repository == "OWNER/REPO"
     assert policy.dependency_update_exemption is False
     assert policy.carry_unchanged_diff is False
+    assert policy.merge_method == "squash"
+
+
+def test_the_merge_method_is_squash_unless_the_policy_names_another():
+    assert make_policy().merge_method == "squash"
+    assert make_policy(repository={"merge_method": "squash"}) == make_policy()
+
+
+@pytest.mark.parametrize("value", ["rebase", "", 1, True, "MERGE", ["merge"]])
+def test_an_unknown_merge_method_is_refused(value):
+    with pytest.raises(mg.Unusable, match="^policy_merge_method_invalid$"):
+        make_policy(repository={"merge_method": value})
+
+
+@pytest.mark.parametrize("carry", [{}, {"carry_unchanged_diff": True}])
+def test_a_merge_commit_requires_the_carry_off(carry):
+    with pytest.raises(mg.Unusable, match="^policy_merge_method_requires_carry_off$"):
+        make_policy(repository={"merge_method": "merge"}, review=carry)
+
+
+@pytest.mark.parametrize(("in_file", "named"), [("github", None), (None, "github")])
+def test_a_merge_commit_on_github_requires_the_reviewed_head(in_file, named):
+    repository = {"merge_method": "merge", "forge": in_file}
+    review_fields = {"carry_unchanged_diff": False}
+    loose = make_policy(repository=repository, review=review_fields)
+    with pytest.raises(mg.Unusable, match="^policy_merge_method_requires_reviewed_head$"):
+        mg.require_forge(loose, named)
+    strict = make_policy(repository=repository,
+                         review={**review_fields, "require_reviewed_head": True})
+    assert mg.require_forge(strict, named).merge_method == "merge"
+
+
+def test_a_merge_commit_on_forgejo_requires_only_the_carry_off():
+    policy = make_policy(repository={"merge_method": "merge"},
+                         review={"carry_unchanged_diff": False})
+    assert mg.require_forge(policy, "forgejo").merge_method == "merge"
