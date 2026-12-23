@@ -12,7 +12,8 @@ line also reads Forgejo, but does not write there
 
 You need admin rights, squash merging allowed, a CI workflow that runs on
 `pull_request` and the default branch as your base branch. A private repository
-needs a paid GitHub plan for branch protection.
+needs a paid GitHub plan for branch protection. For a merge commit instead of a squash,
+see [`merge_method`](docs/cli.md#policy-schema).
 
 You also need a reviewer: another person, or a GitHub App that submits approving
 reviews. merge-guard does not review. The pull request author never counts as the

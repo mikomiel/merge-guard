@@ -561,7 +561,7 @@ def _merge(api: Forge, decision: dict[str, Any], current: dict[str, Any], policy
     """
     number, head = decision["number"], decision["head"]
     try:
-        api.merge(number, head, *mg.squash_message(current))
+        api.merge(number, head, *mg.merge_text(current, policy))
     except ApiError as exc:
         decision.update(exc.detail)
         landed = (True if isinstance(exc, MergeLanded)
@@ -718,7 +718,7 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
                     break
                 continue
             if request:
-                break  # Only the requested squash. No separate issue writes.
+                break  # Only the requested merge. No separate issue writes.
             closed, refused, unread = close_referenced_issues(api, decision["number"])
             # Present only when there is something to report, so an ordinary merge
             # keeps the envelope the fixture cases and consumers already know.

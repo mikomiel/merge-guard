@@ -36,6 +36,7 @@ release actions, the classifier and your own code.
 
 | Update to | Policy | Review workflow | Relay | Merge workflow |
 | --- | --- | --- | --- | --- |
+| [0.12.0](#from-0110-to-0120) | - | pin only | - | pin only |
 | [0.11.0](#from-0100-to-0110) | - | pin only | - | pin only |
 | [0.10.0](#from-090-to-0100) | - | pin only | - | pin only |
 | [0.9.0](#from-080-to-090) | `[` and `?` in `ordinary` are no wildcards | pin only | add `edited` and the `if` of the job | pin only |
@@ -59,6 +60,18 @@ of your CI jobs.
 
 Each item below says who it concerns, how to check and what to change. Coming from an
 older release, read every section from yours to the new one.
+
+### From 0.11.0 to 0.12.0
+
+No action needed. The gate still squashes.
+
+**New: the gate can make a merge commit.** The key is `[repository] merge_method`
+([the merge commit](cli.md#the-merge-commit)).
+
+- Who: you want `merge_method = "merge"`.
+- Change: raise the pin first, or raise it and add the key in one pull request. An older
+  release refuses the whole policy with `policy_unknown_field`.
+- Go back: remove the key together with the pin.
 
 ### From 0.10.0 to 0.11.0
 
@@ -297,6 +310,7 @@ before it.
 Restore the old pins and workflows in one pull request. The policy depends on the
 release that you return to. A policy with the new `ordinary` forms can stay for each.
 
+- **0.11.0 or older:** remove `merge_method`, also with the value `"squash"`.
 - **0.7.0 or 0.6.0:** change nothing in the policy. GitHub makes the text of the squash
   commit again.
 - **0.5.0:** remove no policy key. It knows each key that 0.6.0 knows.

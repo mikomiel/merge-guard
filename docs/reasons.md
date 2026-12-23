@@ -61,7 +61,7 @@ A status `success` is not in this table.
 | `additional_status_not_green` | Decision | Another commit status is not `success` | Wait for that system, or fix the failure |
 | `configured_reviewer_required_for_automerge` | Decision | Only a maintainer approved. An unattended merge needs the configured reviewer | Request that reviewer's approval, or a person merges |
 | `sensitive_paths` | Decision | A changed path, old or new, is not in `[paths].ordinary` | A person reviews and merges. This is the rule, not a fault |
-| `pull_text_unusable` | Decision | The forge gave no title, or a description that is not text, so the gate cannot write the [squash commit](cli.md#the-squash-commit) | Run again. If it repeats, correct the title, or a person merges |
+| `pull_text_unusable` | Decision | The forge gave no title, or a description that is not text, so the gate cannot write the text of the [squash commit](cli.md#the-squash-commit) or the [merge commit](cli.md#the-merge-commit) | Run again. If it repeats, correct the title, or a person merges |
 | `head_is_behind_base` | Decision | The head does not contain the base commit | Update the branch from the base branch |
 | `comparison_not_ahead`, `comparison_base_mismatch` | Decision | The comparison is not of commits ahead of the current base | Update the branch, then run again |
 | `incomplete_changed_files`, `invalid_changed_file_count`, `invalid_changed_path` | Decision | The list of changed files is incomplete or has an entry that the gate cannot judge | A person reviews and merges, or make the change smaller |
@@ -145,6 +145,9 @@ cannot be read or is not TOML gives the error text in place of the codes
 | `policy_dependency_exemption_invalid`, `policy_carry_unchanged_diff_invalid`, `policy_require_reviewed_head_invalid`, `policy_require_app_approval_invalid` | A switch is not `true` or `false` | Write a TOML boolean |
 | `policy_reviewed_head_requires_carry_off` | `require_reviewed_head` is on and `carry_unchanged_diff` is not `false` | Set `carry_unchanged_diff = false` |
 | `policy_reviewed_head_forge_unsupported` | `require_reviewed_head` is on for Forgejo | Turn it off for that policy |
+| `policy_merge_method_invalid` | `merge_method` is not `"squash"` or `"merge"` | Correct the value, or remove the key |
+| `policy_merge_method_requires_carry_off` | `merge_method` is `"merge"` and `carry_unchanged_diff` is not `false` | Set `carry_unchanged_diff = false` |
+| `policy_merge_method_requires_reviewed_head` | `merge_method` is `"merge"` on GitHub and `require_reviewed_head` is not `true` | Set `require_reviewed_head = true`, or use `"squash"` |
 | `policy_app_approval_requires_github_bot` | `require_app_approval` needs `forge = "github"` and a reviewer App bot of your own | Correct the forge and the reviewer fields |
 | `policy_request_sender_invalid` | `request_sender_id` is not a positive integer, or is the reviewer or GitHub Actions | Use the ID of a separate bot |
 | `policy_request_requires_strict_github` | Explicit requests need stricter settings | See [explicit requests](trusted-relay.md#explicit-requests) |

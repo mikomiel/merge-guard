@@ -303,10 +303,12 @@ class GitHub:
         })
 
     def merge(self, number: int, sha: str, title: str, message: str) -> None:
-        if not self.apply or type(number) is not int or not mg.valid_sha(sha):
+        method = self.policy.merge_method
+        if (not self.apply or type(number) is not int or not mg.valid_sha(sha)
+                or method not in mg.MERGE_METHODS):
             raise ApiError("merge_write_refused")
         result = self.request(f"pulls/{number}/merge", "PUT",
-                              {"sha": sha, "merge_method": "squash",
+                              {"sha": sha, "merge_method": method,
                                # An empty message is sent too: GitHub writes its own
                                # text for one that is left out.
                                "commit_title": title, "commit_message": message})

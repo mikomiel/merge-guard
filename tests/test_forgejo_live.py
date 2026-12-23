@@ -27,7 +27,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -333,6 +333,16 @@ def test_the_adapter_reads_writes_and_merges_on_a_live_forgejo(live, tmp_path):
     merged = api.pull(number)
     assert (merged["merged"], merged["state"], merged["head"]["sha"]) == (True, "closed", head)
     assert api.branch_head("main") != base
+
+
+def test_a_merge_commit_policy_keeps_the_head_as_a_parent_on_a_live_forgejo(live):
+    number, head, base = live.open_pull("merge-commit", "docs/merge-commit.md")
+    chosen = replace(live.policy, merge_method="merge", carry_unchanged_diff=False)
+    writer = forgejo.Forgejo(chosen, live.base, live.token, apply=True)
+    _merge_when_checked(live, writer, number, head)
+    landed = writer.pull(number)["merge_commit_sha"]
+    commit = live.admin.call("GET", f"/repos/{live.repository}/git/commits/{landed}")
+    assert [parent["sha"] for parent in commit["parents"]] == [base, head]
 
 
 def test_a_maintainer_change_request_blocks_on_a_live_forgejo(live):

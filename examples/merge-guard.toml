@@ -9,6 +9,12 @@ base_branch = "main"
 # Add it together with a pin of the release that knows the key: an older
 # release refuses a field it does not know.
 forge = "github"
+# How the gate merges: "squash" (the default) or "merge" for a merge commit.
+# "merge" needs carry_unchanged_diff = false, and on GitHub also
+# require_reviewed_head = true: see "The merge commit" in docs/cli.md.
+# Add it together with a pin of the release that knows the key: an older
+# release refuses a field it does not know.
+merge_method = "squash"
 
 [review]
 # The reviewer identity the gate trusts. The numeric id is required: a login
