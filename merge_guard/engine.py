@@ -58,13 +58,15 @@ def maintainer_ids(api: Forge, reviews: Any, author: str) -> set[int]:
     alphabet = FORGEJO_SAFE_LOGIN if forgejo else SAFE_LOGIN
     granted = FORGEJO_MAINTAINER_PERMISSIONS if forgejo else MAINTAINER_PERMISSIONS
     ids: set[int] = set()
-    seen: set[Any] = set()
+    seen: set[int] = set()
     for item in reviews:
         if not isinstance(item, dict):
             raise ApiError("review_unusable")
         user = item.get("user")
         if not isinstance(user, dict):
             raise mg.Unusable("review_user_unusable")
+        if not isinstance(item.get("state"), str):
+            raise mg.Unusable("unknown_review_state")
         login = user.get("login")
         if (user.get("type") != "User" or login == author
                 or item.get("state") not in mg.DECISIVE):
@@ -74,14 +76,17 @@ def maintainer_ids(api: Forge, reviews: Any, author: str) -> set[int]:
                 # On Forgejo, a leading "." or a ".." could name another path.
                 or (forgejo and (login.startswith(".") or ".." in login))):
             raise ApiError("maintainer_identity_unusable")
-        if user.get("id") in seen:
+        if type(user.get("id")) is not int:
+            raise mg.Unusable("invalid_review_identity")
+        if user["id"] in seen:
             continue
-        seen.add(user.get("id"))
+        seen.add(user["id"])
         permission = api.request(f"collaborators/{login}/permission")
-        if (not isinstance(permission, dict)
-                or (permission.get("user") or {}).get("id") != user.get("id")):
+        named = permission.get("user") if isinstance(permission, dict) else None
+        if (not isinstance(named, dict) or named.get("id") != user["id"]
+                or not isinstance(permission.get("permission"), str)):
             raise ApiError("maintainer_permission_unproven")
-        if permission.get("permission") in granted:
+        if permission["permission"] in granted:
             ids.add(user["id"])
     return ids
 
@@ -312,11 +317,12 @@ def collect_reviews(api: Forge, known_heads: set[str] | Counter[str], policy: mg
     listing = api.pulls()
     if not isinstance(listing, list):
         raise ApiError(f"{forge}_pull_listing_unusable")
-    for entry in listing:
-        head = (entry.get("head") or {}).get("sha") if isinstance(entry, dict) else None
-        if not mg.valid_sha(head):
-            raise ApiError(f"{forge}_pull_listing_head_unusable")
-        known_heads.update([head])
+    listed = [entry.get("head") if isinstance(entry, dict) else None for entry in listing]
+    usable = [head["sha"] for head in listed
+              if isinstance(head, dict) and mg.valid_sha(head.get("sha"))]
+    known_heads.update(usable)
+    if len(usable) != len(listing):
+        raise ApiError(f"{forge}_pull_listing_head_unusable")
     # The adapters read every page first, so this is the order of the whole list.
     listing = sorted(listing, key=lambda entry: (
         entry["number"] if type(entry.get("number")) is int else float("inf")))

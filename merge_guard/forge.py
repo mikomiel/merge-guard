@@ -149,7 +149,10 @@ class Forge(Protocol):
         ...
 
     def branch_head(self, branch: str) -> str:
-        """The commit the branch points at now, or ``""`` when unreadable."""
+        """The commit the branch points at now.
+
+        An answer that names no commit raises ``ApiError("invalid_head")``.
+        """
         ...
 
     def publish(self, sha: str, state: str, description: str) -> None:

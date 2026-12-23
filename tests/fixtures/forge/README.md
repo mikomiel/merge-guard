@@ -112,8 +112,9 @@ For GitHub the adapter calls `gh api`. A replay answers the command
 with the body on standard output, and exits 0 for a 2xx status. For any other
 status it exits 1 and ends its error line with the status, for example
 `gh: recorded (HTTP 409)`. For the list of open pull requests the command ends
-with `--jq <filter>`, which keeps only the number and the head of each entry. A
-replay may ignore it.
+with `--include --jq <filter>`: the status line and the headers come before the
+body, and the filter keeps only the number and the head of each entry. A replay
+may ignore both.
 
 ## Replaying a case
 

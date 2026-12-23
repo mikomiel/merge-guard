@@ -71,7 +71,7 @@ These appear as a decision, a refusal with exit 1, or inside
 | `github_transport_unavailable`, `forgejo_transport_unavailable` | The request did not run or got no answer: `gh` is missing, a timeout, or on Forgejo a network error | Run again. Check the network and the status of the forge |
 | `github_api_failed`, `forgejo_api_failed` | The forge answered with an error or with more than 4 MiB. On GitHub also a failed `gh` call, for example without a network | Check the permissions of the workflow or token and the rate limit, then run again |
 | `forge_read_time_exhausted` | Not read, because earlier reads of this run used up the time to wait for an answer | Run again when the forge answers |
-| `github_response_unreadable`, `forgejo_response_unreadable` | The answer is not JSON | Run again |
+| `github_response_unreadable`, `forgejo_response_unreadable` | The answer cannot be read as JSON. On GitHub it must also be UTF-8 | Run again |
 | `github_check_runs_total_changed`, `github_check_runs_incomplete`, `forgejo_page_total_changed`, `forgejo_page_item_repeated`, `forgejo_pagination_incomplete` | A list changed, or was not complete, while the gate read it | Run again when the checks are quiet |
 | `github_pagination_exhausted`, `forgejo_pagination_exhausted` | A list is longer than the gate reads | Close old pull requests, or a person merges this one |
 | `github_page_unreadable`, `github_check_runs_unreadable`, `github_check_runs_total_unusable`, `github_status_unusable`, `forgejo_page_unreadable`, `forgejo_page_total_unusable`, `forgejo_status_unusable`, `forgejo_review_unusable`, `forgejo_run_unusable`, `forgejo_job_unusable`, `forgejo_compare_unusable`, `forgejo_settings_unusable`, `forgejo_identity_unusable` | The answer of the forge does not have the expected shape | Run again. If it repeats, report a bug with the code |
@@ -82,7 +82,7 @@ These appear as a decision, a refusal with exit 1, or inside
 | `invalid_check_run`, `invalid_check_snapshot`, `invalid_commit_status`, `check_head_mismatch` | A check or status record cannot be used | Run again. If it repeats, report a bug with the code |
 | `invalid_review_snapshot`, `invalid_maintainer_set`, `invalid_carried_set`, `invalid_pull_snapshot`, `invalid_pull_scope` | The verdict functions got input that they cannot use | From the action, report a bug. From your own code, check the arguments |
 | `maintainer_identity_unusable` | A reviewer's login cannot be used in an API path | A person merges that pull request |
-| `maintainer_permission_unproven` | The permission answer does not name the same user | Run again |
+| `maintainer_permission_unproven` | The permission answer does not name the same user, or names no permission | Run again |
 | `forgejo_review_list_incomplete` | Forgejo counts a review that it does not return, usually a pending one of another account | Ask the author of the pending review to submit or delete it. See [the Forgejo limits](cli.md#forgejo) |
 | `forgejo_files_head_mismatch` | Forgejo has not yet listed the files of the new head | Run again |
 | `review_edit_state_unusable` | The body and edit time of the reviews could not be read | Run again. If it repeats, check that the token has `pull-requests: read`. See [troubleshooting](troubleshooting.md#a-run-fails-with-review_edit_state_unusable) |
