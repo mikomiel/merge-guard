@@ -181,6 +181,11 @@ one alone, against the base branch as it is now, so several can have `eligible: 
 `merge --apply` takes the first of them. That moves the base branch, so the next run
 decides the others again.
 
+With `--apply`, the run reads an eligible pull request once more, directly before the
+merge call. When its head, its base branch, its open state or its draft state changed
+after the decision, it gets `eligible: false` with the reason `refs_changed`, and the run
+tries the next one. A dry run does not make this read.
+
 On GitHub, a pull request that waits for its first review costs about three requests, and
 one whose review verdict is a success costs about twelve. Two of them read the
 [base changes](trusted-relay.md#what-an-approval-proves). In a `review` run that is one
@@ -208,7 +213,7 @@ the default squash message have no effect on it.
 - The text comes from the read that the decision used. A later edit has no effect.
 
 [Explicit requests](trusted-relay.md#explicit-requests) get the same text. The proof
-after a merge covers the head and the merge commit, not the text.
+after a merge covers the head, the base branch and the merge commit, not the text.
 
 ## A merge call that fails
 
@@ -216,12 +221,15 @@ When the forge confirmed the merge and only the read after it failed, the merge
 landed, and the run reports it. After any other error of the merge call the engine
 reads the pull request again:
 
-- It is merged at the expected head: the merge landed, and the run reports it with
-  `merged: true` and `merge_error`, and exits 0. This also holds for an explicit request.
+- It is merged at the expected head into the base branch: the merge landed, and the run
+  reports it with `merged: true` and `merge_error`, and exits 0. This also holds for an
+  explicit request.
 - The forge refused the call (an HTTP 4xx status other than 408) and the pull request
   is not merged: the error code is the `reason`, and the run tries the next one.
 - Anything else, such as a lost answer or a server error, proves nothing: the merge
-  can still land and move the base, so the run stops.
+  can still land and move the base, so the run stops. A merge into another branch than
+  the base branch is reported in this way too: `merge_postcondition_unproven` with
+  `merged: false` and `merge_unproven`.
 
 A run in which no merge is known to have landed exits 1 with the first error.
 
@@ -727,12 +735,19 @@ as follows:
   read](#a-pull-request-that-cannot-be-read).
 - **Base changes.** The adapter reads them from the timeline of the pull request
   (`issues/<number>/timeline`, type `change_target_branch`), which needs the scope
-  `read:issue`. It asks for the list without a page, because Forgejo then returns the
-  whole list, and the count of a page is only the length of that page. This was
-  checked on Forgejo 17.0.1. Forgejo gives the time when a review was started, so a
-  review that was started before the base change does not count, even when it was
-  submitted after it: approve again. When the list does not hold its count, is over 4 MiB or
-  cannot be read, the pull request is [a pull request that cannot be
+  `read:issue`. It first asks for the list without a page. Forgejo 17 then returns
+  the whole list; this was checked on Forgejo 17.0.1. The source of Forgejo 18.0,
+  which was not released when this was written, always returns pages
+  ([#13960](https://codeberg.org/forgejo/forgejo/pulls/13960)) and counts the whole
+  list ([#15352](https://codeberg.org/forgejo/forgejo/pulls/15352)). When the count
+  is larger than the first answer, the adapter reads the list in pages, as
+  described under **Lists**, and they must hold that count. It reads at most 10 pages, so
+  a longer timeline is refused. An entry that is deleted while the pages are read can
+  hide another one when a new entry replaces it in the count. This is tested with
+  synthetic responses only, not on Forgejo 18.0. Forgejo gives the time when a review
+  was started, so a review that was started before the base change does not count, even
+  when it was submitted after it: approve again. When the list does not hold its count,
+  is over 4 MiB or cannot be read, the pull request is [a pull request that cannot be
   read](#a-pull-request-that-cannot-be-read).
 - **Maintainers.** The rules for a maintainer's review are the same. Forgejo
   reports a maintainer's permission as `write`, `admin` or `owner`. A Forgejo
@@ -745,7 +760,7 @@ as follows:
 - **Merge.** The adapter merges with `head_commit_id` set to the head that the
   gate read, so Forgejo refuses the merge when the head moved. The adapter then
   reads the pull request again and refuses with `merge_postcondition_unproven`
-  unless it is merged at that head.
+  unless it is merged at that head into the base branch.
 - **Changed files.** Forgejo computes the changed files of a pull request at
   `refs/pull/<number>/head`, and it moves that ref to the head branch in the
   background. Each file names the commit of its list (`contents_url` ends with
