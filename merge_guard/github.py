@@ -291,6 +291,7 @@ class GitHub:
             raise MergeLanded("merge_postcondition_unproven")
         if (after.get("merged") is not True or after.get("state") != "closed"
                 or (after.get("head") or {}).get("sha") != sha
+                or (after.get("base") or {}).get("ref") != self.policy.base_branch
                 or after.get("merge_commit_sha") != result["sha"]):
             raise ApiError("merge_postcondition_unproven")
 
