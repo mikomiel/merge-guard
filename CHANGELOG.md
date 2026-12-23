@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/mikomiel/merge-guard/compare/v0.9.0...v0.10.0) (2026-12-23)
+
+
+### Features
+
+* **release:** accept a wheel for each platform on PyPI ([#151](https://github.com/mikomiel/merge-guard/issues/151)) ([993ac53](https://github.com/mikomiel/merge-guard/commit/993ac531f8c763ddd0659d9c0b8ae88a03fb5be8))
+
 ## [0.9.0](https://github.com/mikomiel/merge-guard/compare/v0.8.0...v0.9.0) (2026-12-23)
 
 
