@@ -10,7 +10,7 @@ from __future__ import annotations
 import base64
 import re
 from collections.abc import Callable, Iterator
-from functools import cached_property
+from functools import cached_property, partial
 from typing import Any
 from urllib.parse import quote
 
@@ -21,6 +21,8 @@ from .github import GitHub
 
 #: A code, and the names of the settings that it is about.
 Problem = tuple[str, list[str]]
+#: What an answer that cannot be used raises.
+_UNUSABLE = (ApiError, AttributeError, KeyError, TypeError, ValueError)
 #: The action itself, not one of its other actions or a reusable workflow.
 _PIN = re.compile(r"""^\s*(?:-\s+)?uses:\s*["']?mikomiel/merge-guard@([^\s"'#]+)""", re.MULTILINE | re.IGNORECASE)
 #: The one code that says that an answer was read and still proves nothing.
@@ -84,6 +86,36 @@ class _Setup:
         """What the active rulesets require of the checks."""
         return [rule["parameters"] for rule in self.active_rules if rule["type"] == "required_status_checks"]
 
+    @property
+    def classic_level(self) -> str:
+        """For whom the classic rule requires its checks. "off": it requires no check."""
+        level = self.branch["protection"]["required_status_checks"]["enforcement_level"]
+        if level not in ("everyone", "non_admins", "off"):
+            raise ApiError("setup_answer_unusable")
+        return level
+
+    def gives(self, rule: dict[str, Any]) -> set[Any]:
+        """What the gate needs and this rule of a ruleset requires: the type of a block, "strict",
+        or ("check", name) for each check from GitHub Actions."""
+        if rule["type"] in ("non_fast_forward", "deletion"):
+            return {rule["type"]}
+        if rule["type"] != "required_status_checks":
+            return set()
+        checks = rule["parameters"]
+        # Without a check, GitHub has nothing to run on an up-to-date branch.
+        strict = checks["strict_required_status_checks_policy"] is True and checks["required_status_checks"]
+        return {("check", check["context"]) for check in checks["required_status_checks"]
+                if check.get("integration_id") == mg.ACTIONS_APP_ID and check["context"] in self.needed
+                } | ({"strict"} if strict else set())
+
+
+def _ruleset(rule: dict[str, Any]) -> int:
+    """The number of the ruleset that a rule belongs to."""
+    number = rule["ruleset_id"]
+    if type(number) is not int:
+        raise ApiError("setup_answer_unusable")
+    return number
+
 
 def _reviewer(setup: _Setup) -> Iterator[Problem]:
     account = setup.api.call(f"user/{setup.policy.reviewer_id}")
@@ -99,11 +131,19 @@ def _repository(setup: _Setup) -> Iterator[Problem]:
 
 
 def _squash_merge(setup: _Setup) -> Iterator[Problem]:
-    allowed = setup.repo["allow_squash_merge"]
+    allowed = setup.repo.get("allow_squash_merge")
+    if allowed is False:
+        yield "setup_squash_not_allowed", [setup.policy.repository]
+    for rule in setup.active_rules:
+        if rule["type"] == "pull_request":
+            methods = rule["parameters"]["allowed_merge_methods"]
+            if not isinstance(methods, list) or not methods:
+                raise ApiError("setup_answer_unusable")
+            if "squash" not in methods:
+                yield "setup_ruleset_blocks_squash", [str(_ruleset(rule))]
+    # Last, because GitHub hides this setting from most tokens, and the rules from none.
     if type(allowed) is not bool:
         raise ApiError("setup_answer_unusable")
-    if not allowed:
-        yield "setup_squash_not_allowed", [setup.policy.repository]
 
 
 def _base_branch(setup: _Setup) -> Iterator[Problem]:
@@ -142,21 +182,72 @@ def _strict(setup: _Setup) -> Iterator[Problem]:
 
 def _protection(setup: _Setup) -> Iterator[Problem]:
     branch = setup.policy.base_branch
-    ruled = {check["context"] for rule in setup.rules for check in rule["required_status_checks"]
-             if check.get("integration_id") == mg.ACTIONS_APP_ID}
-    strict = any(rule["strict_required_status_checks_policy"] is True for rule in setup.rules)
+    given = set().union(*map(setup.gives, setup.active_rules))
     # The classic rule matters to administrators only where no ruleset requires the same.
-    if setup.classic and not (strict and ruled.issuperset(setup.needed)):
-        level = setup.branch["protection"]["required_status_checks"]["enforcement_level"]
-        if level == "non_admins":
-            yield "setup_admins_can_bypass", [branch]
-        elif level not in ("everyone", "off"):  # "off": the classic rule requires no check.
-            raise ApiError("setup_answer_unusable")
-    blocked = {rule["type"] for rule in setup.active_rules}
-    if "non_fast_forward" not in blocked and setup.allows("allow_force_pushes"):
+    if (setup.classic and not given >= {"strict", *(("check", name) for name in setup.needed)}
+            and setup.classic_level == "non_admins"):
+        yield "setup_admins_can_bypass", [branch]
+    if "non_fast_forward" not in given and setup.allows("allow_force_pushes"):
         yield "setup_force_push_allowed", [branch]
-    if "deletion" not in blocked and setup.allows("allow_deletions"):
+    if "deletion" not in given and setup.allows("allow_deletions"):
         yield "setup_deletion_allowed", [branch]
+
+
+def _ruleset_bypass(setup: _Setup) -> Iterator[Problem]:
+    given: dict[int, set[Any]] = {}
+    for rule in setup.active_rules:
+        if needs := setup.gives(rule):
+            given.setdefault(_ruleset(rule), set()).update(needs)
+    wanted = set().union(*given.values())
+
+    def no_bypass(number: int, harmless: tuple[str, ...]) -> bool:
+        # GitHub leaves the list out for a token that cannot change the ruleset.
+        actors = setup.api.request(f"rulesets/{number}")["bypass_actors"]
+        if not isinstance(actors, list):
+            raise ApiError("setup_answer_unusable")
+        return all(actor["bypass_mode"] in harmless for actor in actors)
+
+    def binds_admins() -> bool:
+        enabled = setup.protection["enforce_admins"]["enabled"]
+        if type(enabled) is not bool:
+            raise ApiError("setup_answer_unusable")
+        return enabled
+
+    # Each source, what it gives, and whether that holds for everyone.
+    sources: list[tuple[set[Any], Callable[[], bool]]] = []
+    if setup.classic:
+        checks = setup.branch["protection"]["required_status_checks"]["checks"]
+        sources = [
+            ({("check", check["context"]) for check in checks if check["app_id"] == mg.ACTIONS_APP_ID},
+             lambda: setup.classic_level == "everyone"),
+            ({"strict"}, lambda: setup.classic_level == "everyone"
+             and setup.protection["required_status_checks"]["strict"] is True),
+            # GitHub does not say clearly that these two hold for exempt administrators.
+            ({"non_fast_forward"}, lambda: binds_admins() and not setup.allows("allow_force_pushes")),
+            ({"deletion"}, lambda: binds_admins() and not setup.allows("allow_deletions"))]
+    blocks = {"non_fast_forward", "deletion"}
+    for number, needs in given.items():
+        # A bypass for pull requests only allows no push, so these blocks still hold.
+        sources += [(needs & blocks, partial(no_bypass, number, ("pull_request",))),
+                    (needs - blocks, partial(no_bypass, number, ()))]
+
+    held: set[Any] = set()
+    unread: list[tuple[set[Any], Exception]] = []
+    for needs, holds in sources:
+        if needs & wanted <= held:
+            continue
+        try:
+            if holds():
+                held |= needs
+        except _UNUSABLE as exc:
+            unread.append((needs, exc))
+    # A source that could not be read may still hold, so what it gives proves no problem.
+    lost = wanted - held.union(*(needs for needs, _ in unread))
+    if lost:
+        yield "setup_ruleset_bypass", [str(number) for number in sorted(given) if given[number] & lost]
+    for needs, error in unread:
+        if needs & wanted - held:
+            raise error
 
 
 def _workflows(setup: _Setup) -> Iterator[Problem]:
@@ -205,6 +296,7 @@ CHECKS: dict[str, tuple[Callable[[_Setup], Iterator[Problem]], str | None]] = {
     "required_checks": (_required_checks, "Contents: read"),
     "strict": (_strict, "Contents: read, Administration: read"),
     "protection": (_protection, "Contents: read, Administration: read"),
+    "ruleset_bypass": (_ruleset_bypass, "Contents: read, Administration: write"),
     "workflows": (_workflows, "Contents: read, Actions: read"),
     "pins": (_pins, "Contents: read"),
 }
@@ -222,7 +314,7 @@ def run_doctor(api: GitHub, policy: mg.Policy) -> dict[str, Any]:
                     raise ApiError("setup_answer_unusable")
                 state = {"state": "not_checked", "needs": None} if code == NO_PIN else {"state": "problem"}
                 found.append({"check": name, **state, "code": code, "names": names})
-        except (ApiError, AttributeError, KeyError, TypeError, ValueError) as exc:
+        except _UNUSABLE as exc:
             error = exc if isinstance(exc, ApiError) else ApiError("setup_answer_unusable")
             found.append({"check": name, "state": "not_checked", "code": str(error),
                           "needs": needs, **error.detail})
