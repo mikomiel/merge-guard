@@ -47,3 +47,12 @@ runs:
         MERGE_GUARD_ENVELOPE: ${{ runner.temp }}/merge-guard-envelope.json
       run: |
         python3 "$GITHUB_ACTION_PATH/scripts/merge_guard_envelope.py" "$MERGE_GUARD_ENVELOPE" "$GITHUB_OUTPUT"
+    # Only a view of the envelope, also for a run that failed. It never changes the result.
+    - name: Write the job summary
+      if: always() && steps.guard.outcome != 'skipped'
+      continue-on-error: true
+      shell: bash
+      env:
+        MERGE_GUARD_ENVELOPE: ${{ runner.temp }}/merge-guard-envelope.json
+      run: |
+        python3 "$GITHUB_ACTION_PATH/scripts/merge_guard_envelope.py" --summary "$MERGE_GUARD_ENVELOPE" "$GITHUB_STEP_SUMMARY"

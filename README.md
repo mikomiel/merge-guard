@@ -124,7 +124,7 @@ force push or deletion.
 3. The reviewer approves. `review` turns green, and after green CI the merge run
    squash-merges the pull request.
 
-If it stays open, the log of the merge run gives the reason. `doctor` checks the
+If it stays open, the summary of the merge run gives the reason. `doctor` checks the
 reviewer, the repository settings, the branch protection and the workflows: see
 [the setup check](docs/cli.md#the-setup-check).
 [docs/reasons.md](docs/reasons.md) gives the next action for each code.

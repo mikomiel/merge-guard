@@ -289,8 +289,9 @@ These stay outside the closure:
 
 - **The action.** A consumer runs `uses: mikomiel/merge-guard@<sha>`, pinned to
   the commit a tag names. GitHub resolves that tree directly, so `action.yml` and
-  the helper it runs for its `merged` output, `scripts/merge_guard_envelope.py`,
-  are consumed by ref. That is deliberate rather than an omission. Add them to
+  the helper it runs for its `merged` output and its job summary,
+  `scripts/merge_guard_envelope.py`, are consumed by ref. That is deliberate rather
+  than an omission. Add them to
   the closure only as a new release decision, never as a manifest refresh. The
   release actions under `actions/` are consumed in the same way
   ([release-actions.md](release-actions.md)).
