@@ -29,7 +29,7 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      - uses: mikomiel/merge-guard@0e53a155181005cf7e383722e035069303cd9a30  # v0.9.0: an approval counts only after the last base change
+      - uses: mikomiel/merge-guard@584351e58a32f9f576f412e82aa8268379522563  # v0.11.0: malformed answers of GitHub end in a documented refusal
         with:
           mode: review
           token: ${{ github.token }}
