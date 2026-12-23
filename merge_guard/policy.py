@@ -448,7 +448,11 @@ def review_verdict(reviews: Any, head: str, author: str, maintainers: Any, polic
         at_head = item["commit_id"] == head
         if at_head:
             submitted = _timestamp(item.get("submitted_at"), "invalid_review_submitted_at")
-            if submitted + timedelta(seconds=REVIEW_ASSOCIATION_TOLERANCE_SECONDS) < head_committed:
+            try:
+                tolerated = submitted + timedelta(seconds=REVIEW_ASSOCIATION_TOLERANCE_SECONDS)
+            except OverflowError:
+                raise Unusable("invalid_review_submitted_at") from None
+            if tolerated < head_committed:
                 # The commit did not exist when this approval was written, so
                 # the approval says nothing about it. Let the carried branch and
                 # the final refusal decide instead of inventing a success.
@@ -566,7 +570,8 @@ def latest_check_runs(runs: Any, head: str) -> list[dict[str, Any]]:
     for run in runs:
         if (not isinstance(run, dict) or type(run.get("id")) is not int
                 or not isinstance(run.get("name"), str) or not run["name"]
-                or not isinstance(run.get("app"), dict) or type(run["app"].get("id")) is not int):
+                or not isinstance(run.get("app"), dict) or type(run["app"].get("id")) is not int
+                or not isinstance(run.get("conclusion"), str | None)):
             raise Unusable("invalid_check_run")
         if run.get("head_sha") != head:
             raise Unusable("check_head_mismatch")

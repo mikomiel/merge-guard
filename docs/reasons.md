@@ -10,11 +10,12 @@ example `merge_error` and `merge_unproven`.
 | Place | What you see |
 | --- | --- |
 | Status | The description of the `review` status, and `result.heads` of a `status` or `review` run |
-| Decision | `reason` of a pull request in the output of a `merge` or `batch` run, and each blocker of `explain`. A review verdict other than success is also the reason there |
+| Decision | `reason` of a pull request in the output of a `merge` or `batch` run, and each blocker of `explain`, which gives the word after `pull_not_ready: ` in `state`. A review verdict other than success is also the reason there |
 | Refusal | `merge_guard_refused: <code>` on stderr, and `error` in the JSON output. Exit 1 is a failed operation, exit 2 is an unusable input |
 
 A refusal of a failed request has a second line, `merge_guard_detail:`, with the
-[detail of the failure](cli.md#detail-of-a-failed-request).
+[detail of the failure](cli.md#detail-of-a-failed-request). The last line,
+`merge_guard_next:`, is the next action from this page.
 
 Text after `: ` is a detail, for example the name of a check. In the tables,
 `github_` and `forgejo_` name the forge of the run.
@@ -45,7 +46,12 @@ A status `success` is not in this table.
 | --- | --- | --- | --- |
 | `shared_head` | Decision | Several open pull requests have this head | Keep one of them open, or give each its own commit |
 | `refs_changed` | Decision | The head or the base moved during the run, or the pull request does not name the tip of the base branch | Run again. If it repeats, update the branch from the base branch |
-| `pull_not_ready` | Decision | The pull request is a draft, is not open or does not target the base branch | Mark it ready, reopen it or change its base |
+| `pull_not_ready` | Decision | The pull request is a draft, is not open or does not target the base branch | Mark it ready, reopen it or change its base. If it needs none of these, run again |
+| `pull_not_ready: merged` | `state` in `explain` | The pull request is already merged | Nothing to do |
+| `pull_not_ready: closed` | `state` in `explain` | The pull request is closed and not merged | Reopen it if you still want the change |
+| `pull_not_ready: draft` | `state` in `explain` | The pull request is a draft | Mark it ready for review |
+| `pull_not_ready: other_base` | `state` in `explain` | The pull request does not target the base branch of the policy | Change its base to that branch, or merge it without the gate |
+| `pull_not_ready: not_found` | `state` in `explain` | The repository of the policy has no pull request with this number. The number can belong to an issue | Correct the number after `--pr`, or `name` in `[repository]` |
 | `mergeability_not_clean` | Decision | The forge does not report the pull request as cleanly mergeable: a conflict, a branch behind its base, branch protection, or no answer yet | Resolve conflicts, update the branch or satisfy the protection rule. If the forge had no answer yet, run again. The decision names the state: see [a pull request that is not clean](cli.md#a-pull-request-that-is-not-clean) |
 | `required_check_run_missing` | Decision | A required check has no run for this head | Check that the name is the job name. Then close and reopen the pull request. See [troubleshooting](troubleshooting.md#the-pull-request-is-blocked-and-a-required-check-never-ran) |
 | `required_check_not_success` | Decision | A run of a required check is not a completed success. Each job with that name must pass, in each workflow | Wait, or fix and re-run the failed job. See [check runs with one name](cli.md#check-runs-with-one-name) |
@@ -71,7 +77,7 @@ These appear as a decision, a refusal with exit 1, or inside
 | `github_transport_unavailable`, `forgejo_transport_unavailable` | The request did not run or got no answer: `gh` is missing, a timeout, or on Forgejo a network error | Run again. Check the network and the status of the forge |
 | `github_api_failed`, `forgejo_api_failed` | The forge answered with an error or with more than 4 MiB. On GitHub also a failed `gh` call, for example without a network | Check the permissions of the workflow or token and the rate limit, then run again |
 | `forge_read_time_exhausted` | Not read, because earlier reads of this run used up the time to wait for an answer | Run again when the forge answers |
-| `github_response_unreadable`, `forgejo_response_unreadable` | The answer is not JSON | Run again |
+| `github_response_unreadable`, `forgejo_response_unreadable` | The answer cannot be read as JSON. On GitHub it must also be UTF-8 | Run again |
 | `github_check_runs_total_changed`, `github_check_runs_incomplete`, `forgejo_page_total_changed`, `forgejo_page_item_repeated`, `forgejo_pagination_incomplete` | A list changed, or was not complete, while the gate read it | Run again when the checks are quiet |
 | `github_pagination_exhausted`, `forgejo_pagination_exhausted` | A list is longer than the gate reads | Close old pull requests, or a person merges this one |
 | `github_page_unreadable`, `github_check_runs_unreadable`, `github_check_runs_total_unusable`, `github_status_unusable`, `forgejo_page_unreadable`, `forgejo_page_total_unusable`, `forgejo_status_unusable`, `forgejo_review_unusable`, `forgejo_run_unusable`, `forgejo_job_unusable`, `forgejo_compare_unusable`, `forgejo_settings_unusable`, `forgejo_identity_unusable` | The answer of the forge does not have the expected shape | Run again. If it repeats, report a bug with the code |
@@ -82,7 +88,7 @@ These appear as a decision, a refusal with exit 1, or inside
 | `invalid_check_run`, `invalid_check_snapshot`, `invalid_commit_status`, `check_head_mismatch` | A check or status record cannot be used | Run again. If it repeats, report a bug with the code |
 | `invalid_review_snapshot`, `invalid_maintainer_set`, `invalid_carried_set`, `invalid_pull_snapshot`, `invalid_pull_scope` | The verdict functions got input that they cannot use | From the action, report a bug. From your own code, check the arguments |
 | `maintainer_identity_unusable` | A reviewer's login cannot be used in an API path | A person merges that pull request |
-| `maintainer_permission_unproven` | The permission answer does not name the same user | Run again |
+| `maintainer_permission_unproven` | The permission answer does not name the same user, or names no permission | Run again |
 | `forgejo_review_list_incomplete` | Forgejo counts a review that it does not return, usually a pending one of another account | Ask the author of the pending review to submit or delete it. See [the Forgejo limits](cli.md#forgejo) |
 | `forgejo_files_head_mismatch` | Forgejo has not yet listed the files of the new head | Run again |
 | `review_edit_state_unusable` | The body and edit time of the reviews could not be read | Run again. If it repeats, check that the token has `pull-requests: read`. See [troubleshooting](troubleshooting.md#a-run-fails-with-review_edit_state_unusable) |
@@ -114,7 +120,8 @@ See [explicit requests](trusted-relay.md#explicit-requests).
 ## Command line and policy
 
 Each exits 2. The policy codes name a field: change that field. A file that
-cannot be read or is not TOML gives the error text in place of a code.
+cannot be read or is not TOML gives the error text in place of the codes
+`policy_file_unreadable` and `policy_not_toml`, with the texts of these rows.
 
 | Code | Cause | Next action |
 | --- | --- | --- |
@@ -125,6 +132,8 @@ cannot be read or is not TOML gives the error text in place of a code.
 | `doctor_is_read_only` | `doctor` got `--apply` | Remove `--apply`. A person changes the settings |
 | `doctor_forge_unsupported` | `doctor` ran for a forge that is not GitHub | Use it with a GitHub policy only |
 | `forgejo_write_unsupported` | A write to Forgejo | Remove `--apply` |
+| `policy_file_unreadable` | The policy file cannot be opened: it does not exist, is no file, or its permissions do not allow it | Correct the path after `--policy`, or add the file |
+| `policy_not_toml` | The policy file is not valid TOML. The error text names the line | Correct that line. Compare the file with `examples/merge-guard.toml` |
 | `policy_not_utf8` | The policy file is not UTF-8 | Save it as UTF-8 |
 | `policy_not_a_table`, `policy_missing_field` | The file is not a table, or a required field is absent | Compare it with `examples/merge-guard.toml` |
 | `policy_unknown_field` | The release you pin does not know a field | Remove it, or pin a release that has it |
@@ -153,12 +162,14 @@ cannot be read or is not TOML gives the error text in place of a code.
 | `setup_reviewer_mismatch` | `reviewer_id` belongs to an account with another login or type, so no approval of the reviewer counts | Correct `reviewer_id`, `reviewer_login` and `reviewer_type`. See [how to find the ID](../README.md#2-fill-the-policy) |
 | `setup_repository_mismatch` | GitHub calls the repository by another name, for example in other letter case or after a rename. The gate compares exactly, so each write is refused | Set `name` in `[repository]` to the name that `names` shows |
 | `setup_squash_not_allowed` | The repository does not allow squash merging, the only way that the gate merges | Turn on "Allow squash merging" in the repository settings |
+| `setup_ruleset_blocks_squash` | A ruleset for the base branch does not allow squash merging, the only way that the gate merges. `names` holds the number of the ruleset | Open `https://github.com/<owner>/<repo>/rules/<number>`, and add "Squash" to the allowed merge methods of the rule "Require a pull request before merging". Change a ruleset of an organization or an enterprise in the settings there |
 | `setup_base_not_default` | `base_branch` is not the default branch, and GitHub starts the gate workflows only from the default branch | Correct `base_branch`, or change the default branch |
 | `setup_base_not_protected` | The base branch has no protection, so each write of the gate is refused | [Protect the branch](../README.md#4-merge-the-files-then-protect-the-branch) |
-| `setup_check_not_required` | The branch protection does not require these checks, so a person can merge without them | Add them to the required status checks of the branch |
+| `setup_check_not_required` | The branch protection does not require these checks, so a person can merge without them | Check that each of them that `required_checks` names is exactly the name of a CI job. If not, correct `required_checks`. Then add them to the required status checks of the branch |
 | `setup_check_source_not_actions` | The branch protection takes these checks from any source, or from an app that is not GitHub Actions | Select GitHub Actions as the source of each |
 | `setup_not_strict` | GitHub can merge a branch that is behind its base, so the checks did not run on the merged code | Turn on "Require branches to be up to date before merging" |
 | `setup_admins_can_bypass` | The classic branch protection does not apply its required checks to administrators | Turn on "Do not allow bypassing the above settings" in the protection rule |
+| `setup_ruleset_bypass` | These rulesets have a bypass list, so their rules do not hold for everyone. Each of them has a rule that the gate needs and that nothing else enforces for everyone: a required check from GitHub Actions, an up-to-date branch, or the block of force pushes or of deletions. `names` holds the numbers of the rulesets | Open `https://github.com/<owner>/<repo>/rules/<number>` for each number, and empty its bypass list. Change a ruleset of an organization or an enterprise in the settings there |
 | `setup_force_push_allowed` | The base branch accepts a force push, which can replace commits that the gate checked | Turn off "Allow force pushes", or add the ruleset rule "Block force pushes" |
 | `setup_deletion_allowed` | The protection does not stop the deletion of the base branch | Turn off "Allow deletions", or add the ruleset rule "Restrict deletions" |
 | `setup_workflow_missing` | The base branch has no workflow file with this name | Add the file, or correct `review_workflow` or `merge_workflow` |

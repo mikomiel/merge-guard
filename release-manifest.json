@@ -16,40 +16,40 @@
       "bytes": 7877
     },
     "merge_guard/cli.py": {
-      "sha256": "3b6830b75098acd9ca73962b586643ac0f1e38bc251e43945b06f6f794aae764",
-      "bytes": 7893
+      "sha256": "6ca66b580461fb3a5f37aaa685357cfdbdab616d00961a1a896db13b2d1ce050",
+      "bytes": 8479
     },
     "merge_guard/dispatch.py": {
       "sha256": "83083e560d03aceb395745f4d8ffdf2a228cc48aaf4eb94bef50f6c4d8909c47",
       "bytes": 5647
     },
     "merge_guard/doctor.py": {
-      "sha256": "2a8df5eae07923b5f99edd40f32d725f76258d566350644dfb658d0870201ec5",
-      "bytes": 10312
+      "sha256": "210461a3f4debe0c28c638a4ac1bdd03998b7454f9983f7eeb9bebb049c2cd8e",
+      "bytes": 14668
     },
     "merge_guard/engine.py": {
-      "sha256": "cc0ccd48bc8967455a26029c5ff5f10b12baf9fddb2c61437192b55422e3221d",
-      "bytes": 39655
+      "sha256": "5f74814fa1c998b12faaac070046048e52c8b11cdb854c6ed722f6b8850629a7",
+      "bytes": 41346
     },
     "merge_guard/forge.py": {
-      "sha256": "465e94cede37de715130da9f764a6157e3ad11f17b314bf547088730ad3ce03a",
-      "bytes": 8451
+      "sha256": "02d59fa14a4683037edb9052824e4196baabcaaa548506522eda57e946d6db38",
+      "bytes": 8510
     },
     "merge_guard/forgejo.py": {
-      "sha256": "77d9bf36222d654994da716b7775ae04328717de6183d588b7334427ec25833d",
-      "bytes": 33349
+      "sha256": "5fe161d79d436366be7ce5909d6c37c7e6fd78b7ddc100d3f18253a44fdaafd2",
+      "bytes": 33394
     },
     "merge_guard/github.py": {
-      "sha256": "3679bf413472fa88b8a11cd22bd7097a25f23a0c4727552610f4e1ec6103165a",
-      "bytes": 25700
+      "sha256": "fa369062926c7da4faf062bcf139b1ce87a126ca218a644223d1ea8f00df5974",
+      "bytes": 26624
     },
     "merge_guard/policy.py": {
-      "sha256": "684ea673567d5080c8c149b8d7f344f401d759fd4a19082db09e3787f83520c1",
-      "bytes": 41549
+      "sha256": "79a0405cdd52e493d7b24c6cde33fc617098428f8b46cd5627c1fda07c6df0db",
+      "bytes": 41779
     },
     "merge_guard/reasons.py": {
-      "sha256": "9e6ac5f3a90d79d60f0eea4c9ddd4e336d9c371b25a0b76ffea0deffeed01288",
-      "bytes": 1926
+      "sha256": "b2ddcbedacbd213f47de1c0f98b24a680d369ac09993abd603727a30f594646c",
+      "bytes": 2139
     },
     "scripts/assurance.py": {
       "sha256": "6b4c88d652e5f7be9f9250cbd92971c32c10e76daf98737778ab7545ccf780f1",
