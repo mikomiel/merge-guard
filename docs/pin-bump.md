@@ -321,9 +321,9 @@ green pull request, on every path. If no required check is left, they can also p
 straight to the branch. To keep a review, first turn on "Require a pull request before
 merging" with at least one approval, and dismiss stale approvals.
 
-1. Remove the required status of the gate. For the classic branch protection, a person
-   with admin rights runs this. Replace `main` and `review` when `base_branch` or
-   `gate_context` in your policy has another value:
+1. Remove the required status of the gate. In this section, replace `main` and `review`
+   when `base_branch` or `gate_context` in your policy has another value. For the classic
+   branch protection, a person with admin rights runs this:
 
    ```sh
    gh api -X DELETE \
@@ -343,12 +343,12 @@ merging" with at least one approval, and dismiss stale approvals.
    gh workflow disable merge-guard-review.yml -R OWNER/REPO
    ```
 
-3. To remove the gate for good, delete the two workflows of step 2, `review-relay.yml`
-   and `.github/merge-guard.toml` in one pull request.
+3. To remove the gate for good, delete these four files in one pull request:
+   `merge-guard-merge.yml`, `merge-guard-review.yml` and `review-relay.yml` in
+   `.github/workflows/`, and `.github/merge-guard.toml`.
 
 To switch the gate on again, first restore the files if you deleted them. Then enable the
-workflows with `gh workflow enable`, require `review`, or your `gate_context`, from GitHub
-Actions again
+workflows with `gh workflow enable`, require `review` from GitHub Actions again
 ([step 4 of the setup](../README.md#4-merge-the-files-then-protect-the-branch)), and run
 [`doctor`](cli.md#the-setup-check).
 
