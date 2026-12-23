@@ -62,8 +62,8 @@ another base branch after its approval becomes `pending` with
   `merge_decision` must pass that time: the default `None` means that the base never
   changed.
 
-**Every job of one name in a workflow run counts.** Before, the newest job of the name
-decided. A re-run still replaces the older result.
+**On GitHub, every job of one name in a workflow run counts.** Before, the newest job
+of the name decided. A re-run still replaces the older result. On Forgejo nothing changes.
 
 - Who: one of your workflows has two jobs that show the same name, for example a matrix
   with a fixed `name:`.
