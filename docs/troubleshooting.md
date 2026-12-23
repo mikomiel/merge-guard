@@ -144,3 +144,20 @@ Check, in this order:
 3. **The base branch.** Protection is `strict`, so a head whose base has moved is
    refused until the branch is updated; the automation re-reads the exact head
    before merging.
+
+## A workflow did not run after a merge
+
+**Symptom.** The gate merged a pull request, but a workflow with `on: push` for the
+base branch did not start: a deployment, a release or a check of the new commit.
+Nothing fails and nothing reports it. After a merge by a person the workflow runs.
+
+**Cause.** The merge workflow gives the gate the workflow token. GitHub
+[starts no `push` run](https://docs.github.com/en/actions/concepts/security/github_token)
+for an event that this token causes.
+
+**What to do.** Give the workflow a `workflow_call` trigger, and call it from
+`merge-guard-merge.yml` in a job with `needs: merge` and
+`if: needs.merge.outputs.merged == 'true'`. The commented `release` job in
+[`examples/merge.yml`](../examples/merge.yml) has this form. One merge run lands at most
+one pull request, so the job runs once for each. If the workflow also keeps its
+`push` trigger, it still runs after a merge by a person.
