@@ -14,6 +14,11 @@ You need admin rights, squash merging allowed, a CI workflow that runs on
 `pull_request` and the default branch as your base branch. A private repository
 needs a paid GitHub plan for branch protection.
 
+You also need a reviewer: another person, or a GitHub App that submits approving
+reviews. merge-guard does not review. The pull request author never counts as the
+reviewer. Another person with write access can turn `review` green, but only the
+configured reviewer's approval merges.
+
 ### 1. Copy the files
 
 Run this at the root of your repository. It takes the files of the latest release:
@@ -41,7 +46,7 @@ Replace every placeholder in `.github/merge-guard.toml`
 - `base_branch` in `[repository]` is your default branch. Change `main` if it has
   another name.
 - `reviewer_type` is `Bot` for a GitHub App and `User` for a person.
-- `required_checks` are the names of your CI jobs.
+- `required_checks` are the exact names of your CI jobs.
 - `ordinary` lists what the gate may merge. Keep workflows and the policy out of it.
 - Set `carry_unchanged_diff = false`.
 
@@ -53,18 +58,22 @@ gh api users/LOGIN --jq .id
 gh api 'users/APP-NAME%5Bbot%5D' --jq .id
 ```
 
-The pull request author never counts as the reviewer. Another person with write
-access can turn `review` green, but only the configured reviewer's approval merges.
+This command lists the jobs that ran for the head of a pull request. Use a recent
+one, and take only jobs that run on every pull request:
+
+```sh
+gh api --paginate "repos/OWNER/REPO/commits/refs/pull/NUMBER/head/check-runs?per_page=100" \
+  --jq '.check_runs[] | select(.app.slug == "github-actions") | .name' | sort -u
+```
 
 ### 3. Pin the action
 
 - Replace the 40 zeros in the review and merge workflows with the SHA from step 1.
 - In `merge-guard-review.yml`, replace `CI` with the `name:` of your CI workflow.
 - In `review-relay.yml`, replace `main` with the same name as `base_branch`.
-- In `merge-guard-merge.yml`, keep an active `release` job only if you have
-  `.github/workflows/release-please.yml` and it declares `on: workflow_call`.
-  Otherwise delete the job or comment it out: GitHub rejects the whole workflow
-  before any job starts. The file of the latest release can have this job active.
+- In `merge-guard-merge.yml`, the `release` job is commented out. Turn it on only if
+  your `.github/workflows/release-please.yml` declares `on: workflow_call`. Without
+  that file GitHub rejects the whole workflow.
 
 Keep each `permissions` block: the review workflow writes statuses, the merge
 workflow writes contents, pull requests and issues. You need no secret.
@@ -72,7 +81,7 @@ workflow writes contents, pull requests and issues. You need no secret.
 **A merge by the gate starts no `on: push` workflow.** The gate merges with the
 workflow token, and GitHub starts no `push` run for what that token does. If a
 deployment, a release or a check runs on a push to your base branch, call it from
-the merge workflow, as the `release` job in `merge-guard-merge.yml` shows
+the merge workflow, as the commented `release` job shows
 ([more](docs/troubleshooting.md#a-workflow-did-not-run-after-a-merge)).
 
 Which file wakes which:
@@ -115,6 +124,9 @@ To keep other rules, use the repository settings instead: require your checks an
 `review`, require up-to-date branches, include administrators, and allow no bypass,
 force push or deletion.
 
+To undo this step, or when the gate itself is broken, read
+[Switch the gate off](docs/pin-bump.md#switch-the-gate-off).
+
 ### 5. Open a test pull request
 
 1. With an account that is not the reviewer, open a pull request that changes only
@@ -124,9 +136,20 @@ force push or deletion.
 3. The reviewer approves. `review` turns green, and after green CI the merge run
    squash-merges the pull request.
 
-If it stays open, the summary of the merge run gives the reason. `doctor` checks the
-reviewer, the repository settings, the branch protection and the workflows: see
-[the setup check](docs/cli.md#the-setup-check).
+If it stays open, the summary of the merge run gives the reason. To see every reason, run
+this at the root of your repository, with the SHA from step 1 and the number of the pull
+request. It needs Python 3.11 or later and a `gh` that is
+logged in, and it changes nothing on GitHub:
+
+```sh
+git clone https://github.com/mikomiel/merge-guard ../merge-guard
+git -C ../merge-guard checkout --detach SHA
+python3 ../merge-guard/scripts/merge_guard.py doctor --text
+python3 ../merge-guard/scripts/merge_guard.py explain --pr NUMBER --text
+```
+
+`doctor` [checks the setup](docs/cli.md#the-setup-check), and `explain` says why the
+pull request does not merge. An agent leaves out `--text` and gets JSON.
 [docs/reasons.md](docs/reasons.md) gives the next action for each code.
 
 ## Carried approvals
@@ -140,7 +163,8 @@ patch. The key is deprecated, and it is `true` when you leave it out
 - [docs/cli.md](docs/cli.md): the contract. Read it before you build on the gate.
 - [docs/reasons.md](docs/reasons.md): each refusal code and the next action.
 - [docs/troubleshooting.md](docs/troubleshooting.md): a pull request does not merge.
-- [docs/pin-bump.md](docs/pin-bump.md): move a pin to a new release.
+- [docs/pin-bump.md](docs/pin-bump.md): move a pin to a new release, or switch the
+  gate off.
 - [docs/classifier-rules.md](docs/classifier-rules.md): rules for
   `scripts/assurance.py`, which classifies a change.
 - [docs/release-actions.md](docs/release-actions.md): publish a release from a tag.

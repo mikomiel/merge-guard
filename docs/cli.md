@@ -130,8 +130,8 @@ unusable input `merge_guard_refused: forgejo_write_unsupported`: no context
 makes it, so it is not the trusted-context refusal.
 
 A failed request adds [a second line](#detail-of-a-failed-request), and so does a policy
-file that cannot be read or is not TOML: `merge_guard_detail: policy=<path>`. The last line is
-`merge_guard_next: <next action>`, when the reason table has one.
+file that cannot be read, is not UTF-8 or is not TOML: `merge_guard_detail: policy=<path>`.
+The last line is `merge_guard_next: <next action>`, when the reason table has one.
 
 [Reason codes](reasons.md) lists every refusal code with its cause and the next
 action.
@@ -145,7 +145,8 @@ Only the action does this, not the command line.
   `not merged` or `not known` (`merge_unproven`), the reason code and the next action
   of [the reason table](reasons.md).
 - `review` gives one row for each head commit, because its `result` has no pull request
-  numbers: the state of the status, the reason code and the next action.
+  numbers: the state of the status, the reason code and the next action. A carried approval
+  has no code, so its reason only points to the log.
 - A run that failed also shows its `error` code. An error that is not a code, and output
   that is not JSON, only point to the log.
 - The table never holds a title, a login, a branch name or the name of a check.
@@ -191,7 +192,8 @@ decides the others again.
 With `--apply`, the run reads an eligible pull request once more, directly before the
 merge call. When its head, its base branch, its open state or its draft state changed
 after the decision, it gets `eligible: false` with the reason `refs_changed`, and the run
-tries the next one. A dry run does not make this read.
+tries the next one. A dry run does not make this read. An explicit request has its own last
+read: a change then ends the run with `request_target_changed`.
 
 On GitHub, a pull request that waits for its first review costs about three requests, and
 one whose review verdict is a success costs about twelve. Two of them read the
@@ -235,8 +237,9 @@ reads the pull request again:
   is not merged: the error code is the `reason`, and the run tries the next one.
 - Anything else, such as a lost answer or a server error, proves nothing: the merge
   can still land and move the base, so the run stops. A merge into another branch than
-  the base branch is reported in this way too: `merge_postcondition_unproven` with
-  `merged: false` and `merge_unproven`.
+  the base branch is reported in this way too, with `merged: false` and `merge_unproven`.
+  Its `reason` is `merge_postcondition_unproven`, or the error of the call when the call
+  itself failed.
 
 A run in which no merge is known to have landed exits 1 with the first error.
 
@@ -324,7 +327,8 @@ for at most three pull requests in one run.
   the field `state`: `merged`, `closed`, `draft`, `other_base` or `not_found`, each with its
   own `cause` and `next_action`. For `merged` there is nothing to do. When that read fails,
   the run exits 1. A listed draft has the `state` `draft` too, and keeps its `head`. There
-  is no `state` when the pull request came back into the list during the run.
+  is no `state` when a pull request that is not a draft came back into the list during
+  the run.
 
 ## The setup check
 
