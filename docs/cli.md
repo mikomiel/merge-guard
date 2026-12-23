@@ -411,7 +411,8 @@ An `ordinary` entry has one of these forms:
 
 - An exact path, for example `README.md`.
 - A path with `*` in one or more segments, for example `docs/*.md`. `*` never
-  crosses a `/`.
+  crosses a `/`. No other character is a wildcard: `[`, `]` and `?` stand for
+  themselves.
 - `DIR/**` for `DIR` itself and everything under it, where `DIR` is an exact path
   without `*`.
 
@@ -437,11 +438,16 @@ sensitive path, and so are the workflows that read it.
 
 This section is about GitHub. For Forgejo, see [Forgejo](#forgejo).
 
-Several workflows can have a job with the same name. The gate reads the runs of
-that name on the exact head as follows:
+Several jobs can have the same name, in one workflow or in different ones. The
+gate reads the runs of that name on the exact head as follows:
 
-- **One workflow.** Its newest run counts. A re-run of failed jobs, a new run
-  after a reopen and a run by `workflow_dispatch` each replace the older run.
+- **One workflow.** Its newest run counts. A re-run of all jobs or of the failed
+  jobs, a new run after a reopen and a run by `workflow_dispatch` each replace the
+  older run.
+- **Several jobs in one workflow run**, for example a matrix job with a fixed
+  `name`. Every one of them counts. A required name needs `success` from each: a
+  skipped job is not enough, although another job of that name passed. Any other
+  name must be `success`, `neutral` or `skipped` in each.
 - **Different workflows.** Each workflow is separate evidence. A required name
   needs `success` from every workflow that has a run of it: a run that was
   skipped in one workflow is not enough, although another workflow passed. Any
@@ -451,6 +457,10 @@ that name on the exact head as follows:
 - **Another app**, for example code scanning. Its newest run of a name counts.
 
 The refusals are `required_check_not_success` and `additional_check_not_green`.
+
+The attempts of one workflow run share a check suite. The gate asks GitHub for the
+latest check runs only (`filter=latest`), and that answer leaves out the runs of
+an older attempt.
 
 A check run does not name its workflow. When runs of one name from GitHub
 Actions are in more than one check suite and one of them is not `success`, the
