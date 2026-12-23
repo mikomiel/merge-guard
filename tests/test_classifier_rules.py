@@ -1014,6 +1014,34 @@ def test_the_script_runs_a_supplied_file(tmp_path):
     assert done.stdout == "RELEASE-PATH\tDockerfile\n"
 
 
+#: Runs the script with the standard streams that a locale of the given encoding opens.
+_IN_A_LOCALE = """
+import runpy, sys
+for stream in (sys.stdin, sys.stdout):
+    stream.reconfigure(encoding=sys.argv[1], errors="strict")
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "latin-1", "ascii"])
+def test_the_locale_changes_no_row_of_the_script(tmp_path, encoding):
+    """A name that is not UTF-8 is classified, and a UTF-8 name matches a UTF-8 rule."""
+    rules = tmp_path / "rules.toml"
+    rules.write_text(
+        '[[rule]]\nid = "CAFE"\nclass = "C1"\nprefixes = ["caf\u00e9/"]\n'
+        '[doc_only]\n[model_definition]\n',
+        encoding="utf-8",
+    )
+    paths = b"caf\xc3\xa9/menu.py\ncaf\xc3\xa9/caf\xe9.py\n"
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", _IN_A_LOCALE, encoding, str(SCRIPT), "--rules", str(rules)],
+        input=paths, cwd=tmp_path, capture_output=True, check=False,
+    )
+    rows = b"".join(b"CAFE\t" + path for path in paths.splitlines(keepends=True))
+    assert (done.returncode, done.stdout, done.stderr) == (0, rows, b"")
+
+
 def test_the_script_never_falls_back_when_the_supplied_file_is_unusable(tmp_path):
     done = _run_script(tmp_path, "repos.yaml\n", "--rules", str(tmp_path / "absent.toml"))
     assert done.returncode == 2
@@ -1278,3 +1306,10 @@ def _document_row(paths, rules) -> str:
 @pytest.mark.parametrize("paths", DOCUMENT_CASES, ids=[", ".join(paths) for paths in DOCUMENT_CASES])
 def test_the_document_table_is_what_the_classifier_reports(paths, example):
     assert _document_row(paths, example) in DOCUMENT.read_text(encoding="utf-8")
+
+
+def test_a_closed_input_keeps_the_refusal_for_missing_rules():
+    done = subprocess.run(["sh", "-c", 'exec "$0" -I "$1" <&-', sys.executable, str(SCRIPT)],
+                          capture_output=True, text=True, timeout=30, check=False)
+    assert done.returncode == 2
+    assert done.stderr.startswith("merge_guard_refused: rules_required")

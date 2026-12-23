@@ -551,4 +551,9 @@ def independent_review_required_for(assurance_route: str) -> bool:
 
 
 if __name__ == "__main__":
+    # A file name is bytes. Every locale reads and writes it as UTF-8, and a byte
+    # that is not UTF-8 stays as it is, so the locale changes no row.
+    for stream in (sys.stdin, sys.stdout):
+        if stream is not None:  # The caller closed it.
+            stream.reconfigure(encoding="utf-8", errors="surrogateescape")
     raise SystemExit(main(sys.stdin, sys.argv[1:]))
