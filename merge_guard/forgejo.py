@@ -599,7 +599,9 @@ class Forgejo:
 
     def branch_head(self, branch: str) -> str:
         sha = _at(self._get(f"branches/{urllib.parse.quote(branch, safe='/')}"), "commit", "id")
-        return sha if isinstance(sha, str) else ""
+        if not mg.valid_sha(sha):
+            raise ApiError("invalid_head")
+        return sha
 
     # Writes --------------------------------------------------------------------
 
