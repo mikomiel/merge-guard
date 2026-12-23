@@ -54,8 +54,9 @@ Records:
 
 Writes (``publish``, ``merge``, ``comment``, ``close_issue``) need an adapter
 built with ``apply=True``. ``merge`` is the expected-head merge: it merges
-``sha`` or refuses, and it proves the result by re-reading the pull request. When
-the forge confirmed the merge and only that read failed, it raises ``MergeLanded``.
+``sha`` or refuses, and it proves the result, the base branch included, by re-reading
+the pull request. When the forge confirmed the merge and only that read failed, it
+raises ``MergeLanded``.
 ``close_issue`` proves the issue reports ``state: closed`` or refuses.
 """
 

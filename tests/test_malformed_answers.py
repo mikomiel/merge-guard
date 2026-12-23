@@ -165,9 +165,10 @@ def test_a_cursor_that_no_command_can_take_is_refused(monkeypatch):
         github.GitHub(policy()).review_edit_state(1)
 
 
-def test_a_merged_pull_request_with_an_unreadable_head_is_not_proven():
+@pytest.mark.parametrize("side", ["head", "base"])
+def test_a_merged_pull_request_with_an_unreadable_side_is_not_proven(side):
     api = adapter("github")
-    after = {**api.pull(1), "head": "text"}
+    after = {**api.pull(1), side: "text"}
     api.pull = lambda number: after
     with pytest.raises(ApiError, match="^merge_postcondition_unproven$"):
         api.merge(1, HEAD, "title", "")

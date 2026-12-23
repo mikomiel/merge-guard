@@ -319,9 +319,10 @@ class GitHub:
             raise MergeLanded(str(exc), exc.status, exc.error_class) from exc
         if not isinstance(after, dict):
             raise MergeLanded("merge_postcondition_unproven")
-        now = after.get("head")
+        now, into = after.get("head"), after.get("base")
         if (after.get("merged") is not True or after.get("state") != "closed"
                 or not isinstance(now, dict) or now.get("sha") != sha
+                or not isinstance(into, dict) or into.get("ref") != self.policy.base_branch
                 or after.get("merge_commit_sha") != result["sha"]):
             raise ApiError("merge_postcondition_unproven")
 

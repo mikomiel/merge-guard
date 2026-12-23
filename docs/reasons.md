@@ -88,7 +88,7 @@ These appear as a decision, a refusal with exit 1, or inside
 | `review_edit_state_unusable` | The body and edit time of the reviews could not be read | Run again. If it repeats, check that the token has `pull-requests: read`. See [troubleshooting](troubleshooting.md#a-run-fails-with-review_edit_state_unusable) |
 | `base_change_unusable` | The forge gave an entry that the gate cannot judge in the list of events that shows the base changes of the pull request | Run again. If it repeats, a person merges that pull request |
 | `review_publication_incomplete` | A status could not be written, so no success was published | Check `statuses: write`, then run again |
-| `merge_not_confirmed`, `merge_postcondition_unproven` | The forge did not prove that the pull request is merged at this head | Look at the pull request before you act |
+| `merge_not_confirmed`, `merge_postcondition_unproven` | The forge did not prove that the pull request is merged at this head into the base branch | Look at the pull request before you act |
 | `forgejo_status_not_confirmed`, `comment_not_confirmed`, `issue_close_unproven` | The forge did not confirm a write | Check the write in the forge and the scopes of the token |
 | `closing_issues_unreadable`, `closing_issues_unusable`, `closing_issues_incomplete` | The linked issues could not be read. The run does not fail; it sets `issues_unread` | Check the linked issues and close them by hand |
 | `write_disabled`, `merge_write_refused`, `comment_write_refused`, `issue_close_refused` | The adapter refused a write without `apply`, or with unusable arguments | From your own code, check `apply` and the arguments |

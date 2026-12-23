@@ -533,7 +533,7 @@ def _count_move(counts: Counter[str], pr: Any, head: str, policy: mg.Policy) -> 
 
 def _landed(api: Forge, number: int, head: str, policy: mg.Policy,
             counts: Counter[str]) -> bool | None:
-    """Whether the pull request is merged at this head, or None when that is unknown."""
+    """Whether this head is merged into the base branch, or None when that is unknown."""
     try:
         pr = _read_pull(api, number)
     except (ApiError, mg.Unusable):
@@ -543,9 +543,10 @@ def _landed(api: Forge, number: int, head: str, policy: mg.Policy,
         return None
     if pr.get("merged") is False:
         return False
-    now = pr.get("head")
+    now, base = pr.get("head"), pr.get("base")
     return True if (pr.get("merged") is True and pr.get("state") == "closed"
-                    and isinstance(now, dict) and now.get("sha") == head) else None
+                    and isinstance(now, dict) and now.get("sha") == head
+                    and isinstance(base, dict) and base.get("ref") == policy.base_branch) else None
 
 
 def _merge(api: Forge, decision: dict[str, Any], current: dict[str, Any], policy: mg.Policy,
@@ -675,7 +676,8 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
     """Merge the oldest eligible pull request, and say why each older one was not.
 
     A dry run decides every open pull request, each one alone against the base as it
-    is now. An applied run merges the first eligible one of that list.
+    is now. An applied run merges the first eligible one of that list. It reads that
+    one again just before the merge, and leaves it out when its refs changed.
 
     A pull request that cannot be read, or whose merge the forge refused, gets the
     error code as its reason, and the run goes on. A merge that may have landed
@@ -694,6 +696,12 @@ def run_merge(api: Forge, policy: mg.Policy, apply: bool) -> list[dict[str, Any]
     for decision, current in queue.undecided():
         try:
             eligible, reason = queue.silence.read(_decide, api, current, policy)
+            if eligible and apply and not request:
+                # The merge call names the head, but not the base branch.
+                latest = queue.silence.read(api.pull, decision["number"])
+                _count_move(queue.counts, latest, decision["head"], policy)
+                if not mg.same_refs(current, latest, policy):
+                    eligible, reason = False, "refs_changed"
         except (ApiError, mg.Unusable) as exc:
             queue.unreadable(decision, exc)
             continue

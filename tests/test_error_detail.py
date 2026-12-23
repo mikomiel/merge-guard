@@ -261,6 +261,25 @@ def test_nothing_merges_after_the_time_is_used_up(monkeypatch):
     assert (fake.merged, fake.calls["pull", 1]) == ([], 1)
 
 
+def test_the_read_before_a_merge_counts_for_the_time(monkeypatch):
+    fake = Silent(HEADS, {}, monkeypatch)
+    read = fake.pull
+
+    def pull_just_before_the_merge(number):
+        answer = read(number)
+        if fake.calls["pull", number] == 3:
+            fake.clock += 30
+            raise TIMEOUT
+        return answer
+
+    fake.pull = pull_just_before_the_merge
+    with pytest.raises(runner.MergeRunFailed, match="^github_transport_unavailable$") as caught:
+        run(fake)
+    assert [item["reason"] for item in caught.value.decisions] == (
+        ["github_transport_unavailable"] * 4 + ["forge_read_time_exhausted"] * 3)
+    assert (fake.merged, fake.clock) == ([], 120)
+
+
 def test_an_answered_error_does_not_use_up_the_time(monkeypatch):
     fake = Silent({**HEADS, 8: THIRD}, HEADS, monkeypatch, runner.ApiError("github_api_failed", 502))
     with pytest.raises(runner.ApiError, match="^github_api_failed$"):
