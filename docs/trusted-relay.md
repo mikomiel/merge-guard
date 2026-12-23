@@ -175,3 +175,8 @@ data, so there is no immutable field to fall back to. A review whose
 date, is a refusal rather than a pass. When an approval is skipped this way, the
 pull request falls back to `current_head_approval_required` unless the
 unchanged-diff carry applies.
+
+GitHub returns `commit_id: null` for a review whose commit no longer exists. Such
+an approval counts for no head. Such a change request still blocks until the same
+person approves or the review is dismissed. Any other value that is not a commit
+SHA is refused with `invalid_review_commit`.

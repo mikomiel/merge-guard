@@ -48,7 +48,7 @@ A status `success` is not in this table.
 | `pull_not_ready` | Decision | The pull request is a draft, is not open or does not target the base branch | Mark it ready, reopen it or change its base |
 | `mergeability_not_clean` | Decision | The forge does not report the pull request as cleanly mergeable: a conflict, a branch behind its base, branch protection, or no answer yet | Resolve conflicts, update the branch or satisfy the protection rule. If the forge had no answer yet, run again. The decision names the state: see [a pull request that is not clean](cli.md#a-pull-request-that-is-not-clean) |
 | `required_check_run_missing` | Decision | A required check has no run for this head | Check that the name is the job name. Then close and reopen the pull request. See [troubleshooting](troubleshooting.md#the-pull-request-is-blocked-and-a-required-check-never-ran) |
-| `required_check_not_success` | Decision | A run of a required check is not a completed success. Each workflow with that job name must pass | Wait, or fix and re-run the failed job. See [check runs with one name](cli.md#check-runs-with-one-name) |
+| `required_check_not_success` | Decision | A run of a required check is not a completed success. Each job with that name must pass, in each workflow | Wait, or fix and re-run the failed job. See [check runs with one name](cli.md#check-runs-with-one-name) |
 | `additional_check_not_green` | Decision | Another check run is unfinished or failed | Wait for it, or fix it |
 | `review_status_not_success` | Decision | The head has no successful gate status | Run the review workflow and read its verdict |
 | `untrusted_review_status` | Decision | The newest gate status was not written by GitHub Actions, or on Forgejo by the account of the token | Run the review workflow again. Find out what else writes that status |
@@ -217,6 +217,7 @@ draft, except for `not_immutable`. See [release actions](release-actions.md).
 | `github_failed` | A GitHub API call failed. The line has the answer | Fix that cause, then run the failed jobs again |
 | `files_invalid` | The `files` input is not `true` or `false` | Write `"true"` or `"false"` in the calling workflow |
 | `file_unusable`, `files_missing` | The build jobs gave no files, a `SHA256SUMS` of their own, or a file with an unsafe name | Correct the build job |
+| `file_duplicate` | Two `release-*` artifacts hold a file with the same name | Give each file its own name in the build jobs, then release the next version |
 | `pypi_mismatch` | PyPI does not serve the built wheel and sdist | Run the failed jobs again. If the bytes differ, release the next version |
 | `release_missing` | Not exactly one release has the tag | See [the failed release-please job](release-actions.md#the-release-please-job-failed) |
 | `assets_mismatch` | The release does not hold exactly the built files | For a draft, run the failed jobs again. For a published release, release the next version |
