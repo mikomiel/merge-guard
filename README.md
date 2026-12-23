@@ -136,8 +136,9 @@ To undo this step, or when the gate itself is broken, read
 3. The reviewer approves. `review` turns green, and after green CI the merge run
    squash-merges the pull request.
 
-If it stays open, run this at the root of your repository, with the SHA from step 1
-and the number of the pull request. It needs Python 3.11 or later and a `gh` that is
+If it stays open, the summary of the merge run gives the reason. To see every reason, run
+this at the root of your repository, with the SHA from step 1 and the number of the pull
+request. It needs Python 3.11 or later and a `gh` that is
 logged in, and it changes nothing on GitHub:
 
 ```sh
