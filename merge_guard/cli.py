@@ -91,6 +91,11 @@ def checkup(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _printable(name: str) -> str:
+    """A name from a workflow of the pull request, with no character that acts on a terminal."""
+    return "".join(char if char.isprintable() else ascii(char)[1:-1] for char in name)
+
+
 def explanation(result: dict[str, Any], error: str | None) -> str:
     """The result of ``explain`` for a person."""
     head = f" at {result['head'][:12]}" if result["head"] else ""
@@ -100,6 +105,8 @@ def explanation(result: dict[str, Any], error: str | None) -> str:
         state = item.get("mergeability") or item.get("state")
         state = f" ({state})" if state else ""
         lines += ["", f"{count}. {item['code']}{state}"]
+        if "checks" in item:
+            lines.append(f"   Checks: {', '.join(map(_printable, item['checks']))}")
         lines += _texts(item)
     if error:
         lines += ["", f"A read failed ({error}), so there can be more blockers."]

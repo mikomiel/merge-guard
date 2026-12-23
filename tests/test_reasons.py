@@ -30,6 +30,8 @@ NOT_A_CODE = {
     "not_checked",
     # The state of a pull request in `explain`.
     "not_found", "other_base",
+    # The state of a check in `explain`.
+    "not_passed",
 }
 #: A refusal is written with one of these; its code can be a single word.
 REFUSALS = {"ApiError", "MergeLanded", "Refused", "RulesUnusable", "Unusable"}

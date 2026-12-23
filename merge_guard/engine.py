@@ -825,6 +825,47 @@ def _unlisted_state(api: Forge, number: int, policy: mg.Policy) -> str | None:
     return "draft" if pr.get("draft") is True else None
 
 
+#: The conclusions with which ``explain`` shows a check as failed.
+_FAILED = frozenset({"failure", "timed_out", "startup_failure"})
+
+
+def _explained_checks(runs: Any, statuses: Any, head: str,
+                      policy: mg.Policy) -> dict[str, dict[str, Any]]:
+    """For each code about check runs: the fields that ``explain`` adds to its blocker.
+
+    ``checks`` holds the names. ``state`` says how to show the runs: it picks a
+    text and is no part of the decision.
+    """
+    found: dict[str, tuple[list[str], list[dict[str, Any]]]] = {}
+    try:
+        for code, names, runs_of_code in mg.check_findings(runs, statuses, head, policy):
+            if names:
+                entry = found.setdefault(code, ([], []))
+                entry[0].extend(names)
+                entry[1].extend(runs_of_code)
+    except mg.Unusable:
+        pass  # The decision gives this code itself.
+
+    def failed(run: dict[str, Any]) -> bool:
+        return run.get("status") == "completed" and run.get("conclusion") in _FAILED
+
+    # A failed run is never green, so it is under one of the codes.
+    any_failed = any(failed(run) for _, blocking in found.values() for run in blocking)
+    result: dict[str, dict[str, Any]] = {}
+    for code, (names, blocking) in found.items():
+        result[code] = {"checks": list(dict.fromkeys(names))}
+        if not blocking:  # A missing run.
+            continue
+        if any(map(failed, blocking)):
+            result[code]["state"] = "failed"
+        elif all(run.get("status") == "completed" for run in blocking):
+            result[code]["state"] = "not_passed"
+        # On Forgejo a job that waits for a failed one is not finished, and never runs.
+        elif not any_failed:
+            result[code]["state"] = "unfinished"
+    return result
+
+
 def run_explain(api: Forge, policy: mg.Policy, number: int) -> dict[str, Any]:
     """Every blocker of one pull request, found by the code that decides a merge.
 
@@ -840,10 +881,13 @@ def run_explain(api: Forge, policy: mg.Policy, number: int) -> dict[str, Any]:
         except (ApiError, mg.Unusable) as exc:
             queue.unreadable(decision, exc)
             continue
+        # Grouped by code first: ``refuse`` keeps only the first record of a code.
+        checks = _explained_checks(evidence[2], evidence[3], current["head"]["sha"], policy)
         for code in mg.merge_blockers(*evidence):
             state = ({"mergeability": _mergeability(current)}
                      if code == "mergeability_not_clean" else
-                     {"state": "draft"} if code == "pull_not_ready" and current["draft"] else {})
+                     {"state": "draft"} if code == "pull_not_ready" and current["draft"] else
+                     checks.get(code, {}))
             queue.refuse(decision, code, **state)
         accepted = mg.merge_decision(*evidence)[1]
     found = queue.decisions[0] if queue.decisions else {"head": None}

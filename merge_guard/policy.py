@@ -626,6 +626,17 @@ def checks_green(runs: Any, statuses: Any, head: str, policy: Policy) -> tuple[b
 
 def _check_blockers(runs: Any, statuses: Any, head: str, policy: Policy) -> Iterator[str]:
     """Each reason why :func:`checks_green` refuses, the one it reports first."""
+    return (code for code, _names, _runs in check_findings(runs, statuses, head, policy))
+
+
+def check_findings(runs: Any, statuses: Any, head: str,
+                   policy: Policy) -> Iterator[tuple[str, tuple[str, ...], list[dict[str, Any]]]]:
+    """Each reason of :func:`checks_green` with the names and the runs that block.
+
+    One item for each time that a code applies, in the order of the decision. A
+    missing required run has its name and no run. A status reason has neither.
+    Lazy: an unusable status raises only after the reasons of the check runs.
+    """
     if not isinstance(statuses, list):
         raise Unusable("invalid_check_snapshot")
     latest_runs = latest_check_runs(runs, head)
@@ -634,14 +645,15 @@ def _check_blockers(runs: Any, statuses: Any, head: str, policy: Policy) -> Iter
         named = [run for run in latest_runs
                  if (run["name"], run["app"]["id"]) == (name, ACTIONS_APP_ID)]
         if not named:
-            yield "required_check_run_missing"
-        elif any(run.get("status") != "completed" or run.get("conclusion") != "success"
-                 for run in named):
-            yield "required_check_not_success"
+            yield "required_check_run_missing", (name,), []
+        elif blocking := [run for run in named if run.get("status") != "completed"
+                          or run.get("conclusion") != "success"]:
+            yield "required_check_not_success", (name,), blocking
     # A required run has its own code above, and the gate status has one below.
-    if any(r.get("status") != "completed" or r.get("conclusion") not in {"success", "neutral", "skipped"}
-           for r in latest_runs if (r["name"], r["app"]["id"]) not in required):
-        yield "additional_check_not_green"
+    blocking = [r for r in latest_runs if (r["name"], r["app"]["id"]) not in required and (
+        r.get("status") != "completed" or r.get("conclusion") not in {"success", "neutral", "skipped"})]
+    if blocking:
+        yield "additional_check_not_green", tuple(r["name"] for r in blocking), blocking
     latest_statuses: dict[str, dict[str, Any]] = {}
     for status in statuses:
         if (not isinstance(status, dict) or type(status.get("id")) is not int
@@ -652,14 +664,14 @@ def _check_blockers(runs: Any, statuses: Any, head: str, policy: Policy) -> Iter
             latest_statuses[key] = status
     gate = latest_statuses.pop(policy.gate_context, None)
     if not gate or gate.get("state") != "success":
-        yield "review_status_not_success"
+        yield "review_status_not_success", (), []
     if gate:
         creator = gate.get("creator")
         if (not isinstance(creator, dict)
                 or (creator.get("login"), creator.get("type")) != GATE_PUBLISHER):
-            yield "untrusted_review_status"
+            yield "untrusted_review_status", (), []
     if any(s.get("state") != "success" for s in latest_statuses.values()):
-        yield "additional_status_not_green"
+        yield "additional_status_not_green", (), []
 
 
 #: The changed-file statuses that GitHub and Forgejo document, together.

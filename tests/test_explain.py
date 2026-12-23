@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 from test_batch_preview import DOWN, NOT_READY, Open, policy, sha
 from test_cli import POLICY, next_line, texts
+from test_forgejo import HEAD as FORGEJO_HEAD
+from test_forgejo import adapter, job, jobs_of, runs_page, settings
+from test_forgejo import run as actions_run
 from test_reasons import _table_codes
-from test_runner import pull, review
+from test_runner import check, pull, review, status
 
 from merge_guard import cli, reasons
 from merge_guard import engine as runner
@@ -160,6 +164,138 @@ def test_a_failed_read_keeps_what_was_found_before_it(broken, expected):
     assert result["blockers"][-1]["http_status"] == 502
 
 
+# The checks that block ---------------------------------------------------------------
+
+
+def ran(name="checks", conclusion="success", rid=1, state="completed"):
+    return {**check(), "id": rid, "name": name, "head_sha": sha(1), "status": state,
+            "conclusion": conclusion}
+
+
+def checked(runs, *required):
+    """``explain`` of pull request 1 with these check runs."""
+    fake = Open(FILES)
+    fake.check_runs = lambda head: runs
+    rules = replace(policy(), required_checks=required or ("checks",))
+    return runner.run_explain(fake, rules, 1)
+
+
+def shown(result):
+    return [(item["code"], item.get("checks"), item.get("state")) for item in result["blockers"]]
+
+
+REQUIRED = "required_check_not_success"
+ADDITIONAL = "additional_check_not_green"
+FAILED = [("completed", value, "failed") for value in ("failure", "timed_out", "startup_failure")]
+UNFINISHED = [(value, None, "unfinished") for value in ("in_progress", "queued")]
+NOT_PASSED = [("completed", value, "not_passed")
+              for value in ("cancelled", "action_required", "stale")]
+
+
+def state_texts(code, state):
+    """The texts of the row for this state, which are not those of the code alone."""
+    row = reasons.read()[f"{code}: {state}"]
+    assert row["next_action"] != texts(code)["next_action"]
+    return row
+
+
+@pytest.mark.parametrize(("state", "conclusion", "shown_as"), [
+    *FAILED, *UNFINISHED, *NOT_PASSED, ("completed", "skipped", "not_passed"),
+    ("completed", "neutral", "not_passed")])
+def test_a_required_check_that_blocks_has_its_name_and_state(state, conclusion, shown_as):
+    result = checked([ran(conclusion=conclusion, state=state)])
+    assert result["blockers"] == [{"code": REQUIRED, "checks": ["checks"], "state": shown_as,
+                                   **state_texts(REQUIRED, shown_as)}]
+
+
+@pytest.mark.parametrize(("state", "conclusion", "shown_as"), [*FAILED, *UNFINISHED, *NOT_PASSED])
+def test_an_additional_check_that_blocks_has_its_name_and_state(state, conclusion, shown_as):
+    result = checked([ran(), ran("lint", conclusion, 2, state)])
+    assert result["blockers"] == [{"code": ADDITIONAL, "checks": ["lint"], "state": shown_as,
+                                   **state_texts(ADDITIONAL, shown_as)}]
+
+
+def test_each_state_has_its_own_next_action():
+    for code in (REQUIRED, ADDITIONAL):
+        actions = {state_texts(code, state)["next_action"]
+                   for state in ("failed", "unfinished", "not_passed")}
+        assert len(actions) == 3
+
+
+def test_a_second_failing_required_check_is_not_lost():
+    result = checked([ran("build", None, 1, "queued"), ran("tests", "failure", 2)],
+                     "build", "tests")
+    assert shown(result) == [(REQUIRED, ["build", "tests"], "failed")]
+
+
+@pytest.mark.parametrize(("required", "additional", "states"), [
+    (("in_progress", None), ("completed", "failure"), (None, "failed")),
+    (("completed", "failure"), ("in_progress", None), ("failed", None)),
+    (("completed", "cancelled"), ("completed", "failure"), ("not_passed", "failed")),
+    (("in_progress", None), ("completed", "cancelled"), ("unfinished", "not_passed")),
+])
+def test_unfinished_is_not_said_when_a_check_of_the_head_failed(required, additional, states):
+    result = checked([ran("checks", required[1], 1, required[0]),
+                      ran("lint", additional[1], 2, additional[0])])
+    assert shown(result) == [(REQUIRED, ["checks"], states[0]), (ADDITIONAL, ["lint"], states[1])]
+    for item in result["blockers"]:
+        if "state" not in item:
+            assert item["next_action"] == texts(item["code"])["next_action"]
+
+
+def test_two_jobs_of_one_name_are_named_once():
+    result = checked([ran("checks", "failure", 1), ran("checks", "failure", 2),
+                      ran("lint", "failure", 3), ran("docs", "failure", 4),
+                      ran("lint", "cancelled", 5)])
+    assert shown(result) == [(REQUIRED, ["checks"], "failed"),
+                             (ADDITIONAL, ["lint", "docs"], "failed")]
+
+
+def test_a_missing_required_run_is_named_and_has_no_state():
+    result = checked([ran("tests")], "build", "tests", "e2e")
+    assert shown(result) == [("required_check_run_missing", ["build", "e2e"], None)]
+
+
+@pytest.mark.parametrize(("states", "expected"), [
+    # The required job waits for the other one, which failed.
+    (("blocked", "failure"), [(REQUIRED, ["checks"], None), (ADDITIONAL, ["lint"], "failed")]),
+    (("failure", "waiting"), [(REQUIRED, ["checks"], "failed"), (ADDITIONAL, ["lint"], None)]),
+])
+def test_a_forgejo_job_that_waits_for_a_failed_job_is_not_shown_as_unfinished(states, expected):
+    api = adapter([settings(), runs_page(1, [actions_run(31)], 1),
+                   jobs_of(31, [job(301, 31, "checks", states[0]),
+                                job(302, 31, "lint", states[1])])])
+    runs = [{**item, "head_sha": sha(1)} for item in api.check_runs(FORGEJO_HEAD)]
+    assert shown(checked(runs)) == expected
+
+
+def test_an_unusable_status_after_the_checks_keeps_the_first_reason():
+    fake = Open(FILES)
+    fake.check_runs = lambda head: [ran(conclusion="failure")]
+    fake.statuses = lambda head: [{**status(), "id": None}]
+    result = explain(fake)
+    assert result["reason"] == REQUIRED
+    assert shown(result) == [(REQUIRED, ["checks"], "failed"),
+                             ("invalid_commit_status", None, None)]
+
+
+def test_an_unusable_check_run_names_no_check():
+    result = checked([{**ran(), "head_sha": sha(9)}])
+    assert shown(result) == [("check_head_mismatch", None, None)]
+
+
+@pytest.mark.parametrize("mode", [runner.run_merge, runner.run_batch])
+def test_merge_and_batch_print_no_names(mode):
+    fake = Open(FILES)
+    fake.check_runs = lambda head: [{**ran(conclusion="failure"), "head_sha": head}]
+    options = {"apply": False} if mode is runner.run_merge else {}
+    result = mode(fake, policy(), **options)
+    records = result if mode is runner.run_merge else result["left_out"]
+    assert [set(item) - {"eligible", "merged"} for item in records] == [
+        {"number", "head", "reason"}] * 3
+    assert {item["reason"] for item in records} == {REQUIRED}
+
+
 # The texts ---------------------------------------------------------------------------
 
 
@@ -233,6 +369,22 @@ Pull request 1 at {sha(1)[:12]}: the gate would not merge it.
 """, "")
     assert command(Open(FILES), "--pr", "2", "--text")[1] == (
         f"Pull request 2 at {sha(2)[:12]}: the gate would merge it.\n")
+
+
+def test_the_text_prints_the_names_of_checks_with_no_character_that_acts(command, monkeypatch,
+                                                                         tmp_path):
+    monkeypatch.setattr(reasons, "DOCUMENT", tmp_path / "reasons.md")
+    name = "a\x1b[2J\r\nb\u2028c\u202ed\x00\x9b\ud800 \u00e9"
+    fake = Open(FILES)
+    fake.check_runs = lambda head: [ran(), ran(name, "failure", 2), ran("lint", "failure", 3)]
+    assert command(fake, "--pr", "1", "--text") == (cli.EXIT_OK, f"""\
+Pull request 1 at {sha(1)[:12]}: the gate would not merge it.
+
+1. additional_check_not_green (failed)
+   Checks: a\\x1b[2J\\r\\nb\\u2028c\\u202ed\\x00\\x9b\\ud800 \u00e9, lint
+""", "")
+    (blocker,) = json.loads(command(fake, "--pr", "1")[1])["result"]["blockers"]
+    assert blocker["checks"] == [name, "lint"]
 
 
 def test_the_text_of_a_merged_pull_request_says_that_nothing_is_left(command):

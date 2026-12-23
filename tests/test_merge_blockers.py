@@ -155,3 +155,33 @@ def test_each_missing_required_check_is_a_blocker():
     assert every(data) == ["required_check_run_missing"] * 2
     assert mg.checks_green([], data["statuses"], HEAD, POLICY) == (
         False, "required_check_run_missing")
+
+
+def test_the_check_findings_are_the_check_blockers_with_their_names():
+    names_of = {"required_check_run_missing": ("build",), "required_check_not_success": ("tests",),
+                "additional_check_not_green": ("lint",)}
+    for names in COMBINATIONS:
+        data = broken(*names)
+        found = list(mg.check_findings(data["runs"], data["statuses"], HEAD, POLICY))
+        assert [code for code, _, _ in found] == [name for name in names if name in CHECKS], names
+        for code, named, runs in found:
+            assert named == names_of.get(code, ()), names
+            assert [run["name"] for run in runs] == (
+                [] if code == "required_check_run_missing" else list(named)), names
+
+
+def test_two_jobs_of_one_name_are_one_finding():
+    runs = [run("build", conclusion="failure"), run("build", conclusion="cancelled", rid=2),
+            run("tests", rid=3)]
+    ((code, names, blocking),) = mg.check_findings(runs, [gate_status()], HEAD, POLICY)
+    assert (code, names, blocking) == ("required_check_not_success", ("build",), runs[:2])
+
+
+def test_the_check_findings_come_before_an_unusable_status():
+    data = broken("required_check_not_success")
+    data["statuses"][1]["id"] = None
+    found = mg.check_findings(data["runs"], data["statuses"], HEAD, POLICY)
+    assert next(found)[0] == "required_check_not_success"
+    with pytest.raises(mg.Unusable, match="invalid_commit_status"):
+        next(found)
+    assert first(data) == (False, "required_check_not_success")
