@@ -351,6 +351,21 @@ def test_the_pull_listing_holds_only_the_base_branch(live):
     assert head not in [entry["head"]["sha"] for entry in listed]
 
 
+def test_an_approval_from_before_a_base_change_does_not_count_on_a_live_forgejo(live):
+    live.admin.call("POST", f"/repos/{live.repository}/branches",
+                    {"new_branch_name": "stack", "old_ref_name": "main"})
+    number, head, _ = live.open_pull("stacked", "docs/stacked.md", base="stack")
+    live.review("review-bot", number, head, "APPROVED")
+    api = live.adapter()
+    assert api.base_changed_at(number) is None
+    live.admin.call("PATCH", f"/repos/{live.repository}/pulls/{number}", {"base": "main"})
+    assert datetime.fromisoformat(api.base_changed_at(number)).tzinfo is not None
+    assert _verdict(api, live.policy, head) == ("pending", "approval_before_base_change")
+    time.sleep(2)  # The times have a resolution of one second.
+    live.review("review-bot", number, head, "APPROVED")
+    assert _verdict(api, live.policy, head) == UNCHECKED
+
+
 def _decision(api: forgejo.Forgejo, policy: mg.Policy, number: int) -> dict[str, Any]:
     [decision] = [item for item in engine.run_merge(api, policy, False)
                   if item["number"] == number]

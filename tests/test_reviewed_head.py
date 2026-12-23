@@ -301,17 +301,17 @@ def test_only_the_latest_decisive_review_of_an_identity_counts():
 
 def test_a_draft_still_reads_as_a_draft():
     prs = [{**pull(draft=True), "reviews": [reviewer("Looks good.")],
-            "head_committed_at": HEAD_COMMITTED_AT}]
+            "base_changed_at": None, "head_committed_at": HEAD_COMMITTED_AT}]
     assert mg.review_plan(prs, strict()) == {HEAD: ("pending", "pull_request_is_draft")}
     prs[0]["draft"] = False
     assert mg.review_plan(prs, strict()) == {HEAD: ("pending", "reviewed_head_missing")}
 
 
 def test_a_bad_line_on_one_pull_request_does_not_stop_the_others():
-    other = {**pull(number=2, head={"sha": OTHER_HEAD}), "head_committed_at": HEAD_COMMITTED_AT,
+    other = {**pull(number=2, head={"sha": OTHER_HEAD}), "base_changed_at": None, "head_committed_at": HEAD_COMMITTED_AT,
              "reviews": [with_state(review("APPROVED", commit=OTHER_HEAD),
                                     f"Reviewed-Head: {OTHER_HEAD}")]}
-    bad = {**pull(), "head_committed_at": HEAD_COMMITTED_AT, "reviews": [reviewer("")]}
+    bad = {**pull(), "base_changed_at": None, "head_committed_at": HEAD_COMMITTED_AT, "reviews": [reviewer("")]}
     assert mg.review_plan([bad, other], strict()) == {
         HEAD: ("pending", "reviewed_head_missing"),
         OTHER_HEAD: ("success", "approved_at_head"),

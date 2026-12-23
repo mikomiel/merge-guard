@@ -74,6 +74,12 @@ def run(api):
     return engine.run_merge(api, RULE, apply=True)
 
 
+def test_a_request_does_not_merge_an_approval_from_before_the_base_change(job):
+    job.base_changed_at = lambda number: "2026-11-11T07:30:30Z"
+    [decision] = run(job)
+    assert (decision["reason"], job.merged) == ("approval_before_base_change", [])
+
+
 def test_first_delivery_only_merges_requested_head(job):
     read = job.pull
     def target_only(number):

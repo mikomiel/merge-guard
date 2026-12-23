@@ -24,6 +24,7 @@ RELAY_PULL_REQUEST_TYPES = [
     "ready_for_review",
     "converted_to_draft",
     "closed",
+    "edited",
 ]
 RELAY_REVIEW_TYPES = ["submitted", "edited", "dismissed"]
 
@@ -86,6 +87,8 @@ def test_review_relay_is_zero_permission_and_covers_all_transitions(path):
         "pull_request_review": {"types": RELAY_REVIEW_TYPES},
     }
     assert document["jobs"] == {"relay": {
+        "if": "github.event_name != 'pull_request' || github.event.action != 'edited'"
+              " || github.event.changes.base",
         "runs-on": "ubuntu-24.04",
         "timeout-minutes": 5,
         "steps": [{"run": 'echo "Pull request or review event received"'}],
