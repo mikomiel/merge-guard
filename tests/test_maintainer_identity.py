@@ -1,9 +1,8 @@
 """The login alphabet and the maintainer permissions depend on the forge.
 
-GitHub keeps the rules it had before the forge port: a login of letters,
-digits and "-", and the permissions write, maintain and admin. Forgejo also
-allows "_" and "." in a login and reports a repository owner as "owner", so
-only a Forgejo run widens the rules.
+On GitHub a login holds letters, digits, "-" and "_", which an enterprise managed
+user has, and the permissions are write, maintain and admin. Forgejo also allows
+"." in a login and reports a repository owner as "owner".
 """
 
 from __future__ import annotations
@@ -31,7 +30,7 @@ class Forge:
         return {"user": {"id": USERS[login]}, "permission": self.permission}
 
 
-USERS = {"carol": 99, "a.b": 98, "a_b": 97}
+USERS = {"carol": 99, "a.b": 98, "a_b": 97, "mona-cat_octo": 95}
 
 
 def review(login: str) -> dict:
@@ -42,10 +41,18 @@ def review(login: str) -> dict:
 @pytest.mark.parametrize("name", ["github", None])
 def test_a_github_login_keeps_the_github_alphabet(name):
     api = Forge(name)
-    for login in ("a_b", "a.b"):
+    for login in ("a.b", "..", "a/b", "a b", "a%2Fb", "a?b", "a#b", "\u00e9_octo", ""):
         with pytest.raises(ApiError, match="maintainer_identity_unusable"):
             engine.maintainer_ids(api, [review(login)], "author")
     assert api.asked == []
+
+
+@pytest.mark.parametrize("name", ["github", None])
+def test_a_github_managed_user_is_a_maintainer(name):
+    api = Forge(name)
+    reviews = [review("mona-cat_octo"), review("a_b")]
+    assert engine.maintainer_ids(api, reviews, "author") == {95, 97}
+    assert api.asked == ["collaborators/mona-cat_octo/permission", "collaborators/a_b/permission"]
 
 
 @pytest.mark.parametrize("name", ["github", None])

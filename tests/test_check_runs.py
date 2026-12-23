@@ -40,6 +40,8 @@ def decide(runs, workflows=None):
     def request(path, method="GET", body=None):
         asked.append(path.partition("?")[0])
         if path.startswith("commits/"):
+            # The policy relies on it: GitHub then leaves out the older attempts.
+            assert path.startswith(f"{CHECK_RUNS}?filter=latest&")
             return {"total_count": len(runs), "check_runs": runs}
         if workflows is None:
             raise ApiError("github_api_failed")
@@ -120,13 +122,53 @@ def test_a_run_without_a_check_suite_is_replaced_by_nothing(suite):
     assert decide([newer]) == (GREEN, [CHECK_RUNS])
 
 
-def test_a_newer_run_in_the_same_suite_replaces_the_older_one():
-    assert decide([check(1, 11, "failure"), check(2, 11)]) == (GREEN, [CHECK_RUNS])
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "skipped", None])
+@pytest.mark.parametrize("order", [1, -1])
+def test_every_job_of_one_name_in_a_workflow_run_counts(conclusion, order):
+    # Two jobs of one attempt. The list holds no older attempt (filter=latest).
+    for runs in ([check(1, 11, conclusion), check(2, 11)], [check(1, 11), check(2, 11, conclusion)]):
+        assert decide(runs[::order]) == (RED, [CHECK_RUNS])
+    assert decide([check(1, 11), check(2, 11)]) == (GREEN, [CHECK_RUNS])
+
+
+@pytest.mark.parametrize("conclusion, verdict", [
+    ("failure", (False, "additional_check_not_green")), ("skipped", GREEN), ("neutral", GREEN)])
+def test_every_job_of_an_additional_name_counts(conclusion, verdict):
+    runs = [check(1, 11), check(2, 11, conclusion, "lint"), check(3, 11, "success", "lint")]
+    assert decide(runs)[0] == verdict
+
+
+def test_a_newer_workflow_run_replaces_every_job_of_the_older_one():
+    older = [check(1, 11, "failure"), check(2, 11)]
+    workflows = {11: CI, 12: CI}
+    assert decide([*older, check(3, 12), check(4, 12)], workflows) == (GREEN, BOTH_READS)
+    assert decide([*older, check(3, 12, "failure"), check(4, 12)], workflows)[0] == RED
+    assert decide([*older, check(3, 12), check(4, 12)], {11: OTHER, 12: CI})[0] == RED
+
+
+@pytest.mark.parametrize("app", [mg.ACTIONS_APP_ID, 57789])
+@pytest.mark.parametrize("conclusion", [
+    "failure", "cancelled", "stale", "timed_out", "action_required", "startup_failure", None])
+def test_an_additional_check_of_any_app_must_not_be_red_or_pending(app, conclusion):
+    runs = [check(1, 11), check(2, 12, conclusion, "scan", app)]
+    assert decide(runs)[0] == (False, "additional_check_not_green")
+
+
+@pytest.mark.parametrize("state", ["pending", "failure", "error"])
+def test_an_additional_status_must_be_a_success(state):
+    def verdict(value):
+        status = {"id": 2, "context": "external", "state": value}
+        return mg.checks_green([check(1, 11)], [*GATE, status], HEAD, policy())
+
+    assert verdict(state) == (False, "additional_status_not_green")
+    assert verdict("success") == GREEN
 
 
 def test_another_app_keeps_its_newest_run_of_a_name():
     runs = [check(1, 10), check(2, 20, "failure", "scan", 57789), check(3, 21, "neutral", "scan", 57789)]
     assert decide(runs) == (GREEN, [CHECK_RUNS])
+    one_suite = [check(1, 10), check(2, 20, "failure", "scan", 57789), check(3, 20, "neutral", "scan", 57789)]
+    assert decide(one_suite) == (GREEN, [CHECK_RUNS])
 
 
 @pytest.mark.parametrize("runs", [

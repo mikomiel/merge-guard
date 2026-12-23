@@ -242,6 +242,23 @@ def _timestamp(value: Any, unusable: str) -> datetime:
     return stamp
 
 
+def newest_base_change(entries: list[Any], kind: str, names: frozenset[str]) -> str | None:
+    """The time of the newest entry whose ``kind`` is in ``names``, or None without one.
+
+    ``entries`` is the complete list of a forge. An entry that cannot be judged is
+    a refusal: it could be the base change.
+    """
+    newest: tuple[datetime, str] | None = None
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get(kind), str):
+            raise Unusable("base_change_unusable")
+        if entry[kind] in names:
+            stamp = _timestamp(entry.get("created_at"), "base_change_unusable")
+            if newest is None or stamp > newest[0]:
+                newest = stamp, entry["created_at"]
+    return newest[1] if newest else None
+
+
 #: A line of an approval's body is a candidate for the reviewed-head line when,
 #: without its leading spaces and tabs, it starts with this key in any case.
 #: ``docs/design/reviewed-head.md`` ("The line") owns the grammar.
@@ -315,6 +332,10 @@ def _latest_decisive(reviews: list[Any], author: str, maintainers: Any,
     Trusted is the configured reviewer, or a user whose id is in ``maintainers``.
     The pull request author never counts. Every review is validated, counted or
     not, so a malformed one is refused whoever wrote it.
+
+    GitHub documents ``commit_id`` null for a commit that no longer exists. Such
+    a review can still request changes or withdraw a change request, but as an
+    approval it is for no head: null never equals one.
     """
     latest: dict[int, dict[str, Any]] = {}
     for item in reviews:
@@ -332,7 +353,8 @@ def _latest_decisive(reviews: list[Any], author: str, maintainers: Any,
             user.get("type") == "User" and user["id"] in maintainers)
         if not trusted or user.get("login") == author or state not in DECISIVE:
             continue
-        if not valid_sha(item.get("commit_id")):
+        if "commit_id" not in item or not (
+                item["commit_id"] is None or valid_sha(item["commit_id"])):
             raise Unusable("invalid_review_commit")
         previous = latest.get(user["id"])
         if previous is None or item["id"] > previous["id"]:
@@ -365,7 +387,8 @@ def approvals_at_head(reviews: Any, head: str, author: str, maintainers: Any,
 
 
 def review_verdict(reviews: Any, head: str, author: str, maintainers: Any, policy: Policy,
-                   head_committed_at: str, carried: Any = frozenset()) -> tuple[str, str]:
+                   head_committed_at: str, carried: Any = frozenset(),
+                   base_changed_at: str | None = None) -> tuple[str, str]:
     """Latest decisive state per verified identity; any change request blocks.
 
     ``maintainers`` holds numeric user ids the API verified as write/maintain/
@@ -378,14 +401,24 @@ def review_verdict(reviews: Any, head: str, author: str, maintainers: Any, polic
     ``head_committed_at`` is required rather than optional: a caller that cannot
     supply it cannot get ``approved_at_head``.
 
+    An approval of ``head`` and a carried one count only when they were submitted
+    after ``base_changed_at``, the newest change of the base branch: another base
+    gives another diff. None says that the base never changed, so a caller that
+    acts on a success must have read it (``Forge.base_changed_at``). Both times
+    come from the forge's clock, so there is no tolerance, and an approval of the
+    same second does not count.
+
     With ``policy.require_reviewed_head`` an approval of ``head`` that passes
-    that check must also attest the head: its review carries ``edit_state``
-    (see :func:`_review_reviewed_head_code`), unedited, with a last line that
-    names ``head``. The rank is a change request, then an approval that attests,
-    then the ``reviewed_head_*`` code of the newest approval of ``head`` that
-    was set aside, then ``current_head_approval_required``. An approval of an
-    earlier head is never examined, so it keeps that last reason. A bad line is
-    a reason, never an :class:`Unusable`.
+    the timestamp check must also attest the head: its review carries
+    ``edit_state`` (see :func:`_review_reviewed_head_code`), unedited, with a last
+    line that names ``head``.
+
+    The rank is a change request, then an approval that counts, then the code of
+    the newest approval that was set aside (``reviewed_head_*``, or
+    ``approval_before_base_change`` when nothing else is wrong with it), then
+    ``current_head_approval_required``. An approval of an earlier head that does
+    not carry is never examined, so it keeps that last reason. A bad line is a
+    reason, never an :class:`Unusable`.
     """
     if not valid_sha(head) or not isinstance(reviews, list) or not author:
         raise Unusable("invalid_review_snapshot")
@@ -394,6 +427,8 @@ def review_verdict(reviews: Any, head: str, author: str, maintainers: Any, polic
     if not isinstance(carried, (set, frozenset)):
         raise Unusable("invalid_carried_set")
     head_committed = _timestamp(head_committed_at, "invalid_head_commit_time")
+    base_changed = (None if base_changed_at is None
+                    else _timestamp(base_changed_at, "base_change_unusable"))
     if not policy.carry_unchanged_diff or policy.require_reviewed_head:
         # The runner never supplies carry evidence under this policy. Zeroing it
         # here as well means a direct caller of this function cannot reintroduce
@@ -409,24 +444,31 @@ def review_verdict(reviews: Any, head: str, author: str, maintainers: Any, polic
     for item in latest.values():
         if not _counts_as_approval(item, policy):
             continue
-        if item["commit_id"] == head:
+        code = None
+        at_head = item["commit_id"] == head
+        if at_head:
             submitted = _timestamp(item.get("submitted_at"), "invalid_review_submitted_at")
             if submitted + timedelta(seconds=REVIEW_ASSOCIATION_TOLERANCE_SECONDS) < head_committed:
                 # The commit did not exist when this approval was written, so
                 # the approval says nothing about it. Let the carried branch and
                 # the final refusal decide instead of inventing a success.
                 continue
-            if not policy.require_reviewed_head:
-                return "success", "approved_at_head"
+            if policy.require_reviewed_head:
+                code = _review_reviewed_head_code(item, head)
+        elif item["commit_id"] not in carried:
+            continue
+        if code is None and base_changed is not None and _timestamp(
+                item.get("submitted_at"), "invalid_review_submitted_at") <= base_changed:
+            code = "approval_before_base_change"
+        if code is not None:
+            set_aside.append((item["id"], code))
+        elif policy.require_reviewed_head:
             # Every approval of the head is weighed before the rank, so the
             # answer does not depend on the order of the reviews.
-            code = _review_reviewed_head_code(item, head)
-            if code is None:
-                attested = True
-            else:
-                set_aside.append((item["id"], code))
-            continue
-        if item["commit_id"] in carried:
+            attested = True
+        elif at_head:
+            return "success", "approved_at_head"
+        else:
             return "success", f"approved at {item['commit_id'][:12]} (carried, unchanged diff)"
     if attested:
         return "success", "approved_at_head"
@@ -460,7 +502,7 @@ def review_plan(prs: Any, policy: Policy) -> dict[str, tuple[str, str]]:
 
     Each snapshot entry must carry ``head_committed_at``: the runner reads it
     from the head commit itself, and an entry without it is unusable rather
-    than approved.
+    than approved. So is one without ``base_changed_at`` (None: no change).
     """
     if not isinstance(prs, list):
         raise Unusable("invalid_pull_snapshot")
@@ -468,10 +510,13 @@ def review_plan(prs: Any, policy: Policy) -> dict[str, tuple[str, str]]:
     for pr in prs:
         if not pull_scope(pr, policy):
             raise Unusable("invalid_pull_scope")
+        if "base_changed_at" not in pr:
+            raise Unusable("invalid_pull_snapshot")
         head = pr["head"]["sha"]
         state, reason = review_verdict(
             pr.get("reviews"), head, pr["user"]["login"], set(pr.get("maintainers", ())),
-            policy, pr.get("head_committed_at"), frozenset(pr.get("carried_heads", ())))
+            policy, pr.get("head_committed_at"), frozenset(pr.get("carried_heads", ())),
+            pr["base_changed_at"])
         if pr["draft"]:
             state, reason = "pending", "pull_request_is_draft"
         if head not in result or SEVERITY[state] > SEVERITY[result[head][0]]:
@@ -479,29 +524,36 @@ def review_plan(prs: Any, policy: Policy) -> dict[str, tuple[str, str]]:
     return result
 
 
+def _check_suite(run: dict[str, Any]) -> int | None:
+    suite = run.get("check_suite")
+    return suite["id"] if isinstance(suite, dict) and type(suite.get("id")) is int else None
+
+
 def _check_source(run: dict[str, Any]) -> tuple[str, int] | None:
     """What a newer run of the same name and app must share to replace this one.
 
     For the Actions app it is the workflow, which the adapter adds as
-    ``workflow_id``. A run whose workflow is unknown is replaced only inside its
-    own check suite, and without a suite by nothing: it stays separate evidence.
+    ``workflow_id``. A run whose workflow is unknown has its own check suite as
+    the source, or itself without a suite: it stays separate evidence.
     Another app has no workflow, so its newest run of a name counts.
     """
     if run["app"]["id"] != ACTIONS_APP_ID:
         return None
     if type(run.get("workflow_id")) is int:
         return "workflow", run["workflow_id"]
-    suite = run.get("check_suite")
-    if isinstance(suite, dict) and type(suite.get("id")) is int:
-        return "suite", suite["id"]
-    return "run", run["id"]
+    suite = _check_suite(run)
+    return ("run", run["id"]) if suite is None else ("suite", suite)
 
 
-def latest_check_runs(runs: Any, head: str) -> dict[tuple[Any, ...], dict[str, Any]]:
-    """The newest check run per (name, app, source) for this exact head.
+def latest_check_runs(runs: Any, head: str) -> list[dict[str, Any]]:
+    """The check runs that count for this exact head.
 
     Runs of one name from different workflows are separate evidence, so a newer
     run of one workflow never replaces the run of another (:func:`_check_source`).
+    Of one workflow, every run of the name in its newest check suite counts: they
+    are different jobs of one attempt, so none replaces another. The adapter
+    leaves out the runs of an older attempt, which has the same suite
+    (``filter=latest`` on GitHub), so a re-run still replaces what it ran again.
 
     A snapshot about another commit is unusable, not evidence of absence: the
     missing-required-run state (#14) must never be inferred from a response that
@@ -509,7 +561,8 @@ def latest_check_runs(runs: Any, head: str) -> dict[tuple[Any, ...], dict[str, A
     """
     if not isinstance(runs, list) or not valid_sha(head):
         raise Unusable("invalid_check_snapshot")
-    latest: dict[tuple[Any, ...], dict[str, Any]] = {}
+    newest: dict[tuple[Any, ...], dict[str, Any]] = {}
+    keyed: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     for run in runs:
         if (not isinstance(run, dict) or type(run.get("id")) is not int
                 or not isinstance(run.get("name"), str) or not run["name"]
@@ -518,9 +571,11 @@ def latest_check_runs(runs: Any, head: str) -> dict[tuple[Any, ...], dict[str, A
         if run.get("head_sha") != head:
             raise Unusable("check_head_mismatch")
         key = (run["name"], run["app"]["id"], _check_source(run))
-        if key not in latest or run["id"] > latest[key]["id"]:
-            latest[key] = run
-    return latest
+        keyed.append((key, run))
+        if key not in newest or run["id"] > newest[key]["id"]:
+            newest[key] = run
+    return [run for key, run in keyed if run is newest[key] or (
+        run["app"]["id"] == ACTIONS_APP_ID and _check_suite(run) == _check_suite(newest[key]))]
 
 
 def missing_required_check(runs: Any, head: str, policy: Policy) -> str | None:
@@ -529,7 +584,7 @@ def missing_required_check(runs: Any, head: str, policy: Policy) -> str | None:
     Absence is a different state from a failed or pending run: the remedy is
     recovery (dispatch the workflow for the branch), not a code change (#14).
     """
-    present = {key[:2] for key in latest_check_runs(runs, head)}
+    present = {(run["name"], run["app"]["id"]) for run in latest_check_runs(runs, head)}
     for name in policy.required_checks:
         if (name, ACTIONS_APP_ID) not in present:
             return name
@@ -541,8 +596,8 @@ def checks_green(runs: Any, statuses: Any, head: str, policy: Policy) -> tuple[b
 
     A required context with no run for this head is the named
     ``required_check_run_missing`` refusal; a run that exists but is not
-    completed successfully stays ``required_check_not_success``. Every workflow
-    that has a run of a required name must have passed it. The gate status
+    completed successfully stays ``required_check_not_success``. Every job of a
+    required name must have passed, in every workflow that has one. The gate status
     must be published by the Actions app itself (`github-actions[bot]`), which is
     the identity a workflow using the repository token gets. Only the
     default-branch workflows hold `statuses: write`, and `trusted_context` pins
@@ -559,7 +614,8 @@ def _check_blockers(runs: Any, statuses: Any, head: str, policy: Policy) -> Iter
     latest_runs = latest_check_runs(runs, head)
     required = {(name, ACTIONS_APP_ID) for name in policy.required_checks}
     for name in policy.required_checks:
-        named = [run for key, run in latest_runs.items() if key[:2] == (name, ACTIONS_APP_ID)]
+        named = [run for run in latest_runs
+                 if (run["name"], run["app"]["id"]) == (name, ACTIONS_APP_ID)]
         if not named:
             yield "required_check_run_missing"
         elif any(run.get("status") != "completed" or run.get("conclusion") != "success"
@@ -567,7 +623,7 @@ def _check_blockers(runs: Any, statuses: Any, head: str, policy: Policy) -> Iter
             yield "required_check_not_success"
     # A required run has its own code above, and the gate status has one below.
     if any(r.get("status") != "completed" or r.get("conclusion") not in {"success", "neutral", "skipped"}
-           for key, r in latest_runs.items() if key[:2] not in required):
+           for r in latest_runs if (r["name"], r["app"]["id"]) not in required):
         yield "additional_check_not_green"
     latest_statuses: dict[str, dict[str, Any]] = {}
     for status in statuses:
@@ -634,7 +690,7 @@ def changed_paths(comparison: Any, declared: Any, base: str) -> list[str]:
 
 
 def _segment_match(pattern: str, path: str) -> bool:
-    """Glob that never lets `*` cross a `/` boundary."""
+    """Glob that never lets `*` cross a `/` boundary. Only `*` is a wildcard."""
     pattern_parts = pattern.split("/")
     path_parts = path.split("/")
     if len(pattern_parts) != len(path_parts):
@@ -644,7 +700,8 @@ def _segment_match(pattern: str, path: str) -> bool:
             continue
         if "*" in want:
             import fnmatch
-            if fnmatch.fnmatchcase(got, want):
+            # fnmatch also reads `[` and `?`. In brackets each is a plain character.
+            if fnmatch.fnmatchcase(got, re.sub(r"[\[?]", r"[\g<0>]", want)):
                 continue
         return False
     return True
@@ -693,11 +750,11 @@ def _comparison_head_commit_time(comparison: Any, head: str) -> str:
 
 
 def merge_decision(pr: Any, reviews: Any, runs: Any, statuses: Any, comparison: Any,
-                   maintainers: Any, policy: Policy,
-                   carried: Any = frozenset()) -> tuple[bool, str]:
+                   maintainers: Any, policy: Policy, carried: Any = frozenset(),
+                   base_changed_at: str | None = None) -> tuple[bool, str]:
     """Whether the gate merges this pull request, and the first reason if it does not."""
     code = next(merge_blockers(pr, reviews, runs, statuses, comparison, maintainers, policy,
-                               carried), None)
+                               carried, base_changed_at), None)
     if code is not None:
         return False, code
     paths = changed_paths(comparison, pr.get("changed_files"), pr["base"]["sha"])
@@ -705,8 +762,8 @@ def merge_decision(pr: Any, reviews: Any, runs: Any, statuses: Any, comparison: 
 
 
 def merge_blockers(pr: Any, reviews: Any, runs: Any, statuses: Any, comparison: Any,
-                   maintainers: Any, policy: Policy,
-                   carried: Any = frozenset()) -> Iterator[str]:
+                   maintainers: Any, policy: Policy, carried: Any = frozenset(),
+                   base_changed_at: str | None = None) -> Iterator[str]:
     """Each reason why the gate refuses this pull request, in the order of the decision.
 
     The first one is the decision, and nothing after it is computed until the
@@ -729,8 +786,8 @@ def merge_blockers(pr: Any, reviews: Any, runs: Any, statuses: Any, comparison: 
         yield from checks
     if not mergeable or state != "clean":
         yield "mergeability_not_clean"
-    yield from _until_unusable(
-        _review_blockers(pr, reviews, comparison, maintainers, policy, carried))
+    yield from _until_unusable(_review_blockers(
+        pr, reviews, comparison, maintainers, policy, carried, base_changed_at))
     # Nothing is left of them here when a blocked head already named them.
     yield from checks
     yield from _until_unusable(_path_blockers(pr, comparison, policy))
@@ -748,17 +805,17 @@ def _until_unusable(codes: Iterator[str]) -> Iterator[str]:
 
 
 def _review_blockers(pr: Any, reviews: Any, comparison: Any, maintainers: Any, policy: Policy,
-                     carried: Any) -> Iterator[str]:
+                     carried: Any, base_changed_at: str | None) -> Iterator[str]:
     head, author = pr["head"]["sha"], pr["user"]["login"]
     head_committed_at = _comparison_head_commit_time(comparison, head)
     state, reason = review_verdict(reviews, head, author, maintainers, policy,
-                                   head_committed_at, carried)
+                                   head_committed_at, carried, base_changed_at)
     if state != "success":
         yield reason
     # Even when a maintainer can approve, unattended merges require
     # the configured reviewer.
     elif review_verdict(reviews, head, author, set(), policy,
-                        head_committed_at, carried)[0] != "success":
+                        head_committed_at, carried, base_changed_at)[0] != "success":
         yield "configured_reviewer_required_for_automerge"
 
 

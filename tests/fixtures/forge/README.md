@@ -111,7 +111,9 @@ For GitHub the adapter calls `gh api`. A replay answers the command
 `gh api --hostname github.com --method <method> <path without the leading />`
 with the body on standard output, and exits 0 for a 2xx status. For any other
 status it exits 1 and ends its error line with the status, for example
-`gh: recorded (HTTP 409)`.
+`gh: recorded (HTTP 409)`. For the list of open pull requests the command ends
+with `--jq <filter>`, which keeps only the number and the head of each entry. A
+replay may ignore it.
 
 ## Replaying a case
 
@@ -121,7 +123,11 @@ status it exits 1 and ends its error line with the status, for example
    method and path are equal, its query parameters are equal in any order, and
    its JSON body is equal. A request takes the first matching exchange that no
    earlier request took, so a repeated request gets its responses in the
-   recorded order. A request with no matching exchange fails the case.
+   recorded order. A request with no matching exchange fails the case, with
+   one exception: when a case records no read of the base changes
+   (`/issues/<number>/events` on GitHub, `/issues/<number>/timeline` on
+   Forgejo), answer it with one entry that is not a base change:
+   `[{"event": "reviewed", "type": "review"}]` and `X-Total-Count: 1`.
 3. Make the engine call for `run.mode`. `status` computes the review verdicts
    with no write and no event head. `review` computes them with `run.apply`
    and `run.event_head`. `merge` decides the merge with `run.apply`.

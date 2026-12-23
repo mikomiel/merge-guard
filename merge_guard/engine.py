@@ -29,11 +29,13 @@ from . import policy as mg
 from .forge import ApiError, Forge, MergeLanded
 from .github import GitHub  # noqa: F401 -- importable from here, as before the port
 
-SAFE_LOGIN = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")
+#: GitHub puts "_" in the login of an enterprise managed user, between the name
+#: and the short code of the enterprise.
+SAFE_LOGIN = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
 MAINTAINER_PERMISSIONS = {"write", "maintain", "admin"}
-#: A Forgejo login can also hold "_" and ".", and Forgejo reports the
+#: A Forgejo login can also hold ".", and Forgejo reports the
 #: permission of a repository owner as "owner". These apply on Forgejo only.
-FORGEJO_SAFE_LOGIN = SAFE_LOGIN | {"_", "."}
+FORGEJO_SAFE_LOGIN = SAFE_LOGIN | {"."}
 FORGEJO_MAINTAINER_PERMISSIONS = MAINTAINER_PERMISSIONS | {"owner"}
 
 
@@ -48,7 +50,7 @@ def maintainer_ids(api: Forge, reviews: Any, author: str) -> set[int]:
     Reviews are pre-filtered before the API call: human identity, not the
     author, a decisive state and a login usable as an API path segment. The
     permission payload must name the same user id, and each user is asked once.
-    On Forgejo a login can also hold "_" and ".", and "owner" also counts.
+    On Forgejo a login can also hold ".", and "owner" also counts.
     """
     if not isinstance(reviews, list):
         raise ApiError("reviews_unusable")
@@ -277,8 +279,12 @@ def _deep_read(api: Forge, number: Any, heads: list[str], policy: mg.Policy,
     pr["maintainers"] = sorted(maintainer_ids(api, pr["reviews"], pr["user"]["login"]))
     pr["reviews"] = with_edit_state(api, pr, pr["reviews"], set(pr["maintainers"]), policy)
     pr["carried_heads"] = sorted(carried_heads(api, pr, pr["reviews"], policy))
+    pr["base_changed_at"] = None
     # Evidence that the verdict cannot use is a failure of this pull request.
-    mg.review_plan([pr], policy)
+    if mg.review_plan([pr], policy)[pr["head"]["sha"]][0] == "success":
+        # Only an approval that would count is worth the read.
+        pr["base_changed_at"] = api.base_changed_at(number)
+        mg.review_plan([pr], policy)
     return pr
 
 
@@ -466,14 +472,16 @@ def close_referenced_issues(api: Forge, pull_number: int) -> tuple[list[int], li
 def _evidence(api: Forge, current: dict[str, Any], policy: mg.Policy,
               comparison: Any = None) -> tuple[Any, ...]:
     """Everything that the merge decision for one pull request needs, read now."""
-    head = current["head"]["sha"]
+    head, author = current["head"]["sha"], current["user"]["login"]
     reviews = api.reviews(current["number"])
-    maintainers = maintainer_ids(api, reviews, current["user"]["login"])
+    maintainers = maintainer_ids(api, reviews, author)
     reviews = with_edit_state(api, current, reviews, maintainers, policy)
     comparison = comparison or api.compare(current["base"]["sha"], head)
     carried = carried_heads(api, current, reviews, policy)
+    approved = carried or mg.approvals_at_head(reviews, head, author, maintainers, policy)
+    base_changed_at = api.base_changed_at(current["number"]) if approved else None
     return (current, reviews, api.check_runs(head), api.statuses(head), comparison,
-            maintainers, policy, carried)
+            maintainers, policy, carried, base_changed_at)
 
 
 def _decide(api: Forge, current: dict[str, Any], policy: mg.Policy,
