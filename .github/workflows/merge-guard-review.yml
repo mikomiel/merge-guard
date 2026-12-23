@@ -29,7 +29,7 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      - uses: mikomiel/merge-guard@e7967c07fa04edab09f7a5028cefaedccccf91a3  # v0.6.0: a failure stays on its own pull request
+      - uses: mikomiel/merge-guard@0e53a155181005cf7e383722e035069303cd9a30  # v0.9.0: an approval counts only after the last base change
         with:
           mode: review
           token: ${{ github.token }}
