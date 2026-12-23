@@ -333,11 +333,12 @@ the exit code as a gate: read `problems` and `not_checked`.**
 | --- | --- | --- |
 | `reviewer` | `reviewer_id`, `reviewer_login` and `reviewer_type` are one account | none: the data is public |
 | `repository` | `name` in `[repository]` is exactly the name on GitHub, with its letter case | `Metadata: read` |
-| `squash_merge` | The repository allows squash merging | `Contents: write`: GitHub shows the merge settings to no token with less |
+| `squash_merge` | The repository allows squash merging, and so does each active ruleset for the base branch | `Contents: write`: GitHub shows the merge settings of the repository to no token with less |
 | `base_branch` | `base_branch` is the default branch, and it is protected | `Contents: read` |
 | `required_checks` | The protection requires each of `required_checks` and `gate_context`, from GitHub Actions | `Contents: read` |
 | `strict` | The protection requires an up-to-date branch | `Contents: read`, and `Administration: read` without a ruleset that requires it |
 | `protection` | Administrators cannot bypass the required checks of the classic protection, and the base branch allows no force push and no deletion | `Contents: read`, and `Administration: read` for a classic protection without a ruleset that blocks both |
+| `ruleset_bypass` | Nobody can bypass a ruleset that the gate depends on for the required checks, the up-to-date branch, or the block of force pushes and deletions | `Contents: read`, and `Administration: write` when such a ruleset exists: GitHub shows the bypass list only to a token that can change the ruleset |
 | `workflows` | The files of `review_workflow` and `merge_workflow` are on the base branch, are enabled and have run, and GitHub started the newest run of each event | `Contents: read`, `Actions: read` |
 | `pins` | Both files use the action at one full commit SHA | `Contents: read` |
 
@@ -348,10 +349,17 @@ the exit code as a gate: read `problems` and `not_checked`.**
   lacks the permission in `needs`. A setting that the answer does not hold is
   `not_checked` too, with `setup_answer_unusable`.
 - `names` holds the settings that the problem is about: the missing checks, the workflow
-  file with its state or events, the base branch, or the account, repository name,
-  default branch or pins that GitHub has.
+  file with its state or events, the base branch, the numbers of the rulesets, or the
+  account, repository name, default branch or pins that GitHub has.
 - Branch protection and active rulesets both count.
-- No check reads who can bypass a ruleset. Look at its bypass list yourself.
+- `ruleset_bypass` looks at each requirement on its own. A bypass list is no problem when
+  the classic protection or a ruleset without a bypass list enforces the same for everyone.
+  An entry "For pull requests only" allows no push, so it does not count for the block of
+  force pushes and deletions.
+  The classic protection counts as enforced for everyone only when it includes
+  administrators ("Do not allow bypassing the above settings").
+  The bypass list of a ruleset of an organization or an enterprise needs a token that can
+  change that ruleset.
 - `workflows` reads the newest 100 runs of each file. No check reads the triggers or the
   `permissions` of a workflow.
 - `cause`, `next_action` and `--text` work as in `explain`.
