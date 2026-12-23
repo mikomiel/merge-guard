@@ -375,7 +375,8 @@ merging" with at least one approval, and dismiss stale approvals.
 
 3. To remove the gate for good, delete these four files in one pull request:
    `merge-guard-merge.yml`, `merge-guard-review.yml` and `review-relay.yml` in
-   `.github/workflows/`, and `.github/merge-guard.toml`.
+   `.github/workflows/`, and `.github/merge-guard.toml`. If your policy has other names in
+   `merge_workflow` or `review_workflow`, delete those files instead.
 
 To switch the gate on again, first restore the files if you deleted them. Then enable the
 workflows with `gh workflow enable`, require `review` from GitHub Actions again
