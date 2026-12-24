@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from merge_guard import batch
+from merge_guard import batch, git_proof
 from merge_guard.batch import Candidate
 from merge_guard.policy import Unusable
 
@@ -323,7 +323,7 @@ def test_combine_needs_no_identity_from_the_host(
 def test_combine_refuses_when_git_is_missing_or_hangs(
         repo: Prepared, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path, base, members = repo
-    monkeypatch.setattr(batch, "GIT_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(git_proof, "GIT_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setenv("PATH", str(tmp_path))
     with pytest.raises(Unusable, match="^batch_git_failed$") as missing:
         batch.combine(path, base, [members["edit"]])
