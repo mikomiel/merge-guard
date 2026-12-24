@@ -42,6 +42,10 @@ The record has the schema `ci-evidence.v1`. `result` has one of four values:
 Only `PASS` is evidence. Treat each other result, and a result that you do not know,
 as no evidence.
 
+`derive_verdict` gives one word of the record for a status line: `green`, `red`,
+`no_run`, `pending` (read again), `unavailable`, or `no_pr` when the record names no pull
+request. Only `green` is evidence.
+
 ## Reason codes
 
 `reason_code` is null for `PASS`. A code is never renamed and never reused.
@@ -67,3 +71,28 @@ as no evidence.
 | `CI_PROFILE_MISSING` | The run ended, and no identity job ran | Check the names in `job_profiles` against the workflow |
 | `CI_PROFILE_INSUFFICIENT` | The profile that ran is weaker than the required one | Look for a newer run, then run CI with the required profile |
 | `CI_RESULT_AMBIGUOUS` | More than one identity job ran, the run does not name exactly one pull request, or the forge lists a run without its jobs | With a retry hint, read again. Otherwise look at the run |
+
+## Start a review before the full CI
+
+A repository can run a smaller CI for each push, and the full CI only when a pull request
+is next to merge. The record of the smaller run is then `UNAVAILABLE` with
+`CI_PROFILE_INSUFFICIENT`. `ci_evidence_answer` says whether such a record is enough to
+start a review. It never permits a merge: the merge needs `PASS` for the exact head and
+base.
+
+It returns a state and a reason. Start a review only on `accepted`. `unknown` does not
+refuse the commit: a fact is missing, so get the fact and ask again. A `rejected` answer
+has one of these reasons or the reason code of the record.
+
+| State | Reason | Meaning |
+| --- | --- | --- |
+| `accepted` | `GREEN` | The record is `PASS` |
+| `accepted` | `NARROWED_RUN` | The smaller run succeeded for this pull request, its head and a base that you accept |
+| `rejected` | `NARROWED_POLICY_OFF` | The smaller run succeeded, but the repository does not permit it as a start |
+| `rejected` | `EVIDENCE_BINDING_MISMATCH` | The smaller run is for another pull request, head or base |
+| `rejected` | `RUN_BASE_OUTSIDE_RANGE` | You proved that the base of the run is not between the recorded base and the tip |
+| `rejected` | `PR_CI_NOT_GREEN` | The record has no reason code that this release knows |
+| `unknown` | `CI_EVIDENCE_UNAVAILABLE` | There is no record, or the read of the forge did not finish |
+| `unknown` | `RECORDED_BASE_MISSING` | You gave no base commit of the pull request |
+| `unknown` | `MAIN_TIP_MISSING` | The proof for the base of the run could not run |
+| `unknown` | `RANGE_UNCLASSIFIED` | You could not tell which profile the changed files need |
