@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.15.0](https://github.com/mikomiel/merge-guard/compare/v0.14.0...v0.15.0) (2026-12-24)
+
+
+### Features
+
+* let doctor report a workflow that keeps failing ([#187](https://github.com/mikomiel/merge-guard/issues/187)) ([462d345](https://github.com/mikomiel/merge-guard/commit/462d345477bfc63afbf97683b9e01d5202831e9e))
+* name linked issues that a merge can leave open ([#184](https://github.com/mikomiel/merge-guard/issues/184)) ([1a1c4ca](https://github.com/mikomiel/merge-guard/commit/1a1c4caaaa07a812ceaa33722a1ade3a8ac5c698))
+* prove from the commits what a review and a CI run cover ([#185](https://github.com/mikomiel/merge-guard/issues/185)) ([0461c9d](https://github.com/mikomiel/merge-guard/commit/0461c9dbffdfe6127ba593ef1394fcdb7b9d4a0d))
+* say what a CI evidence record permits ([#183](https://github.com/mikomiel/merge-guard/issues/183)) ([19efece](https://github.com/mikomiel/merge-guard/commit/19efece0ac7a00c86ab7a0a06377b0bd645f4c35))
+
 ## [0.14.0](https://github.com/mikomiel/merge-guard/compare/v0.13.0...v0.14.0) (2026-12-24)
 
 
