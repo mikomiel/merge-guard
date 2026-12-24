@@ -55,8 +55,15 @@ def uses(*lines):
     return {"content": base64.encodebytes(text.encode()).decode()}
 
 
+#: Times of runs, the newest first.
+AT = [f"2026-01-01T00:{59 - number:02}:00Z" for number in range(8)]
+
+
 def runs(*ends):
-    return {"workflow_runs": [{"event": event, "conclusion": end} for event, end in ends]}
+    """The runs as GitHub lists them, newest first. A run without a conclusion is in progress."""
+    return {"workflow_runs": [
+        {"event": event, "status": "completed" if end else "in_progress", "conclusion": end, "created_at": at}
+        for at, (event, end) in zip(AT, ends, strict=False)]}
 
 
 PINNED = uses("- uses: actions/checkout@v7", f"- uses: mikomiel/merge-guard@{SHA}  # v1")
@@ -383,6 +390,85 @@ def test_a_problem_stays_when_a_later_read_of_the_check_fails(found):
     assert found({"repos/owner/repo": {**REPO, "default_branch": "trunk"}, BRANCH: 403})[1:3] == [
         problem("base_branch", "setup_base_not_default", "trunk"),
         ("base_branch", "not_checked", "github_api_failed", None)]
+
+
+REVIEW_RUNS, MERGE_RUNS = (f"{FLOWS}/{name}/runs?per_page=100" for name in (REVIEW, MERGE))
+FAILING = problem("workflows", "setup_workflow_failing", REVIEW)
+
+
+def last_success(doctor, changes=None):
+    return json.loads(doctor(changes)[1])["result"]["last_success_at"]
+
+
+@pytest.mark.parametrize(("ends", "expected", "success"), [
+    (("failure", "timed_out", "failure", "success"), [FAILING], AT[3]),
+    (("timed_out", "timed_out", "timed_out"), [FAILING], None),
+    # One failed run, or two, after a successful one are not enough.
+    (("failure", "success", "failure", "failure"), [], AT[1]),
+    (("failure", "failure", "success", "failure"), [], AT[2]),
+    (("failure", "failure"), [], None),
+    # A run in progress has no conclusion yet.
+    ((None, "failure", "failure", "failure"), [FAILING], None),
+    ((None, "failure", "failure"), [], None),
+    # A run in progress is a run.
+    ((None,), [], None),
+    # Cancelled and skipped runs neither end the row nor add to it.
+    (("cancelled", "failure", "skipped", "failure", "cancelled", "failure"), [FAILING], None),
+    (("failure", "cancelled", "skipped", "failure"), [], None),
+    (("cancelled", "skipped", "cancelled"), [], None),
+    # Any other conclusion ends the row.
+    (("failure", "failure", "neutral", "failure"), [], None),
+])
+def test_the_newest_finished_runs_decide_whether_a_workflow_keeps_failing(found, doctor, ends, expected, success):
+    # The row is over all events.
+    changes = {REVIEW_RUNS: runs(*zip(("schedule", "workflow_run") * 3, ends, strict=False))}
+    assert found(changes) == expected
+    assert last_success(doctor, changes) == {REVIEW: success, MERGE: None}
+
+
+def test_the_time_of_a_run_decides_what_is_newest(found, doctor):
+    listed = runs(("schedule", "success"), ("schedule", "failure"), ("workflow_run", "failure"),
+                  ("schedule", "failure"), ("schedule", "success"))
+    listed["workflow_runs"][0]["created_at"] = "2025-12-31T23:59:59Z"
+    listed["workflow_runs"][4]["created_at"] = "2025-12-31T23:00:00Z"
+    assert found({REVIEW_RUNS: listed}) == [FAILING]
+    assert last_success(doctor, {REVIEW_RUNS: listed})[REVIEW] == "2025-12-31T23:59:59Z"
+
+
+def test_a_run_in_progress_does_not_hide_a_run_that_did_not_start(found):
+    assert found({REVIEW_RUNS: runs(("schedule", None), ("schedule", "startup_failure"))}) == [
+        problem("workflows", "setup_workflow_not_started", REVIEW, "schedule")]
+
+
+GREEN = runs(("schedule", "failure"), ("workflow_run", "success"), ("schedule", "success"))
+
+
+@pytest.mark.parametrize(("changes", "review", "merge"), [
+    ({}, None, None),
+    ({REVIEW_RUNS: runs(("schedule", "success"), ("schedule", "success")), MERGE_RUNS: GREEN}, AT[0], AT[1]),
+    # A problem of the check does not take the times away.
+    ({REVIEW_RUNS: GREEN, f"{FLOWS}/{REVIEW}": {"state": "disabled_manually"}}, AT[1], None),
+    # The file is gone, so its runs are not read.
+    ({f"{FILES}?ref=main": [{"name": REVIEW}], REVIEW_RUNS: GREEN, MERGE_RUNS: GREEN}, AT[1], None),
+    # What was read before a read failed stays.
+    ({REVIEW_RUNS: GREEN, MERGE_RUNS: 403}, AT[1], None),
+    ({f"{FILES}?ref=main": 403}, None, None),
+])
+def test_the_last_success_of_each_workflow_is_given(doctor, changes, review, merge):
+    assert last_success(doctor, changes) == {REVIEW: review, MERGE: merge}
+
+
+@pytest.mark.parametrize("value", [
+    ..., None, 1767225600, "", "2026-01-01", "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00.000Z",
+    "2026-1-01T00:00:00Z", "2026-02-30T00:00:00Z", "2026-01-01T24:00:00Z", "2026-01-01T00:00:00Z\n"])
+def test_a_run_without_a_usable_time_is_not_known(found, doctor, value):
+    listed = runs(("schedule", "success"), ("schedule", "failure"))
+    if value is ...:
+        del listed["workflow_runs"][1]["created_at"]
+    else:
+        listed["workflow_runs"][1]["created_at"] = value
+    assert found({REVIEW_RUNS: listed}) == [("workflows", "not_checked", "setup_answer_unusable", None)]
+    assert last_success(doctor, {REVIEW_RUNS: listed}) == {REVIEW: None, MERGE: None}
 
 
 def test_a_branch_name_is_one_part_of_the_path(found):
