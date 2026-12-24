@@ -171,7 +171,7 @@ def load_policy(data: Any) -> Policy:
         raise Unusable("policy_require_reviewed_head_invalid")
     if reviewed_head and carry:
         # The line names exactly one head, so this policy cannot also ask for
-        # reuse on another (docs/design/reviewed-head.md, "Carry and refresh").
+        # reuse on another. Goes away with the key (#48).
         raise Unusable("policy_reviewed_head_requires_carry_off")
     if merge_method not in MERGE_METHODS:
         raise Unusable("policy_merge_method_invalid")

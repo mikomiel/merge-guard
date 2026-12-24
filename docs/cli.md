@@ -506,7 +506,7 @@ warning: a typo would otherwise silently change which rule runs.
 | | `review_workflow` | Workflow file allowed to publish, `merge-guard-review.yml` by default |
 | | `merge_workflow` | Workflow file allowed to merge, `merge-guard-merge.yml` by default |
 | | `request_sender_id` | Omit for queue mode. A positive integer selects [explicit requests](trusted-relay.md#explicit-requests) instead: the numeric user ID of a dedicated GitHub App bot, not the App or installation ID |
-| | `carry_unchanged_diff` | Boolean, `false` by default. The old rule behind it is removed, so `true` has no effect in this release: a new head needs a new approval. An older release reads an absent key as `true`, so keep an explicit `false`. A new rule for this key is tracked in [#48](https://github.com/mikomiel/merge-guard/issues/48) |
+| | `carry_unchanged_diff` | **Deprecated.** Boolean, `false` by default. The old rule behind it is removed, so `true` has no effect in this release: a new head needs a new approval. An older release reads an absent key as `true`, so keep an explicit `false`. A later release removes the key ([#48](https://github.com/mikomiel/merge-guard/issues/48)) |
 | | `require_reviewed_head` | Off by default. When enabled each counted approval needs an unedited body ending in `Reviewed-Head: <head>`. Refuses `carry_unchanged_diff = true`. See [The reviewed head](#the-reviewed-head). |
 | `[paths]` | `ordinary` | Allowlist of paths an authorised merge may touch; anything else is human-only |
 | | `dependency_update_exemption` | Whether a dependency update is ordinary, off by default |

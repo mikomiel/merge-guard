@@ -152,18 +152,18 @@ instead of the reason, and every review run would exit 1.
 
 ## Carry and refresh
 
-An approval binds to the exact head that its line names. Reuse on another head
-comes only through the clean-refresh rule.
+An approval binds to the exact head that its line names. The gate never reuses it
+on another head, also when the new head only merges the base branch.
 
 - The old rule behind `carry_unchanged_diff` is removed. `true` has no effect in
   this release, so a new head needs a new approval. The old rule found the older
   head through `commit_id`, the field that the switch stops trusting.
 - With the switch on, `carry_unchanged_diff = true` is still refused at load
   time. The key is `false` when absent.
-- A clean-refresh rule behind the same key is tracked in
-  [#48](https://github.com/mikomiel/merge-guard/issues/48). No document defines
-  it, and this note does not. An approval names only the head in its line, so the
-  rule must start from that head.
+- A reviewer service can check with [git-proof.md](../git-proof.md) that a new head
+  is a clean refresh of the head that it approved, and then submit an approval that
+  names the new head. The gate needs no rule for that
+  ([#48](https://github.com/mikomiel/merge-guard/issues/48)).
 
 ## Adding the line
 
