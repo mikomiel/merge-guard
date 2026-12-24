@@ -20,7 +20,8 @@ review_workflow = "merge-guard-review.yml"
 merge_workflow = "merge-guard-merge.yml"
 # Every approval binds to the commit it was given for. An identical patch on a
 # new head inherits nothing, so a force-push-free base update still needs a
-# fresh approval here.
+# fresh approval here. Keep the explicit false: an older release, such as a
+# pinned one, reads an absent key as true.
 carry_unchanged_diff = false
 # An approval counts only when its unedited body ends with
 # `Reviewed-Head: <head>` for the head it approves. See

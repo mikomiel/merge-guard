@@ -48,11 +48,10 @@ branch after the approval: it needs
 `current_head_approval_required` means none is at this head, and two causes are
 worth checking:
 
-- **The approval is at an earlier commit.** With
-  `carry_unchanged_diff = false` an approval of an earlier head never carries: not
-  after a base update, and not after a commit that leaves the patch identical.
-  When the key is `true` or absent, it carries only while the patch of the pull
-  request is identical.
+- **The approval is at an earlier commit.** It does not count: not after a base
+  update, and not after a commit that leaves the patch identical. A new head needs
+  a new approval. `carry_unchanged_diff = true` does not change that in this
+  release.
 - **The approving identity does not qualify.** Only the configured reviewer, or a
   user the API reports as write, maintain or admin, counts by default. With
   `require_app_approval` enabled, only the configured App can approve. A
@@ -123,7 +122,7 @@ you change:
 | Code | Cause | What to do |
 | --- | --- | --- |
 | `policy_require_reviewed_head_invalid` | `require_reviewed_head` is not `true` or `false` (a string such as `"true"` is not a boolean) | Write a TOML boolean |
-| `policy_reviewed_head_requires_carry_off` | The switch is on and `carry_unchanged_diff` is absent or `true` | Set `carry_unchanged_diff = false`. An approval binds to the one head that its line names, so it never carries, and every base update needs a new review |
+| `policy_reviewed_head_requires_carry_off` | The switch is on and `carry_unchanged_diff` is `true` | Set `carry_unchanged_diff = false`. An approval binds to the one head that its line names, and every base update needs a new review |
 | `policy_reviewed_head_forge_unsupported` | The switch is on and the forge is `forgejo` | Turn the switch off for that policy. This release reads the edit state of a review on GitHub only |
 
 ## A pull request is approved, green, and still not merged

@@ -125,77 +125,6 @@ def with_edit_state(api: Forge, pr: dict[str, Any], reviews: list[Any],
     return attached
 
 
-def _carried_review(reviews: list[Any], head: str, policy: mg.Policy) -> str | None:
-    """The configured reviewer's latest decisive review, when it approved an older head."""
-    latest: dict[str, Any] | None = None
-    for item in reviews:
-        if not isinstance(item, dict):
-            continue
-        user = item.get("user")
-        if not isinstance(user, dict) or not mg.is_configured_reviewer(user, policy):
-            continue
-        if item.get("state") not in mg.DECISIVE or type(item.get("id")) is not int:
-            continue
-        if latest is None or item["id"] > latest["id"]:
-            latest = item
-    if latest is None or latest["state"] != "APPROVED":
-        return None
-    commit = latest.get("commit_id")
-    if not mg.valid_sha(commit) or commit == head:
-        return None
-    return commit
-
-
-def _patch_snapshot(comparison: Any) -> list[tuple[Any, Any, Any, Any]] | None:
-    """Every file's own patch, or None when any patch is missing (binary, too large)."""
-    if not isinstance(comparison, dict):
-        return None
-    items = comparison.get("files")
-    if not isinstance(items, list):
-        return None
-    snapshot = []
-    for item in items:
-        if not isinstance(item, dict) or "patch" not in item:
-            return None
-        snapshot.append((item.get("filename"), item.get("previous_filename"),
-                         item.get("status"), item.get("patch")))
-    return sorted(snapshot, key=lambda row: (str(row[0]), str(row[1])))
-
-
-def carried_heads(api: Forge, pr: dict[str, Any], reviews: list[Any],
-                  policy: mg.Policy) -> set[str]:
-    """Heads the reviewer approved whose own change is identical to the current one.
-
-    Both sides are the same comparison shape: the current base against the head,
-    and the current base against the older head. That is the pull request's own
-    change in each case, including renames and conflict-resolution merges.
-
-    A policy that turns ``carry_unchanged_diff`` off gets no carry at all: an
-    unchanged patch is not an approval of the commit that carries it, and that
-    repository binds every approval to its own head. So does one that requires
-    the reviewed head, whose attestation names exactly one commit.
-    """
-    if not policy.carry_unchanged_diff or policy.require_reviewed_head:
-        return set()
-    old = _carried_review(reviews, pr["head"]["sha"], policy)
-    if old is None:
-        return set()
-    base, head = pr["base"]["sha"], pr["head"]["sha"]
-    current = _patch_snapshot(api.compare(base, head))
-    previous = _patch_snapshot(api.compare(base, old))
-    if current is None or previous is None or not current:
-        return set()
-    changed = pr.get("changed_files")
-    # The compare endpoint returns at most 300 files without paging. A truncated
-    # list would compare only the visible files, so a difference past the cap
-    # could carry an approval it should not.
-    if type(changed) is not int or changed < 1 or len(current) != changed:
-        return set()
-    if len(current) >= 300 or len(previous) >= 300:
-        return set()
-    return {old} if current == previous else set()
-
-
 #: How long the reads of one run may wait for a forge that does not answer. The job
 #: has ten minutes, and it still has to write the pending statuses after the reads.
 MAX_SILENCE_SECONDS = 120.0
@@ -283,7 +212,6 @@ def _deep_read(api: Forge, number: Any, heads: list[str], policy: mg.Policy,
     pr["head_committed_at"] = api.commit_time(pr["head"]["sha"])
     pr["maintainers"] = sorted(maintainer_ids(api, pr["reviews"], pr["user"]["login"]))
     pr["reviews"] = with_edit_state(api, pr, pr["reviews"], set(pr["maintainers"]), policy)
-    pr["carried_heads"] = sorted(carried_heads(api, pr, pr["reviews"], policy))
     pr["base_changed_at"] = None
     # Evidence that the verdict cannot use is a failure of this pull request.
     if mg.review_plan([pr], policy)[pr["head"]["sha"]][0] == "success":
@@ -483,11 +411,10 @@ def _evidence(api: Forge, current: dict[str, Any], policy: mg.Policy,
     maintainers = maintainer_ids(api, reviews, author)
     reviews = with_edit_state(api, current, reviews, maintainers, policy)
     comparison = comparison or api.compare(current["base"]["sha"], head)
-    carried = carried_heads(api, current, reviews, policy)
-    approved = carried or mg.approvals_at_head(reviews, head, author, maintainers, policy)
+    approved = mg.approvals_at_head(reviews, head, author, maintainers, policy)
     base_changed_at = api.base_changed_at(current["number"]) if approved else None
     return (current, reviews, api.check_runs(head), api.statuses(head), comparison,
-            maintainers, policy, carried, base_changed_at)
+            maintainers, policy, base_changed_at)
 
 
 def _decide(api: Forge, current: dict[str, Any], policy: mg.Policy,

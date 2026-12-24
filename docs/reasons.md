@@ -30,7 +30,7 @@ A status `success` is not in this table.
 | Code | Where | Cause | Next action |
 | --- | --- | --- | --- |
 | `changes_requested` | Status `failure` | The latest decisive review of the reviewer or of a maintainer requests changes | Fix the change, then get a new approval from the same person, or dismiss that review |
-| `current_head_approval_required` | Status `pending` | No counted approval is at this head | Request a review of this head from the configured reviewer. See [troubleshooting](troubleshooting.md#the-gate-says-pending-and-the-review-looks-approved) |
+| `current_head_approval_required` | Status `pending` | No counted approval is at this head. An approval of an earlier head does not count | Request a review of this head from the configured reviewer. See [troubleshooting](troubleshooting.md#the-gate-says-pending-and-the-review-looks-approved) |
 | `approval_before_base_change` | Status `pending` | The base branch of the pull request changed after the approval, so the approval was for another diff | Review the diff against the new base, then submit a new approval. See [what an approval proves](trusted-relay.md#what-an-approval-proves) |
 | `pull_request_is_draft` | Status `pending` | The pull request is a draft | Mark it ready for review |
 | `reviewed_head_missing`, `reviewed_head_malformed`, `reviewed_head_mismatch`, `reviewed_head_edited` | Status `pending` | `require_reviewed_head` is on, and the approval at this head does not attest it | Submit a new approval that ends with `Reviewed-Head: <head SHA>`. See [troubleshooting](troubleshooting.md#the-gate-says-pending-with-a-reviewed_head_-reason) |
@@ -92,7 +92,7 @@ These appear as a decision, a refusal with exit 1, or inside
 | `commit_time_unusable`, `invalid_head`, `pull_number_unusable`, `repository_unusable` | A commit, number or name that the gate needs is missing or malformed | Run again. If it repeats, report a bug with the code |
 | `invalid_review`, `invalid_review_id`, `invalid_review_identity`, `invalid_review_commit`, `invalid_review_submitted_at`, `unknown_review_state`, `review_unusable`, `review_user_unusable`, `reviews_unusable` | A review record cannot be used | Run again. If it repeats, a person merges that pull request |
 | `invalid_check_run`, `invalid_check_snapshot`, `invalid_commit_status`, `check_head_mismatch` | A check or status record cannot be used | Run again. If it repeats, report a bug with the code |
-| `invalid_review_snapshot`, `invalid_maintainer_set`, `invalid_carried_set`, `invalid_pull_snapshot`, `invalid_pull_scope` | The verdict functions got input that they cannot use | From the action, report a bug. From your own code, check the arguments |
+| `invalid_review_snapshot`, `invalid_maintainer_set`, `invalid_pull_snapshot`, `invalid_pull_scope` | The verdict functions got input that they cannot use | From the action, report a bug. From your own code, check the arguments |
 | `maintainer_identity_unusable` | A reviewer's login cannot be used in an API path | A person merges that pull request |
 | `maintainer_permission_unproven` | The permission answer does not name the same user, or names no permission | Run again |
 | `forgejo_review_list_incomplete` | Forgejo counts a review that it does not return, usually a pending one of another account | Ask the author of the pending review to submit or delete it. See [the Forgejo limits](cli.md#forgejo) |
@@ -149,10 +149,10 @@ cannot be read or is not TOML gives the error text in place of the codes
 | `policy_required_checks_invalid` | `required_checks` is not a list of job names, or is empty | Name at least one job |
 | `policy_ordinary_paths_invalid` | An `ordinary` entry has an unsupported form | See [the policy schema](cli.md#policy-schema) |
 | `policy_dependency_exemption_invalid`, `policy_carry_unchanged_diff_invalid`, `policy_require_reviewed_head_invalid`, `policy_require_app_approval_invalid` | A switch is not `true` or `false` | Write a TOML boolean |
-| `policy_reviewed_head_requires_carry_off` | `require_reviewed_head` is on and `carry_unchanged_diff` is not `false` | Set `carry_unchanged_diff = false` |
+| `policy_reviewed_head_requires_carry_off` | `require_reviewed_head` is on and `carry_unchanged_diff` is `true` | Set `carry_unchanged_diff = false` |
 | `policy_reviewed_head_forge_unsupported` | `require_reviewed_head` is on for Forgejo | Turn it off for that policy |
 | `policy_merge_method_invalid` | `merge_method` is not `"squash"` or `"merge"` | Correct the value, or remove the key |
-| `policy_merge_method_requires_carry_off` | `merge_method` is `"merge"` and `carry_unchanged_diff` is not `false` | Set `carry_unchanged_diff = false` |
+| `policy_merge_method_requires_carry_off` | `merge_method` is `"merge"` and `carry_unchanged_diff` is `true` | Set `carry_unchanged_diff = false` |
 | `policy_merge_method_requires_reviewed_head` | `merge_method` is `"merge"` on GitHub and `require_reviewed_head` is not `true` | Set `require_reviewed_head = true`, or use `"squash"` |
 | `policy_app_approval_requires_github_bot` | `require_app_approval` needs `forge = "github"` and a reviewer App bot of your own | Correct the forge and the reviewer fields |
 | `policy_request_sender_invalid` | `request_sender_id` is not a positive integer, or is the reviewer or GitHub Actions | Use the ID of a separate bot |

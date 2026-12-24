@@ -16,7 +16,6 @@ OLD = "c" * 40
 BEFORE, SAME, OFFSET = "2026-11-11T07:30:29Z", "2026-11-11T07:30:30Z", "2026-11-11T08:30:29+01:00"
 AFTER = "2026-11-11T07:30:31Z"
 SET_ASIDE = ("pending", "approval_before_base_change")
-CARRIED = ("success", "approved at cccccccccccc (carried, unchanged diff)")
 
 
 def later(double, *times):
@@ -35,19 +34,10 @@ def later(double, *times):
     return double
 
 
-def carrying():
-    fake = Fake(reviews={"default": [review(commit=OLD)]})
-    compare = fake.compare
-    fake.compare = lambda base, head: {**compare(base, head), "files": [
-        {"filename": "README.md", "status": "modified", "patch": "@@ -1 +1 @@"}]}
-    return fake
-
-
 @pytest.mark.parametrize("make, rule, success", [
     (Fake, policy(), SUCCESS),
-    (carrying, policy(), CARRIED),
     (lambda: Edits([{1: record()}]), strict(), SUCCESS),
-], ids=["direct", "carried", "reviewed-head"])
+], ids=["direct", "reviewed-head"])
 def test_an_approval_counts_only_after_the_last_base_change(make, rule, success):
     for changed, verdict in [(None, success), (BEFORE, success), (OFFSET, success),
                              (SAME, SET_ASIDE), (AFTER, SET_ASIDE)]:

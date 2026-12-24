@@ -8,8 +8,6 @@ covers the forge read that supplies the edit state.
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import pytest
 from test_cli import next_line
 from test_policy import (
@@ -36,7 +34,7 @@ TOO_EARLY = "2026-11-11T07:24:05Z"
 
 
 def strict(**fields):
-    """A policy with the switch on. The loader requires the carry to be off."""
+    """A policy with the switch on. The loader refuses it with an explicit carry."""
     return make_policy(review={"carry_unchanged_diff": False, "require_reviewed_head": True,
                                **fields})
 
@@ -55,10 +53,9 @@ def maintainer(body=LINE, edited=None, rid=2, commit=HEAD, state="APPROVED", **f
                              user_id=MAINTAINER_ID, **fields), body, edited)
 
 
-def verdict(reviews, policy=None, maintainers=(), carried=frozenset(),
-            head_committed_at=HEAD_COMMITTED_AT):
+def verdict(reviews, policy=None, maintainers=(), head_committed_at=HEAD_COMMITTED_AT):
     return mg.review_verdict(reviews, HEAD, "author", set(maintainers), policy or strict(),
-                             head_committed_at, carried)
+                             head_committed_at)
 
 
 # The grammar -----------------------------------------------------------------------
@@ -374,16 +371,6 @@ def test_with_the_switch_off_an_early_approval_is_still_ignored():
                              HEAD_COMMITTED_AT) == ("pending", "current_head_approval_required")
 
 
-# No carry under the switch ------------------------------------------------------------
-
-
-def test_the_switch_never_carries_even_for_a_policy_built_without_the_loader():
-    built = replace(strict(), carry_unchanged_diff=True)
-    assert built.require_reviewed_head is True
-    assert verdict([reviewer(commit=OLD)], policy=built, carried={OLD}) == (
-        "pending", "current_head_approval_required")
-
-
 # Who counts: one definition ------------------------------------------------------------
 
 
@@ -441,14 +428,14 @@ def test_an_invalid_switch_is_reported_before_the_carry_conflict():
         mg.load_policy(policy_data(require_reviewed_head="yes"))
 
 
-@pytest.mark.parametrize("carry", [{}, {"carry_unchanged_diff": True}])
-def test_the_switch_refuses_a_policy_that_can_carry(carry):
+def test_the_switch_refuses_an_explicit_carry():
     with pytest.raises(mg.Unusable, match="policy_reviewed_head_requires_carry_off"):
-        mg.load_policy(policy_data(require_reviewed_head=True, **carry))
+        mg.load_policy(policy_data(require_reviewed_head=True, carry_unchanged_diff=True))
 
 
-def test_the_switch_loads_with_the_carry_off():
-    loaded = mg.load_policy(policy_data(require_reviewed_head=True, carry_unchanged_diff=False))
+@pytest.mark.parametrize("carry", [{}, {"carry_unchanged_diff": False}])
+def test_the_switch_loads_with_the_carry_off(carry):
+    loaded = mg.load_policy(policy_data(require_reviewed_head=True, **carry))
     assert loaded.require_reviewed_head is True
     assert loaded.carry_unchanged_diff is False
 
@@ -458,7 +445,7 @@ def test_the_switch_loads_with_the_carry_off():
 def test_the_switch_off_leaves_every_carry_setting_alone(carry):
     loaded = mg.load_policy(policy_data(require_reviewed_head=False, **carry))
     assert loaded.require_reviewed_head is False
-    assert loaded.carry_unchanged_diff is carry.get("carry_unchanged_diff", True)
+    assert loaded.carry_unchanged_diff is carry.get("carry_unchanged_diff", False)
 
 
 def test_the_field_belongs_to_the_review_section_only():
@@ -544,8 +531,6 @@ SWITCH_ON = "carry_unchanged_diff = false\nrequire_reviewed_head = true"
     [
         ('forge = "forgejo"', SWITCH_ON, [], "policy_reviewed_head_forge_unsupported"),
         ("", SWITCH_ON, ["--forge", "forgejo"], "policy_reviewed_head_forge_unsupported"),
-        ('forge = "github"', "require_reviewed_head = true", [],
-         "policy_reviewed_head_requires_carry_off"),
         ('forge = "github"', "require_reviewed_head = true\ncarry_unchanged_diff = true", [],
          "policy_reviewed_head_requires_carry_off"),
         ('forge = "github"', 'require_reviewed_head = "true"', [],

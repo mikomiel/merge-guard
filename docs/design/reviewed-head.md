@@ -27,7 +27,8 @@ submitted (#19). Neither fact comes from the reviewer.
   without `commit_id` gets the newest commit at submission
   ([REST reviews](https://docs.github.com/en/rest/pulls/reviews)).
 
-`carry_unchanged_diff = false` does not help: the association itself is wrong.
+A policy that never reuses an approval does not help: the association itself is
+wrong.
 
 ## Options
 
@@ -39,7 +40,7 @@ requires that value to equal the head. The reviewer states the association.
 - **Cost.** Every approval must carry the line, so the reviewer service, every
   human reviewer and this repository's reviews change first. The gate also
   reads each review's edit state. The schema gains a field, so the change ships
-  in a release. Adopters lose the unchanged-diff carry while the switch is on.
+  in a release.
 - **Residual risk.** The line is as trustworthy as the reviewer credential, the
   SHA that the reviewer service writes, and the forge's record of edits.
 
@@ -151,24 +152,18 @@ instead of the reason, and every review run would exit 1.
 
 ## Carry and refresh
 
-An approval binds to the exact head that its line names. Reuse on another head
-comes only through the clean-refresh rule.
+An approval binds to the exact head that its line names. The gate never reuses it
+on another head, also when the new head only merges the base branch.
 
-- `carry_unchanged_diff` finds the older head through `commit_id`, the field
-  that the switch stops trusting, and the key is `true` when absent. While the
-  schema has the key, with the switch on, an absent key or `true` is refused
-  at load time. Every base update then needs a new review. This repository
-  already sets `false`.
-- The clean-refresh release that [cli.md](../cli.md) names removes the key and
-  retires this requirement and `policy_reviewed_head_requires_carry_off`,
-  which keeps its meaning, is no longer emitted and is never reused. If that
-  release ships first, neither is added. After it, a policy without the key
-  loads and one with the key gets `policy_unknown_field`. A policy with the
-  switch on writes the key, so it must delete the key at that release.
-- Under the switch the clean-refresh rule then replaces the carry. The
-  [README](../../README.md#carried-approvals) gives the rule one sentence. No
-  document defines it, and this note does not. An approval names only the head
-  in its line, so the rule must start from that head.
+- The old rule behind `carry_unchanged_diff` is removed. `true` has no effect in
+  this release, so a new head needs a new approval. The old rule found the older
+  head through `commit_id`, the field that the switch stops trusting.
+- With the switch on, `carry_unchanged_diff = true` is still refused at load
+  time. The key is `false` when absent.
+- A reviewer service can check with [git-proof.md](../git-proof.md) that a new head
+  is a clean refresh of the head that it approved, and then submit an approval that
+  names the new head. The gate needs no rule for that
+  ([#48](https://github.com/mikomiel/merge-guard/issues/48)).
 
 ## Adding the line
 
@@ -266,7 +261,7 @@ codes too, because an approval of the head that is set aside now reads one.
 | `reviewed_head_edited` | `pending` reason | The review body was edited after submission |
 | `review_edit_state_unusable` | operation failure, exit 1 | The response with bodies and edit state is unreadable or lacks a counted review; in review mode the run then publishes `review_snapshot_unavailable` |
 | `policy_require_reviewed_head_invalid` | unusable input, exit 2 | The switch is not a boolean |
-| `policy_reviewed_head_requires_carry_off` | unusable input, exit 2 | The switch is on and `carry_unchanged_diff` is absent or `true`. Retired when the schema drops that key |
+| `policy_reviewed_head_requires_carry_off` | unusable input, exit 2 | The switch is on and `carry_unchanged_diff` is `true` |
 | `policy_reviewed_head_forge_unsupported` | unusable input, exit 2 | The switch is on and the forge is `forgejo`. This release reads the edit state on GitHub only |
 
 ## What it does not prove

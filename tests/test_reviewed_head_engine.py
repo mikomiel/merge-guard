@@ -329,25 +329,6 @@ def test_a_forge_without_the_method_still_serves_every_switch_off_run():
     assert publish(Fake(), policy()) == [(HEAD, "success", "approved_at_head")]
 
 
-# No carry under the switch ------------------------------------------------------------------
-
-
-class NoCompare(Fake):
-    def compare(self, base, head):
-        raise AssertionError("the comparison was read")
-
-
-def test_the_carry_is_not_computed_under_the_switch():
-    # The loader refuses this pair, so build it directly: a caller of the library can.
-    both = replace(policy(), require_reviewed_head=True)
-    assert both.carry_unchanged_diff is True
-    stale = [rest(1, commit=OLD)]
-    assert runner.carried_heads(NoCompare(), pull(), stale, both) == set()
-    # Control: with the switch off the same inputs do reach the comparison.
-    with pytest.raises(AssertionError, match="the comparison was read"):
-        runner.carried_heads(NoCompare(), pull(), stale, policy())
-
-
 # The adapters --------------------------------------------------------------------------------
 
 
