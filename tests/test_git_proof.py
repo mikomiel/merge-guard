@@ -160,8 +160,7 @@ def test_another_shape_needs_a_review(history: History, shape: str) -> None:
         "review-is-lost": lambda: (
             history.refresh(parents=(history.reviewed_base, base)), {}),
         "base-is-newer": lambda: (clean, {"base": commit(repo, START, MOVE, parents=(base,))}),
-        "reviewed-base-is-gone": lambda: (
-            clean, {"reviewed_base": commit(repo, START)[:39] + "0"}),
+        "reviewed-base-is-gone": lambda: (clean, {"reviewed_base": "d" * 40}),
         "older-review": lambda: (clean, {"reviewed_base": commit(repo, START, parents=(base,))}),
         # The base branch got a new history with the same files.
         "rewritten-base": lambda: (history.refresh(parents=(reviewed, new)), {"base": new}),
