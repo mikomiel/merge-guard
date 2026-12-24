@@ -161,3 +161,45 @@ for an event that this token causes.
 [`examples/merge.yml`](../examples/merge.yml) has this form. One merge run lands at most
 one pull request, so the job runs once for each. If the workflow also keeps its
 `push` trigger, it still runs after a merge by a person.
+
+## The gate stopped
+
+**Symptom.** Pull requests stay open. The `review` status is missing or old.
+
+**Cause.** The gate has no process of its own. It runs in the review workflow and
+the merge workflow. When their runs fail or stop, the gate stops. A failed run is
+visible on the Actions page. A run that never starts leaves no trace.
+
+**How to notice it.** Call [`doctor`](cli.md#the-setup-check) from a scheduler
+outside the repository. This script needs a clone of merge-guard, a copy of your
+policy file, `gh`, `jq` and a token in `GH_TOKEN`. It exits with a non-zero code
+when you must look:
+
+```sh
+#!/bin/sh
+set -eu
+out=$(python3 merge-guard/scripts/merge_guard.py doctor --forge github --policy merge-guard.toml)
+printf '%s\n' "$out" | jq -e '.result
+  | ([.checks[] | select(.check == "workflows") | .state] == ["ok"])
+    and ([.last_success_at[] | . != null and now - fromdateiso8601 < 86400] | all)'
+```
+
+Alert on these:
+
+- The `workflows` check is not `ok`. This includes `not_checked`: then nothing is
+  known about the workflows.
+- A time in `last_success_at` is `null` or older than your limit. The limit in the
+  script is one day. Choose one that fits your schedules. GitHub can start a
+  scheduled run late. A workflow without a schedule has no new runs in a
+  quiet repository.
+- The call itself fails.
+
+`doctor` exits 0 also when it finds problems, so do not use its exit code alone.
+Read the JSON. The `workflows` check needs `Contents: read` and `Actions: read`.
+With a token that has few permissions, other checks can stay `not_checked`. For
+this reason the script reads only the `workflows` check.
+
+Do not run this check only as a scheduled workflow of the same repository. It can
+stop together with the gate, for example when Actions is turned off, or when
+GitHub disables the scheduled workflows of a public repository
+without activity.
