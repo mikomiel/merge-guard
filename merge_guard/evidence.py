@@ -11,12 +11,13 @@ The four results are ``PASS``, ``FAIL``, ``NOT_RUN`` and ``UNAVAILABLE``. A run 
 still queued or in progress is ``UNAVAILABLE`` with a retry hint, not a fifth result.
 
 This module grows in small steps. It has the rules for the state and the identity of a
-run. The rules for its jobs, and the record that joins them, are not here yet, so no
-command uses this module.
+run, and for its jobs. The record that joins them is not here yet, so no command uses
+this module.
 """
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, NamedTuple
 
 #: The closed set. A code is never renamed and never reused.
@@ -132,3 +133,154 @@ def _identity_refusal(
     return None
 
 
+#: A job with one of these conclusions ran. A skipped job did not.
+_RAN_CONCLUSIONS = frozenset({
+    "success", "failure", "cancelled", "timed_out", "neutral", "action_required", "stale",
+    "start_failure", "startup_failure",
+})
+
+
+def run_member_rows(jobs: dict[str, Any], run_id: object) -> list[dict[str, Any]]:
+    """The rows of a jobs answer that name this run by its integer id.
+
+    A run without an integer id has no rows. ``True`` and ``41.0`` are not integer ids,
+    although they compare equal to one.
+    """
+    rows = jobs.get("jobs")
+    if not isinstance(rows, list) or type(run_id) is not int:
+        return []
+    return [row for row in rows
+            if isinstance(row, dict) and type(row.get("run_id")) is int and row["run_id"] == run_id]
+
+
+def _job_ran(job: dict[str, Any]) -> bool:
+    conclusion = job.get("conclusion")
+    return (job.get("status") == "completed" and isinstance(conclusion, str)
+            and conclusion in _RAN_CONCLUSIONS)
+
+
+def _satisfies(required: str, observed: str, job_profiles: dict[str, str]) -> bool:
+    """Whether the observed profile is the required one or a stronger one.
+
+    ``job_profiles`` maps each identity job to its profile, strongest first. A required
+    profile that the map does not hold is satisfied by nothing.
+    """
+    order = list(job_profiles.values())
+    return required in order and order.index(observed) <= order.index(required)
+
+
+def _profile_jobs(
+    jobs: dict[str, Any], run: dict[str, Any], job_profiles: dict[str, str],
+) -> tuple[list[dict[str, Any]], list[str] | None, str | None]:
+    """The identity jobs of the run, the profiles that ran, and the one that succeeded.
+
+    An identity job is a job whose name is in ``job_profiles`` and that belongs to this
+    run. A job of the same name in another run says nothing about this pull request.
+    The profiles are None when more than one ran, because then the run is ambiguous.
+    """
+    names = list(job_profiles)
+    identity = sorted((row for row in run_member_rows(jobs, run.get("id"))
+                       if row.get("name") in job_profiles),
+                      key=lambda row: names.index(row["name"]))
+    ran = [row for row in identity if _job_ran(row)]
+    if len(ran) > 1:
+        return identity, None, None
+    accepted = next((job_profiles[row["name"]] for row in ran
+                     if row.get("conclusion") == "success"), None)
+    return identity, [job_profiles[row["name"]] for row in ran], accepted
+
+
+def _instant(value: object) -> datetime | None:
+    """A time with an offset, or None. A time without one cannot be compared."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _job_timing(job: dict[str, Any]) -> dict[str, Any]:
+    """The forge's own times of a job. The duration is None unless both can be read."""
+    started, completed = (value if isinstance(value, str) else None
+                          for value in (job.get("started_at"), job.get("completed_at")))
+    start, end = _instant(started), _instant(completed)
+    return {"id": job.get("id"), "name": job.get("name"), "started_at": started,
+            "completed_at": completed,
+            "duration_seconds": round((end - start).total_seconds()) if start and end else None}
+
+
+#: A forge can end a run before it lists the run's last jobs. After this many seconds
+#: without the identity job, the job is not late but absent.
+PROFILE_MATERIALIZATION_WINDOW_SECONDS = 300
+#: The same limit for a run without any job. It is longer, because only the last change
+#: of the run dates it, and not the end of a job.
+EMPTY_JOBS_WINDOW_SECONDS = 600
+FAILED_JOB_CONCLUSIONS = frozenset({"failure", "timed_out"})
+#: An adapter can report a state that it does not know as a completed run with another
+#: conclusion, and that run can still be moving. Only these two are surely an end.
+_SETTLED_RUN_CONCLUSIONS = frozenset({"success", "failure"})
+
+
+def _older_than(moment: datetime | None, now: datetime | None, seconds: int) -> bool:
+    """An unknown time is never old: an unreadable clock must not end a wait."""
+    return moment is not None and now is not None and (now - moment).total_seconds() > seconds
+
+
+def _materialization_window_closed(
+    jobs: dict[str, Any], run: dict[str, Any], observed_at: str,
+) -> bool:
+    """Whether the identity job had enough time to appear.
+
+    The newest end of a job dates the run. A job that is not finished keeps the window
+    open, because the identity job can still follow it. A run without any job is dated
+    by its own last change.
+    """
+    listed, now = jobs.get("jobs"), _instant(observed_at)
+    if not isinstance(listed, list):
+        return False
+    rows = [row for row in listed if isinstance(row, dict)]
+    if not rows:
+        return (run.get("status") == "completed"
+                and run.get("conclusion") in _SETTLED_RUN_CONCLUSIONS
+                and _older_than(_instant(run.get("updated_at")), now, EMPTY_JOBS_WINDOW_SECONDS))
+    if any(row.get("status") != "completed" for row in rows):
+        return False
+    ends = [_instant(row.get("completed_at")) for row in rows]
+    return None not in ends and _older_than(max(ends), now, PROFILE_MATERIALIZATION_WINDOW_SECONDS)
+
+
+def _blocked_aggregate_terminal(
+    jobs: dict[str, Any], run: dict[str, Any], observed_at: str, job_profiles: dict[str, str],
+) -> bool:
+    """Whether an identity job waits for jobs that all ended long ago.
+
+    Forgejo can leave such a job ``blocked`` for ever after an interruption. A blocked
+    job has no times, so the last change of the run dates it.
+    """
+    listed = jobs.get("jobs")
+    rows = [row for row in listed if isinstance(row, dict)] if isinstance(listed, list) else []
+    blocked = [row.get("forge_status") == "blocked" and row.get("name") in job_profiles
+               for row in rows]
+    others = [row for row, stuck in zip(rows, blocked, strict=True) if not stuck]
+    return (any(blocked) and bool(others)
+            and all(row.get("status") == "completed" for row in others)
+            and _older_than(_instant(run.get("updated_at")), _instant(observed_at),
+                            PROFILE_MATERIALIZATION_WINDOW_SECONDS))
+
+
+def _stranded_by_failed_job(run: dict[str, Any], jobs: dict[str, Any]) -> bool:
+    """Whether a run that Forgejo calls ``blocked`` waits only behind a failed job.
+
+    Every job has finished or is blocked, and at least one failed. A job that waits for
+    a runner can still run, so with one the answer is False.
+    """
+    rows = jobs.get("jobs")
+    if (run.get("forge_status") != "blocked" or not isinstance(rows, list)
+            or not all(isinstance(row, dict) for row in rows)):
+        return False
+    failed = any(row.get("status") == "completed" and isinstance(row.get("conclusion"), str)
+                 and row["conclusion"] in FAILED_JOB_CONCLUSIONS for row in rows)
+    return failed and all(row.get("status") == "completed" or row.get("forge_status") == "blocked"
+                          for row in rows)

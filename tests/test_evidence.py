@@ -151,3 +151,163 @@ def test_an_identity_value_that_the_caller_does_not_have_is_not_compared(unknown
 ])
 def test_the_first_identity_that_does_not_match_gives_the_answer(found, code):
     assert identity(found)["reason_code"] == code
+
+
+# The jobs of the run -----------------------------------------------------------------
+
+PROFILES = {"full": "ci/full", "quick": "ci/quick"}  # strongest first
+NOW = "2026-01-01T01:00:00Z"
+BLOCKED = {"status": "queued", "conclusion": None, "forge_status": "blocked"}
+
+
+def ago(seconds):
+    minutes, rest = divmod(3600 - seconds, 60)
+    return f"2026-01-01T00:{minutes:02}:{rest:02}Z"
+
+
+def job(name="full", **changes):
+    return {"id": 5, "run_id": 41, "name": name, "status": "completed", "conclusion": "success",
+            "started_at": ago(900), "completed_at": ago(301), **changes}
+
+
+def jobs(*rows):
+    return {"jobs": list(rows)}
+
+
+def profiles(*rows):
+    return evidence._profile_jobs(jobs(*rows), run(), PROFILES)
+
+
+def test_only_a_row_with_the_integer_id_of_the_run_is_its_job():
+    mine = job()
+    others = [job(run_id=value) for value in (42, "41", 41.0, None)]
+    assert evidence.run_member_rows(jobs(*others, mine, "row"), 41) == [mine]
+    assert evidence.run_member_rows(jobs(job(run_id=True), job(run_id=1)), 1) == [job(run_id=1)]
+
+
+@pytest.mark.parametrize(("answer", "run_id"), [
+    ({"jobs": None}, 41), ({}, 41), (jobs(job()), None), (jobs(job()), 41.0),
+    (jobs(job(run_id=1)), True), (jobs(job(run_id=None)), None),
+])
+def test_an_answer_or_a_run_without_an_identity_has_no_jobs(answer, run_id):
+    assert evidence.run_member_rows(answer, run_id) == []
+
+
+@pytest.mark.parametrize("conclusion", [
+    "failure", "cancelled", "timed_out", "neutral", "action_required", "stale",
+    "start_failure", "startup_failure",
+])
+def test_a_job_that_ended_without_success_ran_but_proves_nothing(conclusion):
+    assert profiles(job(conclusion=conclusion))[1:] == (["ci/full"], None)
+
+
+@pytest.mark.parametrize("changes", [
+    {"conclusion": "skipped"}, {"conclusion": None}, {"conclusion": "unknown"},
+    {"conclusion": ["success"]}, {"status": "in_progress"},
+])
+def test_a_job_that_did_not_run_observes_no_profile(changes):
+    row = job(**changes)
+    assert profiles(row) == ([row], [], None)
+
+
+def test_the_successful_identity_job_names_the_accepted_profile():
+    skipped, ran = job("full", conclusion="skipped"), job("quick")
+    assert profiles(ran, job("lint"), skipped) == ([skipped, ran], ["ci/quick"], "ci/quick")
+
+
+def test_two_identity_jobs_that_ran_are_ambiguous():
+    assert profiles(job("quick"), job("full", conclusion="failure"))[1:] == (None, None)
+
+
+def test_an_identity_job_of_another_run_does_not_count():
+    assert profiles(job(run_id=42)) == ([], [], None)
+
+
+@pytest.mark.parametrize(("required", "observed", "enough"), [
+    ("ci/quick", "ci/quick", True), ("ci/quick", "ci/full", True),
+    ("ci/full", "ci/quick", False), ("ci/unknown", "ci/full", False),
+])
+def test_a_stronger_profile_satisfies_a_weaker_one(required, observed, enough):
+    assert evidence._satisfies(required, observed, PROFILES) is enough
+
+
+@pytest.mark.parametrize(("started", "completed", "seconds"), [
+    ("2026-01-01T00:00:00Z", "2026-01-01T00:03:22Z", 202),
+    ("2026-01-01T01:00:00+01:00", "2026-01-01T00:00:05+00:00", 5),
+    ("2026-01-01T00:00:00", "2026-01-01T00:03:22Z", None),
+    ("2026-01-01T00:00:00", "2026-01-01T00:03:22", None),
+    ("soon", "2026-01-01T00:03:22Z", None), ("", "", None),
+])
+def test_a_duration_needs_two_times_with_an_offset(started, completed, seconds):
+    assert evidence._job_timing(job(started_at=started, completed_at=completed)) == {
+        "id": 5, "name": "full", "started_at": started, "completed_at": completed,
+        "duration_seconds": seconds}
+
+
+def test_a_time_that_is_not_text_is_reported_as_unknown():
+    timing = evidence._job_timing(job(started_at=7, completed_at=None))
+    assert (timing["started_at"], timing["completed_at"], timing["duration_seconds"]) == (None,) * 3
+
+
+# The time windows --------------------------------------------------------------------
+
+
+def closed(*rows, now=NOW, **changes):
+    return evidence._materialization_window_closed(jobs(*rows), run(**changes), now)
+
+
+def test_the_newest_end_of_a_job_dates_the_window():
+    assert closed(job("lint"), job("docs", completed_at=ago(900)))
+    assert not closed(job("lint", completed_at=ago(300)), job("docs"))
+
+
+@pytest.mark.parametrize("changes", [
+    {"status": "in_progress"}, {"completed_at": None}, {"completed_at": "2026-01-01T00:00:00"},
+])
+def test_a_job_without_a_known_end_keeps_the_window_open(changes):
+    assert not closed(job("lint"), job("docs", **changes))
+
+
+def test_an_unreadable_clock_or_answer_keeps_the_window_open():
+    assert not closed(job("lint"), now="later")
+    assert not closed(updated_at=ago(601), now="later")
+    assert not evidence._materialization_window_closed({"jobs": None}, run(updated_at=ago(601)), NOW)
+
+
+@pytest.mark.parametrize(("changes", "expected"), [
+    ({"updated_at": ago(601)}, True),
+    ({"updated_at": ago(601), "conclusion": "failure"}, True),
+    ({"updated_at": ago(600)}, False),
+    ({"updated_at": ago(601), "conclusion": "action_required"}, False),
+    ({"updated_at": ago(601), "status": "in_progress"}, False),
+    ({}, False),
+])
+def test_a_run_without_jobs_is_dated_by_its_own_last_change(changes, expected):
+    assert closed(**changes) is expected
+
+
+@pytest.mark.parametrize(("rows", "seconds", "expected"), [
+    ([job(**BLOCKED), job("lint")], 301, True),
+    ([job(**BLOCKED), job("lint")], 300, False),
+    ([job(**BLOCKED), job("lint", status="in_progress")], 301, False),
+    ([job(**BLOCKED), job("lint", **BLOCKED)], 301, False),
+    ([job("lint", **BLOCKED), job("docs")], 301, False),
+    ([job(**BLOCKED)], 301, False),
+    ([job(), job("lint")], 301, False),
+])
+def test_an_identity_job_is_stuck_when_all_others_ended_long_ago(rows, seconds, expected):
+    found = run(updated_at=ago(seconds))
+    assert evidence._blocked_aggregate_terminal(jobs(*rows), found, NOW, PROFILES) is expected
+
+
+@pytest.mark.parametrize(("rows", "expected"), [
+    ([job("lint", conclusion="failure"), job(**BLOCKED)], True),
+    ([job("lint", conclusion="timed_out"), job()], True),
+    ([job("lint", conclusion="cancelled"), job(**BLOCKED)], False),
+    ([job("lint", conclusion="failure"), job(status="queued", forge_status="waiting")], False),
+    ([job("lint", conclusion="failure"), "row"], False),
+    ([], False),
+])
+def test_a_blocked_run_failed_when_nothing_in_it_can_still_run(rows, expected):
+    assert evidence._stranded_by_failed_job(run(forge_status="blocked"), jobs(*rows)) is expected
+    assert not evidence._stranded_by_failed_job(run(forge_status="running"), jobs(*rows))
