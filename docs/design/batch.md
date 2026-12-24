@@ -10,8 +10,7 @@ the read-only mode [`batch`](../cli.md#the-batch-preview) shows it. Nothing writ
 When a branch must be [up to date before a
 merge](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-status-checks-before-merging),
 each merge makes every other approved pull request stale. A stale one needs a
-base update and a new CI run, and a new review when `carry_unchanged_diff` is
-off, as in this repository. This is one *round*.
+base update, a new CI run and a new review. This is one *round*.
 
 | Ready pull requests | Rounds, updated only when its turn comes | Rounds, all updated after each merge | Rounds for one batch |
 | --- | --- | --- | --- |
