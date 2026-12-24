@@ -144,7 +144,8 @@ Only the action does this, not the command line.
 
 - `merge` gives one row for each pull request in `result`: the number, `merged`,
   `not merged` or `not known` (`merge_unproven`), the reason code and the next action
-  of [the reason table](reasons.md).
+  of [the reason table](reasons.md). After a merge, the next action names the linked
+  issues that the run did not close, or says that it could not read them.
 - `review` gives one row for each head commit, because its `result` has no pull request
   numbers: the state of the status, the reason code and the next action. A carried approval
   has no code, so its reason only points to the log.
