@@ -144,7 +144,8 @@ Only the action does this, not the command line.
 
 - `merge` gives one row for each pull request in `result`: the number, `merged`,
   `not merged` or `not known` (`merge_unproven`), the reason code and the next action
-  of [the reason table](reasons.md).
+  of [the reason table](reasons.md). After a merge, the next action names the linked
+  issues that the run did not close, or says that it could not read them.
 - `review` gives one row for each head commit, because its `result` has no pull request
   numbers: the state of the status, the reason code and the next action. A carried approval
   has no code, so its reason only points to the log.
@@ -370,7 +371,9 @@ it. In a clone of merge-guard, run
 `python3 scripts/merge_guard.py doctor --forge github --policy <path to your policy>`:
 
 ```json
-{"ok": false, "problems": 1, "not_checked": 1, "checks": [
+{"ok": false, "problems": 1, "not_checked": 1,
+ "last_success_at": {"merge-guard-review.yml": "2026-01-31T12:00:00Z", "merge-guard-merge.yml": null},
+ "checks": [
   {"check": "reviewer", "state": "ok"},
   {"check": "required_checks", "state": "problem", "code": "setup_check_not_required",
    "names": ["review"], "cause": "<text>", "next_action": "<text>"},
@@ -393,7 +396,7 @@ the exit code as a gate: read `problems` and `not_checked`.**
 | `strict` | The protection requires an up-to-date branch | `Contents: read`, and `Administration: read` without a ruleset that requires it |
 | `protection` | Administrators cannot bypass the required checks of the classic protection, and the base branch allows no force push and no deletion | `Contents: read`, and `Administration: read` for a classic protection without a ruleset that blocks both |
 | `ruleset_bypass` | Nobody can bypass a ruleset that the gate depends on for the required checks, the up-to-date branch, or the block of force pushes and deletions | `Contents: read`, and `Administration: write` when such a ruleset exists: GitHub shows the bypass list only to a token that can change the ruleset |
-| `workflows` | The files of `review_workflow` and `merge_workflow` are on the base branch, are enabled and have run, and GitHub started the newest run of each event | `Contents: read`, `Actions: read` |
+| `workflows` | The files of `review_workflow` and `merge_workflow` are on the base branch, are enabled and have run, GitHub started the newest finished run of each event, and the newest 3 finished runs did not all fail | `Contents: read`, `Actions: read` |
 | `pins` | Both files use the action at one full commit SHA | `Contents: read` |
 
 - Only one of `squash_merge` and `merge_commit` runs: the one for the
@@ -418,6 +421,17 @@ the exit code as a gate: read `problems` and `not_checked`.**
   change that ruleset.
 - `workflows` reads the newest 100 runs of each file. No check reads the triggers or the
   `permissions` of a workflow.
+- A run is finished when its `status` is `completed`. A run in progress hides no result.
+- A workflow has the problem `setup_workflow_failing` when its newest 3 finished runs, over
+  all events, ended with `failure` or `timed_out`. Runs that ended with `cancelled` or
+  `skipped` do not count, as a failure or as a success. Any other result ends the row.
+- `last_success_at` has one entry for each of the two workflow files. The value is the time
+  when GitHub created the newest run that ended with `success`. It is `null` when no run
+  that was read succeeded, or when the runs could not be read. The key is always present,
+  also when `workflows` is not `ok`. It is in the JSON only, not in the `--text` output.
+- `doctor` does not judge the age of a run. See [a stopped gate](troubleshooting.md#the-gate-stopped).
+- A finished run whose time is missing, is not of the form `YYYY-MM-DDTHH:MM:SSZ` or is
+  not a real time makes `workflows` `not_checked`, with `setup_answer_unusable`.
 - `cause`, `next_action` and `--text` work as in `explain`.
 
 ## The batch preview

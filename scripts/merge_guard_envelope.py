@@ -58,12 +58,25 @@ def _next(codes: list[str], texts: dict[str, Any]) -> str:
                  if texts.get(code, {}).get("next_action")), "-")
 
 
+def _open_issues(item: dict[str, Any]) -> str:
+    """What to do about the linked issues that can still be open after a merge."""
+    unclosed = item.get("issues_unclosed")
+    numbers = [value for value in unclosed if type(value) is int] if isinstance(unclosed, list) else []
+    if numbers:
+        return ("Check these linked issues and close those that are still open: "
+                f"{', '.join(f'#{number}' for number in numbers)}.")
+    if unclosed or item.get("issues_unread"):
+        return "The linked issues could not be read. Check them by hand."
+    return "-"
+
+
 def _merge_row(item: dict[str, Any], texts: dict[str, Any]) -> tuple[str, str, str, str]:
     number = item.get("number")
     name = f"#{number}" if type(number) is int else "-"
     if item.get("merged") is True:
-        # The merge landed, so there is nothing to do, also after a failed read.
-        return name, "merged", _reason(item, _codes(item.get("merge_error", item.get("reason")))), "-"
+        # The merge landed, so only the linked issues can need work, also after a failed read.
+        return (name, "merged", _reason(item, _codes(item.get("merge_error", item.get("reason")))),
+                _open_issues(item))
     codes = _codes(item.get("reason"))
     outcome, action = "not merged", _next(codes, texts)
     if item.get("merge_unproven") is True:

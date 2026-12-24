@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import re
 from collections.abc import Callable, Iterator
+from datetime import datetime
 from functools import cached_property, partial
 from typing import Any
 from urllib.parse import quote
@@ -27,6 +28,10 @@ _UNUSABLE = (ApiError, AttributeError, KeyError, TypeError, ValueError)
 _PIN = re.compile(r"""^\s*(?:-\s+)?uses:\s*["']?mikomiel/merge-guard@([^\s"'#]+)""", re.MULTILINE | re.IGNORECASE)
 #: The one code that says that an answer was read and still proves nothing.
 NO_PIN = "setup_pin_not_found"
+#: The one form of a time of GitHub that is read here. Such times sort as text.
+_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+#: One failed run is not enough: `review` exits 1 on purpose for a pull request that it cannot read.
+_FAILED_IN_A_ROW = 3
 
 
 class _Setup:
@@ -37,6 +42,8 @@ class _Setup:
         self.path = f"branches/{quote(policy.base_branch, safe='')}"
         self.workflows = (policy.review_workflow, policy.merge_workflow)
         self.needed = dict.fromkeys((*policy.required_checks, policy.gate_context))
+        #: The ``workflows`` check fills this from the runs that it reads.
+        self.last_success_at: dict[str, str | None] = dict.fromkeys(self.workflows)
 
     def files(self, name: str = "") -> Any:
         """The workflow directory of the base branch, or one file in it."""
@@ -276,6 +283,15 @@ def _ruleset_bypass(setup: _Setup) -> Iterator[Problem]:
             raise error
 
 
+def _created(run: dict[str, Any]) -> str:
+    """When GitHub created the run."""
+    value = run["created_at"]
+    if not isinstance(value, str) or not _TIME.fullmatch(value):
+        raise ApiError("setup_answer_unusable")
+    datetime.fromisoformat(value)  # A time that does not exist raises ValueError.
+    return value
+
+
 def _workflows(setup: _Setup) -> Iterator[Problem]:
     # GitHub still lists a workflow as active when its file is gone from the branch.
     files = setup.files()
@@ -290,14 +306,24 @@ def _workflows(setup: _Setup) -> Iterator[Problem]:
         state = setup.api.request(path)["state"]
         if state != "active":
             yield "setup_workflow_disabled", [name, state]
+        runs = setup.api.request(f"{path}/runs?per_page=100")["workflow_runs"]
+        # Newest first. A run that is not finished has no conclusion yet.
+        finished = sorted((run for run in runs if run["status"] == "completed"), key=_created, reverse=True)
+        setup.last_success_at[name] = next(
+            (run["created_at"] for run in finished if run["conclusion"] == "success"), None)
         latest: dict[str, Any] = {}
-        for run in setup.api.request(f"{path}/runs?per_page=100")["workflow_runs"]:
+        for run in finished:
             latest.setdefault(run["event"], run["conclusion"])
-        if not latest:
+        if not runs:
             yield "setup_workflow_never_ran", [name]
         blocked = sorted(event for event, end in latest.items() if end == "startup_failure")
         if blocked:
             yield "setup_workflow_not_started", [name, *blocked]
+        # A cancelled or skipped run is normal. It is neither a failure nor a success.
+        ends = [run["conclusion"] for run in finished if run["conclusion"] not in ("cancelled", "skipped")]
+        row = ends[:_FAILED_IN_A_ROW]
+        if len(row) == _FAILED_IN_A_ROW and all(end in ("failure", "timed_out") for end in row):
+            yield "setup_workflow_failing", [name]
 
 
 def _pins(setup: _Setup) -> Iterator[Problem]:
@@ -352,4 +378,5 @@ def run_doctor(api: GitHub, policy: mg.Policy) -> dict[str, Any]:
         results += reasons.describe(found) or [{"check": name, "state": "ok"}]
     states = [item["state"] for item in results]
     return {"ok": set(states) == {"ok"}, "problems": states.count("problem"),
-            "not_checked": states.count("not_checked"), "checks": results}
+            "not_checked": states.count("not_checked"), "last_success_at": setup.last_success_at,
+            "checks": results}
