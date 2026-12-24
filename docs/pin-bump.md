@@ -36,6 +36,7 @@ release actions, the classifier and your own code.
 
 | Update to | Policy | Review workflow | Relay | Merge workflow |
 | --- | --- | --- | --- | --- |
+| [0.14.0](#from-0130-to-0140) | - | pin only | - | pin only |
 | [0.13.0](#from-0120-to-0130) | - | pin only | - | pin only |
 | [0.12.0](#from-0110-to-0120) | - | pin only | - | pin only |
 | [0.11.0](#from-0100-to-0110) | - | pin only | - | pin only |
@@ -61,6 +62,16 @@ of your CI jobs.
 
 Each item below says who it concerns, how to check and what to change. Coming from an
 older release, read every section from yours to the new one.
+
+### From 0.13.0 to 0.14.0
+
+No action needed. The gate decides as before.
+
+**New: the rules for CI evidence are a library.** No command uses it yet
+([CI evidence](ci-evidence.md)).
+
+- Who: you copy the closure into your own repository.
+- Change: copy it from the tag again. It has one more file, `merge_guard/evidence.py`.
 
 ### From 0.12.0 to 0.13.0
 
