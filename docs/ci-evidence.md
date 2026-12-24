@@ -84,15 +84,22 @@ It returns a state and a reason. Start a review only on `accepted`. `unknown` do
 refuse the commit: a fact is missing, so get the fact and ask again. A `rejected` answer
 has one of these reasons or the reason code of the record.
 
+`evaluate_evidence` judges a run against the base that you pass. For a successful run of the
+trusted workflow for this pull request and head, but another base, the record is
+`CI_BASE_STALE`, whatever profile ran. Then prove that the base of the run is between the
+recorded base and the tip, and give a failed proof as `run_base_proof`: `refused`, or `unknown`
+when it could not run. After a successful proof, evaluate the run again with the proven base,
+and give that base as `accepted_run_base`.
+
 | State | Reason | Meaning |
 | --- | --- | --- |
-| `accepted` | `GREEN` | The record is `PASS` |
+| `accepted` | `GREEN` | The record is `PASS` and names its pull request |
 | `accepted` | `NARROWED_RUN` | The smaller run succeeded for this pull request, its head and a base that you accept |
 | `rejected` | `NARROWED_POLICY_OFF` | The smaller run succeeded, but the repository does not permit it as a start |
-| `rejected` | `EVIDENCE_BINDING_MISMATCH` | The smaller run is for another pull request, head or base |
-| `rejected` | `RUN_BASE_OUTSIDE_RANGE` | You proved that the base of the run is not between the recorded base and the tip |
-| `rejected` | `PR_CI_NOT_GREEN` | The record has no reason code that this release knows |
-| `unknown` | `CI_EVIDENCE_UNAVAILABLE` | There is no record, or the read of the forge did not finish |
+| `rejected` | `EVIDENCE_BINDING_MISMATCH` | The record of the smaller run is for another pull request, head or base |
+| `rejected` | `RUN_BASE_OUTSIDE_RANGE` | The record is `CI_BASE_STALE`, and you proved that the base of the run is not between the recorded base and the tip |
+| `rejected` | `PR_CI_NOT_GREEN` | The record has no reason code that this release knows. A `PASS` record without a pull request is one |
+| `unknown` | `CI_EVIDENCE_UNAVAILABLE` | There is no record, or its code is `CI_API_UNAVAILABLE`, `CI_RESPONSE_INVALID` or `CI_RESULT_AMBIGUOUS` |
 | `unknown` | `RECORDED_BASE_MISSING` | You gave no base commit of the pull request |
-| `unknown` | `MAIN_TIP_MISSING` | The proof for the base of the run could not run |
+| `unknown` | `MAIN_TIP_MISSING` | The record is `CI_BASE_STALE`, and the proof for the base of the run could not run |
 | `unknown` | `RANGE_UNCLASSIFIED` | You could not tell which profile the changed files need |

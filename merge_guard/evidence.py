@@ -589,8 +589,9 @@ def ci_evidence_answer(
     and the base commit that the forge recorded for the pull request.
     ``accepted_run_base`` is another base that the caller proved to lie between those two.
     ``run_base_proof`` is the result of that proof: ``refused``, or ``unknown`` when it
-    could not run. ``narrowed_policy`` says whether the repository narrows its CI, and
-    ``range_known`` whether the caller could tell which profile the changed files need.
+    could not run. It counts only for a ``CI_BASE_STALE`` record. ``narrowed_policy`` says
+    whether the repository narrows its CI, and ``range_known`` whether the caller could tell
+    which profile the changed files need.
 
     ``unknown`` does not refuse the commit: a fact is missing. A green record is accepted
     without a look at the identity, because the merge must judge the exact commits again.

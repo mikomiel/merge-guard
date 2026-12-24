@@ -659,6 +659,8 @@ def test_a_review_can_start_on_a_green_or_a_bound_narrowed_run(record, changes, 
 
 @pytest.mark.parametrize(("record", "changes"), [
     ({**NARROWED, "base_sha": PROVEN}, {}),
+    ({**NARROWED, "base_sha": PROVEN}, {"run_base_proof": "unknown"}),
+    ({**NARROWED, "base_sha": PROVEN}, {"run_base_proof": "refused"}),
     ({**NARROWED, "base_sha": None}, {"main_tip": None}),
     ({**NARROWED, "base_sha": "main"}, {"main_tip": "main"}),
     (NARROWED, {"pull_request": 2}), (NARROWED, {"pull_request": None}),
