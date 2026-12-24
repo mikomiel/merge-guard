@@ -17,6 +17,7 @@ No command uses this module yet.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -512,3 +513,122 @@ def with_job_lifecycle(run: dict[str, Any], jobs: object) -> dict[str, Any]:
     if any(state != "completed" for state in states):
         return {**run, "status": "in_progress", "conclusion": None}
     return run
+
+
+def derive_verdict(record: dict[str, Any]) -> str:
+    """One word for a status line: what a record says about its pull request.
+
+    ``no_pr`` comes first: without a pull request there is nothing to report. Only
+    ``green`` is evidence. ``pending`` can change by waiting, ``unavailable`` cannot. A
+    result that this function does not know is ``unavailable``.
+    """
+    if record.get("pull_request") is None:
+        return "no_pr"
+    result = record.get("result")
+    for known, word in (("PASS", "green"), ("FAIL", "red"), ("NOT_RUN", "no_run")):
+        if result == known:
+            return word
+    if result == "UNAVAILABLE" and type(record.get("retry_after_seconds")) is int:
+        return "pending"
+    return "unavailable"
+
+
+def admits_narrowed_run(
+    record: dict[str, Any], *, strongest_profile: str, narrowed_profile: str,
+) -> bool:
+    """Whether the run proves the narrowed profile where the strongest one is required.
+
+    A repository can run a smaller CI until a pull request is next to merge. Such a run
+    is trusted and it succeeded, but it is not enough for a merge.
+    """
+    return (
+        record.get("result") == "UNAVAILABLE"
+        and record.get("reason_code") == "CI_PROFILE_INSUFFICIENT"
+        and record.get("required_profile") == strongest_profile
+        and record.get("observed_profiles") == [narrowed_profile]
+        and record.get("accepted_profile") == narrowed_profile
+        and record.get("workflow_run_conclusion") == "success"
+    )
+
+
+# The codes of a read that did not finish. They say nothing about the commit.
+_UNDECIDED_CODES = frozenset({"CI_API_UNAVAILABLE", "CI_RESPONSE_INVALID", "CI_RESULT_AMBIGUOUS"})
+
+#: The closed reasons of ``ci_evidence_answer``, for each state.
+CI_ANSWER_REASONS = {
+    "accepted": frozenset({"GREEN", "NARROWED_RUN"}),
+    "rejected": (CI_REASON_CODES - _UNDECIDED_CODES) | {
+        "RUN_BASE_OUTSIDE_RANGE", "EVIDENCE_BINDING_MISMATCH", "NARROWED_POLICY_OFF",
+        "PR_CI_NOT_GREEN"},
+    "unknown": frozenset({
+        "CI_EVIDENCE_UNAVAILABLE", "RECORDED_BASE_MISSING", "MAIN_TIP_MISSING",
+        "RANGE_UNCLASSIFIED"}),
+}
+
+
+class CiEvidenceAnswer(NamedTuple):
+    """A key of ``CI_ANSWER_REASONS`` and one of its reasons."""
+
+    state: str
+    reason: str
+
+
+def _is_commit(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) is not None
+
+
+def ci_evidence_answer(
+    record: dict[str, Any] | None, *, pull_request: int | None, head_sha: str | None,
+    main_tip: str | None, recorded_base: str | None, strongest_profile: str,
+    narrowed_profile: str, narrowed_policy: bool, range_known: bool,
+    accepted_run_base: str | None = None, run_base_proof: str | None = None,
+) -> CiEvidenceAnswer:
+    """Whether a record is enough to start a review. It never admits a merge.
+
+    The caller names the identity: the pull request, its head, the tip of the base branch
+    and the base commit that the forge recorded for the pull request.
+    ``accepted_run_base`` is another base that the caller proved to lie between those two.
+    ``run_base_proof`` is the result of that proof: ``refused``, or ``unknown`` when it
+    could not run. It counts only for a ``CI_BASE_STALE`` record. ``narrowed_policy`` says
+    whether the repository narrows its CI, and ``range_known`` whether the caller could tell
+    which profile the changed files need.
+
+    ``unknown`` does not refuse the commit: a fact is missing. A green record is accepted
+    without a look at the identity, because the merge must judge the exact commits again.
+    """
+    if not isinstance(record, dict):
+        return CiEvidenceAnswer("unknown", "CI_EVIDENCE_UNAVAILABLE")
+    verdict = derive_verdict(record)
+    if verdict == "green":
+        return CiEvidenceAnswer("accepted", "GREEN")
+    raw = record.get("reason_code")
+    code = raw if isinstance(raw, str) and raw in CI_REASON_CODES else "PR_CI_NOT_GREEN"
+    if code in _UNDECIDED_CODES:
+        return CiEvidenceAnswer("unknown", "CI_EVIDENCE_UNAVAILABLE")
+    if verdict == "unavailable" and admits_narrowed_run(
+            record, strongest_profile=strongest_profile, narrowed_profile=narrowed_profile):
+        if not narrowed_policy:
+            return (CiEvidenceAnswer("rejected", "NARROWED_POLICY_OFF") if range_known
+                    else CiEvidenceAnswer("unknown", "RANGE_UNCLASSIFIED"))
+        if not _is_commit(recorded_base):
+            return CiEvidenceAnswer("unknown", "RECORDED_BASE_MISSING")
+        bound = (
+            type(pull_request) is int and record.get("pull_request") == pull_request
+            and isinstance(head_sha, str) and record.get("head_sha") == head_sha
+            and _is_commit(record.get("base_sha"))
+            and record["base_sha"] in (recorded_base, main_tip, accepted_run_base)
+        )
+        return (CiEvidenceAnswer("accepted", "NARROWED_RUN") if bound
+                else CiEvidenceAnswer("rejected", "EVIDENCE_BINDING_MISMATCH"))
+    if code == "CI_BASE_STALE":
+        if not _is_commit(recorded_base):
+            return CiEvidenceAnswer("unknown", "RECORDED_BASE_MISSING")
+        if run_base_proof == "unknown":
+            return CiEvidenceAnswer("unknown", "MAIN_TIP_MISSING")
+        if run_base_proof == "refused":
+            return CiEvidenceAnswer("rejected", "RUN_BASE_OUTSIDE_RANGE")
+    if (code == "CI_PROFILE_INSUFFICIENT" and not range_known
+            and record.get("workflow_run_conclusion") == "success"):
+        # The caller asked for this profile only because it does not know the change.
+        return CiEvidenceAnswer("unknown", "RANGE_UNCLASSIFIED")
+    return CiEvidenceAnswer("rejected", code)

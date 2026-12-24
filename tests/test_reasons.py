@@ -32,6 +32,8 @@ NOT_A_CODE = {
     "not_found", "other_base",
     # The state of a check in `explain`.
     "not_passed",
+    # The verdict words of a CI evidence record: docs/ci-evidence.md has them.
+    "no_pr", "no_run",
 }
 #: A refusal is written with one of these; its code can be a single word.
 REFUSALS = {"ApiError", "MergeLanded", "Refused", "RulesUnusable", "Unusable"}

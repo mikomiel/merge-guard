@@ -601,6 +601,114 @@ def test_a_jobs_answer_that_is_not_an_object_is_refused(answer):
     assert judge(after, answer)["reason_code"] == "CI_RESPONSE_INVALID"
 
 
+# The verdict and the start of a review -------------------------------------------------
+
+
+@pytest.mark.parametrize(("changes", "word"), [
+    ({"result": "PASS"}, "green"),
+    ({"result": "FAIL"}, "red"),
+    ({"result": "NOT_RUN"}, "no_run"),
+    ({"retry_after_seconds": 30}, "pending"),
+    ({"retry_after_seconds": 0}, "pending"),
+    ({"retry_after_seconds": None}, "unavailable"),
+    ({"retry_after_seconds": True}, "unavailable"),
+    ({"result": "pass"}, "unavailable"),
+    ({"result": None, "retry_after_seconds": 30}, "unavailable"),
+    ({"result": ["PASS"]}, "unavailable"),
+    ({"result": "PASS", "pull_request": None}, "no_pr"),
+    ({"result": "FAIL", "pull_request": None}, "no_pr"),
+])
+def test_a_record_has_one_word_for_a_status_line(changes, word):
+    assert evidence.derive_verdict({"pull_request": 1, "result": "UNAVAILABLE", **changes}) == word
+
+
+NARROWED = judge(answer=jobs(job(name="quick")))
+STALE = judge(pull(base={"sha": OTHER}))
+TIP, PROVEN = "d" * 40, "e" * 40
+
+
+def answer(record, **changes):
+    known = {"pull_request": 1, "head_sha": HEAD, "main_tip": TIP, "recorded_base": BASE,
+             "strongest_profile": "ci/full", "narrowed_profile": "ci/quick",
+             "narrowed_policy": True, "range_known": True}
+    given = evidence.ci_evidence_answer(record, **{**known, **changes})
+    assert given.reason in evidence.CI_ANSWER_REASONS[given.state]
+    return tuple(given)
+
+
+@pytest.mark.parametrize("change", [
+    {"result": "PASS"}, {"reason_code": "CI_PROFILE_MISSING"}, {"required_profile": "ci/quick"},
+    {"observed_profiles": ["ci/quick", "ci/full"]}, {"accepted_profile": None},
+    {"workflow_run_conclusion": "failure"},
+])
+def test_only_a_successful_narrowed_run_is_admitted_as_one(change):
+    profiles = {"strongest_profile": "ci/full", "narrowed_profile": "ci/quick"}
+    assert evidence.admits_narrowed_run(NARROWED, **profiles)
+    assert not evidence.admits_narrowed_run({**NARROWED, **change}, **profiles)
+
+
+@pytest.mark.parametrize(("record", "changes", "expected"), [
+    (judge(), {"head_sha": OTHER}, ("accepted", "GREEN")),
+    (NARROWED, {}, ("accepted", "NARROWED_RUN")),
+    ({**NARROWED, "base_sha": TIP}, {}, ("accepted", "NARROWED_RUN")),
+    ({**NARROWED, "base_sha": PROVEN}, {"accepted_run_base": PROVEN}, ("accepted", "NARROWED_RUN")),
+])
+def test_a_review_can_start_on_a_green_or_a_bound_narrowed_run(record, changes, expected):
+    assert answer(record, **changes) == expected
+
+
+@pytest.mark.parametrize(("record", "changes"), [
+    ({**NARROWED, "base_sha": PROVEN}, {}),
+    ({**NARROWED, "base_sha": PROVEN}, {"run_base_proof": "unknown"}),
+    ({**NARROWED, "base_sha": PROVEN}, {"run_base_proof": "refused"}),
+    ({**NARROWED, "base_sha": None}, {"main_tip": None}),
+    ({**NARROWED, "base_sha": "main"}, {"main_tip": "main"}),
+    (NARROWED, {"pull_request": 2}), (NARROWED, {"pull_request": None}),
+    ({**NARROWED, "pull_request": True}, {"pull_request": True}),
+    (NARROWED, {"head_sha": OTHER}),
+    ({**NARROWED, "head_sha": None}, {"head_sha": None}),
+])
+def test_a_narrowed_run_of_another_identity_is_rejected(record, changes):
+    assert answer(record, **changes) == ("rejected", "EVIDENCE_BINDING_MISMATCH")
+
+
+@pytest.mark.parametrize(("record", "changes", "expected"), [
+    (NARROWED, {"narrowed_policy": False}, ("rejected", "NARROWED_POLICY_OFF")),
+    (judge(answer=jobs(job(conclusion="failure"))), {}, ("rejected", "CI_RUN_FAILED")),
+    (judge(run(status="queued")), {}, ("rejected", "CI_RUN_QUEUED")),
+    (judge(run(status="queued")), {"run_base_proof": "refused"}, ("rejected", "CI_RUN_QUEUED")),
+    (judge(answer=jobs(job(name="other"))), {"range_known": False},
+     ("rejected", "CI_PROFILE_MISSING")),
+    (STALE, {}, ("rejected", "CI_BASE_STALE")),
+    (STALE, {"run_base_proof": "refused"}, ("rejected", "RUN_BASE_OUTSIDE_RANGE")),
+    ({**NARROWED, "retry_after_seconds": 30}, {}, ("rejected", "CI_PROFILE_INSUFFICIENT")),
+    ({**NARROWED, "workflow_run_conclusion": "failure"}, {"range_known": False},
+     ("rejected", "CI_PROFILE_INSUFFICIENT")),
+    ({**judge(), "pull_request": None}, {}, ("rejected", "PR_CI_NOT_GREEN")),
+    ({**NARROWED, "reason_code": "CI_NEW_CODE"}, {}, ("rejected", "PR_CI_NOT_GREEN")),
+    ({**NARROWED, "reason_code": ["CI_RUN_FAILED"]}, {}, ("rejected", "PR_CI_NOT_GREEN")),
+    ({}, {}, ("rejected", "PR_CI_NOT_GREEN")),
+])
+def test_a_record_that_proves_too_little_is_rejected_with_its_reason(record, changes, expected):
+    assert answer(record, **changes) == expected
+
+
+@pytest.mark.parametrize(("record", "changes", "reason"), [
+    (None, {}, "CI_EVIDENCE_UNAVAILABLE"),
+    (judge(api_failure=True), {}, "CI_EVIDENCE_UNAVAILABLE"),
+    (judge(malformed_response=True), {}, "CI_EVIDENCE_UNAVAILABLE"),
+    (judge(answer=jobs(job(), job(name="quick", id=8))), {}, "CI_EVIDENCE_UNAVAILABLE"),
+    (NARROWED, {"narrowed_policy": False, "range_known": False}, "RANGE_UNCLASSIFIED"),
+    (NARROWED, {"recorded_base": None}, "RECORDED_BASE_MISSING"),
+    (NARROWED, {"recorded_base": "main"}, "RECORDED_BASE_MISSING"),
+    (STALE, {"recorded_base": None, "run_base_proof": "refused"}, "RECORDED_BASE_MISSING"),
+    (STALE, {"run_base_proof": "unknown"}, "MAIN_TIP_MISSING"),
+    ({**NARROWED, "retry_after_seconds": 30}, {"range_known": False}, "RANGE_UNCLASSIFIED"),
+])
+def test_a_missing_fact_does_not_refuse_the_commit(record, changes, reason):
+    assert answer(record, **changes) == ("unknown", reason)
+
+
 # The page ------------------------------------------------------------------------------
 
 
@@ -609,3 +717,12 @@ def test_the_page_has_one_row_for_each_code_and_for_no_other():
     rows = [line.split("|")[1] for line in page.read_text(encoding="utf-8").splitlines()
             if line.startswith("| `CI_")]
     assert sorted(row.strip(" `") for row in rows) == sorted(evidence.CI_REASON_CODES)
+
+
+def test_the_page_names_each_reason_that_only_a_review_answer_has():
+    page = Path(__file__).resolve().parents[1] / "docs" / "ci-evidence.md"
+    rows = [line.split("|")[1:3] for line in page.read_text(encoding="utf-8").splitlines()
+            if line.startswith(("| `accepted`", "| `rejected`", "| `unknown`"))]
+    own = [(state, reason) for state, reasons in evidence.CI_ANSWER_REASONS.items()
+           for reason in reasons - evidence.CI_REASON_CODES]
+    assert sorted((state.strip(" `"), reason.strip(" `")) for state, reason in rows) == sorted(own)
