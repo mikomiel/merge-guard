@@ -111,6 +111,8 @@ own tests.
 
 - A hosted, multi-tenant service.
 - A merge train.
-- An agent-initiated merge operation.
+- An agent-initiated merge operation. An [explicit request](trusted-relay.md#explicit-requests)
+  asks the gate to merge one named pull request at a named base and head. The gate still
+  decides.
 - A third-party HTTP client inside the gate.
 - A registry release before the command-line contract settles.
