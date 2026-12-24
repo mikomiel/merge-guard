@@ -311,3 +311,147 @@ def test_an_identity_job_is_stuck_when_all_others_ended_long_ago(rows, seconds, 
 def test_a_blocked_run_failed_when_nothing_in_it_can_still_run(rows, expected):
     assert evidence._stranded_by_failed_job(run(forge_status="blocked"), jobs(*rows)) is expected
     assert not evidence._stranded_by_failed_job(run(forge_status="running"), jobs(*rows))
+
+
+# The evidence record -----------------------------------------------------------------
+
+REPOSITORY = "example/project"
+PASSED = run(updated_at=ago(601), html_url="https://forge.example/runs/41", workflow_id=3,
+             run_attempt=2)
+
+
+def judge(found=PASSED, answer=None, **changes):
+    known = {"repository": REPOSITORY, "trust_profile": TRUST, "job_profiles": PROFILES,
+             "pull_request": 1, "base_sha": BASE, "head_sha": HEAD, "required_profile": "ci/full",
+             "launcher_file_exists": True, "api_failure": False, "malformed_response": False,
+             "observed_at": NOW}
+    return evidence.evaluate_evidence(
+        run=found, jobs=jobs(job()) if answer is None else answer, **{**known, **changes})
+
+
+def verdict(record):
+    return record["result"], record["reason_code"], record["retry_after_seconds"]
+
+
+def test_the_record_of_a_proven_commit_is_complete():
+    assert judge() == {
+        "schema": "ci-evidence.v1", "repository": REPOSITORY, "pull_request": 1,
+        "base_sha": BASE, "head_sha": HEAD, "required_profile": "ci/full",
+        "observed_profiles": ["ci/full"], "accepted_profile": "ci/full",
+        "result": "PASS", "reason_code": None,
+        "workflow_id": 3, "workflow_run_id": 41, "workflow_run_attempt": 2,
+        "workflow_run_conclusion": "success", "workflow_path": TRUST.launcher_path,
+        "trusted_workflow_ref": None, "job_ids": [5],
+        "job_timings": [{"id": 5, "name": "full", "started_at": ago(900),
+                         "completed_at": ago(301), "duration_seconds": 599}],
+        "target_url": "https://forge.example/runs/41", "observed_at": NOW,
+        "retry_after_seconds": None, "failure_summary_available": False,
+    }
+
+
+def test_a_failed_identity_job_fails_the_commit():
+    record = judge(answer=jobs(job(conclusion="failure"), job("lint")))
+    assert verdict(record) == ("FAIL", "CI_RUN_FAILED", None)
+    assert record["failure_summary_available"] is True
+    assert (record["observed_profiles"], record["accepted_profile"]) == (["ci/full"], None)
+    assert record["job_ids"] == [5] and record["job_timings"]
+
+
+@pytest.mark.parametrize(("found", "answer", "changes", "expected"), [
+    (PASSED, None, {"api_failure": True}, ("UNAVAILABLE", "CI_API_UNAVAILABLE", None)),
+    (PASSED, None, {"required_profile": None}, ("NOT_RUN", "CI_NOT_ONBOARDED", None)),
+    (PASSED, None, {"head_pushed": False}, ("UNAVAILABLE", "CI_LANE_HEAD_MISMATCH", None)),
+    (None, None, {}, ("UNAVAILABLE", "CI_RUN_MISSING", 30)),
+    (None, None, {"awaiting_task_rows": True}, ("UNAVAILABLE", "CI_RESULT_AMBIGUOUS", 30)),
+    (run(status="queued"), None, {}, ("UNAVAILABLE", "CI_RUN_QUEUED", 60)),
+    (run(conclusion="failure"), None, {"require_successful_run": True},
+     ("FAIL", "CI_RUN_FAILED", None)),
+    (run(event="push"), {"jobs": None}, {}, ("UNAVAILABLE", "CI_WORKFLOW_UNTRUSTED", None)),
+    (PASSED, None, {"base_sha": OTHER}, ("UNAVAILABLE", "CI_BASE_STALE", 30)),
+])
+def test_the_state_and_the_identity_come_before_the_jobs(found, answer, changes, expected):
+    record = judge(found, answer, **changes)
+    assert verdict(record) == expected
+    assert (record["observed_profiles"], record["accepted_profile"], record["job_ids"],
+            record["job_timings"]) == ([], None, [], [])
+
+
+@pytest.mark.parametrize(("found", "changes"), [
+    (PASSED, {"required_profile": None}), (PASSED, {"head_pushed": False}), (None, {}),
+])
+def test_a_record_that_judged_no_run_names_no_run(found, changes):
+    record = judge(found, **changes)
+    assert {name: record[name] for name in record if name.startswith("workflow_")} == dict.fromkeys(
+        ("workflow_id", "workflow_run_id", "workflow_run_attempt", "workflow_run_conclusion",
+         "workflow_path"))
+    assert record["target_url"] is None
+
+
+def test_a_link_that_is_not_text_is_left_out():
+    assert judge(run(html_url=4))["target_url"] is None
+
+
+@pytest.mark.parametrize(("answer", "code", "observed", "accepted"), [
+    ({}, "CI_RESPONSE_INVALID", [], None),
+    ({"jobs": "none"}, "CI_RESPONSE_INVALID", [], None),
+    (jobs(job(), job("quick")), "CI_RESULT_AMBIGUOUS", [], None),
+    (jobs(job("quick")), "CI_PROFILE_INSUFFICIENT", ["ci/quick"], "ci/quick"),
+    (jobs(job("quick", conclusion="failure")), "CI_PROFILE_INSUFFICIENT", ["ci/quick"], None),
+    (jobs(job(conclusion="cancelled")), "CI_RUN_CANCELED", ["ci/full"], None),
+    (jobs(job(conclusion="timed_out")), "CI_RUN_TIMED_OUT", ["ci/full"], None),
+    (jobs(job(conclusion="neutral")), "CI_RESPONSE_INVALID", ["ci/full"], None),
+    (jobs(job(conclusion="skipped")), "CI_PROFILE_MISSING", [], None),
+    (jobs(job(run_id=42)), "CI_PROFILE_MISSING", [], None),
+])
+def test_an_identity_job_without_a_verdict_makes_no_evidence(answer, code, observed, accepted):
+    record = judge(answer=answer)
+    assert verdict(record) == ("UNAVAILABLE", code, None)
+    assert (record["observed_profiles"], record["accepted_profile"]) == (observed, accepted)
+    assert record["job_ids"] == [] and code in evidence.CI_REASON_CODES
+    assert record["failure_summary_available"] is False
+
+
+def test_a_stronger_profile_is_enough_and_is_the_accepted_one():
+    record = judge(required_profile="ci/quick")
+    assert (record["result"], record["accepted_profile"]) == ("PASS", "ci/full")
+
+
+def test_a_skipped_stronger_job_does_not_decide():
+    record = judge(answer=jobs(job(conclusion="skipped"), job("quick")), required_profile="ci/quick")
+    assert (record["result"], record["accepted_profile"]) == ("PASS", "ci/quick")
+
+
+@pytest.mark.parametrize(("rows", "expected"), [
+    ([job("lint", completed_at=ago(300))], ("UNAVAILABLE", "CI_PROFILE_PENDING", 30)),
+    ([job("lint")], ("UNAVAILABLE", "CI_PROFILE_MISSING", None)),
+    ([], ("UNAVAILABLE", "CI_PROFILE_MISSING", None)),
+    ([job(status="in_progress", conclusion=None)], ("UNAVAILABLE", "CI_PROFILE_PENDING", 30)),
+    ([job("quick", conclusion="skipped"), job("lint", completed_at=ago(1))],
+     ("UNAVAILABLE", "CI_PROFILE_PENDING", 30)),
+    ([job(conclusion="skipped"), job("lint", completed_at=ago(1))],
+     ("UNAVAILABLE", "CI_PROFILE_MISSING", None)),
+    ([job(**BLOCKED), job("lint")], ("FAIL", "CI_RUN_FAILED", None)),
+])
+def test_an_absent_identity_job_is_late_stuck_or_missing(rows, expected):
+    assert verdict(judge(answer=jobs(*rows))) == expected
+
+
+def test_a_run_that_is_stuck_behind_a_failed_job_fails_at_once():
+    found = run(conclusion="failure", forge_status="blocked", updated_at=NOW)
+    record = judge(found, jobs(job("lint", conclusion="failure"), job(**BLOCKED)))
+    assert verdict(record) == ("FAIL", "CI_RUN_FAILED", None)
+    assert (record["job_ids"], record["observed_profiles"]) == ([5], [])
+
+
+@pytest.mark.parametrize("odd", [["full"], {"full": 1}, 7])
+def test_a_value_of_another_type_makes_no_evidence_and_no_error(odd):
+    """The forge's answer is data: a value that no rule knows is a refusal."""
+    late = {"observed_at": "2027-01-01T00:00:00Z"}
+    for rows in ([job(name=odd)], [job(conclusion=odd)], [job(name=odd, status="queued", forge_status="blocked")]):
+        assert judge(answer=jobs(*rows), **late)["result"] == "UNAVAILABLE"
+    assert judge(run(conclusion=odd), jobs(), **late)["reason_code"] == "CI_PROFILE_PENDING"
+
+
+def test_an_identity_job_without_an_id_makes_no_evidence():
+    nameless = {name: value for name, value in job().items() if name != "id"}
+    assert judge(answer=jobs(nameless))["reason_code"] == "CI_RESPONSE_INVALID"

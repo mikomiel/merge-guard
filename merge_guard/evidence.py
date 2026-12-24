@@ -10,15 +10,16 @@ vendors a release can load this one file by its path.
 The four results are ``PASS``, ``FAIL``, ``NOT_RUN`` and ``UNAVAILABLE``. A run that is
 still queued or in progress is ``UNAVAILABLE`` with a retry hint, not a fifth result.
 
-This module grows in small steps. It has the rules for the state and the identity of a
-run, and for its jobs. The record that joins them is not here yet, so no command uses
-this module.
+``evaluate_evidence`` joins the rules into one record. The rules that choose the run to
+judge are not here yet, so no command uses this module.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, NamedTuple
+
+CI_EVIDENCE_SCHEMA = "ci-evidence.v1"
 
 #: The closed set. A code is never renamed and never reused.
 CI_REASON_CODES = frozenset({
@@ -180,7 +181,7 @@ def _profile_jobs(
     """
     names = list(job_profiles)
     identity = sorted((row for row in run_member_rows(jobs, run.get("id"))
-                       if row.get("name") in job_profiles),
+                       if row.get("name") in names),
                       key=lambda row: names.index(row["name"]))
     ran = [row for row in identity if _job_ran(row)]
     if len(ran) > 1:
@@ -220,7 +221,7 @@ EMPTY_JOBS_WINDOW_SECONDS = 600
 FAILED_JOB_CONCLUSIONS = frozenset({"failure", "timed_out"})
 #: An adapter can report a state that it does not know as a completed run with another
 #: conclusion, and that run can still be moving. Only these two are surely an end.
-_SETTLED_RUN_CONCLUSIONS = frozenset({"success", "failure"})
+_SETTLED_RUN_CONCLUSIONS = ("success", "failure")
 
 
 def _older_than(moment: datetime | None, now: datetime | None, seconds: int) -> bool:
@@ -261,7 +262,7 @@ def _blocked_aggregate_terminal(
     """
     listed = jobs.get("jobs")
     rows = [row for row in listed if isinstance(row, dict)] if isinstance(listed, list) else []
-    blocked = [row.get("forge_status") == "blocked" and row.get("name") in job_profiles
+    blocked = [row.get("forge_status") == "blocked" and row.get("name") in list(job_profiles)
                for row in rows]
     others = [row for row, stuck in zip(rows, blocked, strict=True) if not stuck]
     return (any(blocked) and bool(others)
@@ -284,3 +285,112 @@ def _stranded_by_failed_job(run: dict[str, Any], jobs: dict[str, Any]) -> bool:
                  and row["conclusion"] in FAILED_JOB_CONCLUSIONS for row in rows)
     return failed and all(row.get("status") == "completed" or row.get("forge_status") == "blocked"
                           for row in rows)
+
+
+def _missing_profile(
+    jobs: dict[str, Any], run: dict[str, Any], identity: list[dict[str, Any]],
+    required_profile: str, observed_at: str, job_profiles: dict[str, str],
+) -> dict[str, Any]:
+    """The answer for a run whose identity job did not run: late, stuck or absent."""
+    candidates = [row for row in jobs["jobs"]
+                  if isinstance(row, dict) and row.get("name") in list(job_profiles)
+                  and _satisfies(required_profile, job_profiles[row["name"]], job_profiles)]
+    waiting = not candidates or any(row.get("status") != "completed" for row in identity)
+    if waiting and (_stranded_by_failed_job(run, jobs)
+                    or _blocked_aggregate_terminal(jobs, run, observed_at, job_profiles)):
+        return {"result": "FAIL", "reason_code": "CI_RUN_FAILED", **_job_fields(identity)}
+    if waiting and not _materialization_window_closed(jobs, run, observed_at):
+        return {"reason_code": "CI_PROFILE_PENDING",
+                "retry_after_seconds": RETRY_IN_PROGRESS_SECONDS}
+    return {"reason_code": "CI_PROFILE_MISSING"}
+
+
+def _job_fields(identity: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"job_ids": [row["id"] for row in identity],
+            "job_timings": [_job_timing(row) for row in identity]}
+
+
+def _profile_answer(
+    jobs: dict[str, Any] | None, run: dict[str, Any], required_profile: str,
+    observed_at: str, job_profiles: dict[str, str],
+) -> dict[str, Any]:
+    """The answer of the identity job of a trusted run."""
+    if not isinstance(jobs, dict) or not isinstance(jobs.get("jobs"), list):
+        return {"reason_code": "CI_RESPONSE_INVALID"}
+    identity, observed, accepted = _profile_jobs(jobs, run, job_profiles)
+    if any("id" not in row for row in identity):
+        return {"reason_code": "CI_RESPONSE_INVALID"}
+    if observed is None:
+        return {"reason_code": "CI_RESULT_AMBIGUOUS"}
+    if not observed:
+        return _missing_profile(jobs, run, identity, required_profile, observed_at, job_profiles)
+    seen = {"observed_profiles": observed, "accepted_profile": accepted}
+    if not _satisfies(required_profile, observed[0], job_profiles):
+        return {"reason_code": "CI_PROFILE_INSUFFICIENT", **seen}
+    conclusion = next(row["conclusion"] for row in identity if _job_ran(row))
+    if conclusion == "success":
+        return {"result": "PASS", "reason_code": None, **seen, **_job_fields(identity)}
+    if conclusion == "failure":
+        return {"result": "FAIL", "reason_code": "CI_RUN_FAILED", **seen, **_job_fields(identity)}
+    code = {"cancelled": "CI_RUN_CANCELED", "timed_out": "CI_RUN_TIMED_OUT"}.get(conclusion)
+    return {"reason_code": code or "CI_RESPONSE_INVALID", **seen}
+
+
+def evaluate_evidence(
+    *, repository: str, trust_profile: TrustProfile, job_profiles: dict[str, str],
+    pull_request: int | None, base_sha: str | None, head_sha: str | None,
+    required_profile: str | None, run: dict[str, Any] | None, jobs: dict[str, Any] | None,
+    launcher_file_exists: bool | None, api_failure: bool, malformed_response: bool,
+    observed_at: str, head_pushed: bool = True, awaiting_task_rows: object = False,
+    require_successful_run: bool = False,
+) -> dict[str, Any]:
+    """The ``ci-evidence.v1`` record of one run for one pull request.
+
+    ``run`` is the run to judge, or None when the forge has none for the head, and
+    ``jobs`` is the forge's jobs answer for it. ``launcher_file_exists`` says whether
+    the workflow file exists at the commit that the trusted event loads it from.
+    ``head_pushed`` is False when the forge does not have the head. ``job_profiles``
+    maps each identity job to its profile, strongest first.
+
+    With a ``retry_after_seconds`` a caller reads again. ``UNAVAILABLE`` without one does
+    not change by waiting.
+    """
+    answer = _run_state(
+        api_failure=api_failure, malformed_response=malformed_response,
+        required_profile=required_profile, head_pushed=head_pushed, run=run,
+        awaiting_task_rows=awaiting_task_rows, require_successful_run=require_successful_run,
+    )
+    if answer is None:
+        answer = _identity_refusal(
+            run, trust_profile=trust_profile, launcher_file_exists=launcher_file_exists,
+            pull_request=pull_request, base_sha=base_sha, head_sha=head_sha,
+        ) or _profile_answer(jobs, run, required_profile, observed_at, job_profiles)
+    answer = {"result": "UNAVAILABLE", "run": run, "observed_profiles": [],
+              "accepted_profile": None, "job_ids": [], "job_timings": [],
+              "retry_after_seconds": None, **answer}
+    named = answer.pop("run") or {}
+    url = named.get("html_url")
+    return {
+        "schema": CI_EVIDENCE_SCHEMA,
+        "repository": repository,
+        "pull_request": pull_request,
+        "base_sha": base_sha,
+        "head_sha": head_sha,
+        "required_profile": required_profile,
+        "observed_profiles": answer["observed_profiles"],
+        "accepted_profile": answer["accepted_profile"],
+        "result": answer["result"],
+        "reason_code": answer["reason_code"],
+        "workflow_id": named.get("workflow_id"),
+        "workflow_run_id": named.get("id"),
+        "workflow_run_attempt": named.get("run_attempt"),
+        "workflow_run_conclusion": named.get("conclusion"),
+        "workflow_path": named.get("path"),
+        "trusted_workflow_ref": None,  # reserved: no supported forge reports it
+        "job_ids": answer["job_ids"],
+        "job_timings": answer["job_timings"],
+        "target_url": url if isinstance(url, str) else None,
+        "observed_at": observed_at,
+        "retry_after_seconds": answer["retry_after_seconds"],
+        "failure_summary_available": answer["result"] == "FAIL",
+    }
