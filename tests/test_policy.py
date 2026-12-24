@@ -244,8 +244,8 @@ def test_app_only_preserves_the_latest_human_veto_and_validates_reviews():
     app = review("APPROVED")
     dismissed = review("DISMISSED", rid=2)
 
-    def check(rows, carried=frozenset()):
-        return mg.review_verdict(rows, HEAD, "author", {99}, policy, HEAD_COMMITTED_AT, carried)
+    def check(rows):
+        return mg.review_verdict(rows, HEAD, "author", {99}, policy, HEAD_COMMITTED_AT)
 
     pending = ("pending", "current_head_approval_required")
     assert check([human]) == pending
@@ -255,8 +255,8 @@ def test_app_only_preserves_the_latest_human_veto_and_validates_reviews():
     assert decide(policy=policy, reviews=[human, veto, app], maintainers=[99]) == (True, "eligible")
     assert check([dismissed, app, human]) == pending
     assert check([review("APPROVED", commit=OLD), human]) == pending
-    assert check([dict(human, commit_id=OLD)], {OLD}) == pending
-    assert check([review("APPROVED", commit=OLD)], {OLD})[0] == "success"
+    assert check([dict(human, commit_id=OLD)]) == pending
+    assert check([review("APPROVED", commit=OLD)]) == pending
     assert mg.review_verdict([app], HEAD, "reviewer[bot]", set(), policy, HEAD_COMMITTED_AT) == pending
     for mismatch in ({"login": "other[bot]"}, {"user_id": 58}, {"kind": "User"}):
         assert check([review("APPROVED", **mismatch)]) == pending
@@ -492,10 +492,17 @@ def test_an_unknown_merge_method_is_refused(value):
         make_policy(repository={"merge_method": value})
 
 
-@pytest.mark.parametrize("carry", [{}, {"carry_unchanged_diff": True}])
-def test_a_merge_commit_requires_the_carry_off(carry):
+def test_a_merge_commit_refuses_an_explicit_carry():
     with pytest.raises(mg.Unusable, match="^policy_merge_method_requires_carry_off$"):
-        make_policy(repository={"merge_method": "merge"}, review=carry)
+        make_policy(repository={"merge_method": "merge"}, review={"carry_unchanged_diff": True})
+
+
+def test_a_merge_commit_loads_without_the_carry_key():
+    policy = make_policy(repository={"merge_method": "merge"})
+    assert policy.carry_unchanged_diff is False
+    assert mg.require_forge(policy, "forgejo").merge_method == "merge"
+    with pytest.raises(mg.Unusable, match="^policy_merge_method_requires_reviewed_head$"):
+        mg.require_forge(policy, "github")
 
 
 @pytest.mark.parametrize(("in_file", "named"), [("github", None), (None, "github")])

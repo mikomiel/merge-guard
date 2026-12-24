@@ -42,9 +42,8 @@ Records:
   the base), ``base_commit.sha``, ``merge_base_commit.sha``, ``commits``
   (oldest first, so the last one is the head, each with
   ``commit.committer.date``) and ``files`` (``filename``,
-  ``previous_filename``, which a ``renamed`` file must have, ``status``, one
-  of ``policy.CHANGED_FILE_STATUSES``, and ``patch`` only where the forge
-  returns one).
+  ``previous_filename``, which a ``renamed`` file must have, and ``status``,
+  one of ``policy.CHANGED_FILE_STATUSES``).
 - permission: ``request("collaborators/{login}/permission")`` answers
   ``permission`` and ``user.id``. Both forges serve that path in that shape.
   The engine also reads ``request("issues/{number}")`` before closing an issue,

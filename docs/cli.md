@@ -147,8 +147,7 @@ Only the action does this, not the command line.
   of [the reason table](reasons.md). After a merge, the next action names the linked
   issues that the run did not close, or says that it could not read them.
 - `review` gives one row for each head commit, because its `result` has no pull request
-  numbers: the state of the status, the reason code and the next action. A carried approval
-  has no code, so its reason only points to the log.
+  numbers: the state of the status, the reason code and the next action.
 - A run that failed also shows its `error` code. An error that is not a code, and output
   that is not JSON, only point to the log.
 - The table never holds a title, a login, a branch name or the name of a check.
@@ -201,8 +200,7 @@ On GitHub, a pull request that waits for its first review costs about three requ
 one whose review verdict is a success costs about twelve. Two of them read the
 [base changes](trusted-relay.md#what-an-approval-proves). In a `review` run that is one
 request, and only for an approval that would count. The number grows with
-`require_reviewed_head`, with each person who reviewed, with an approval that carries over
-from an older head, and with lists over 100 entries.
+`require_reviewed_head`, with each person who reviewed, and with lists over 100 entries.
 
 ## The squash commit
 
@@ -230,7 +228,8 @@ after a merge covers the head, the base branch and the merge commit, not the tex
 ## The merge commit
 
 With `[repository] merge_method = "merge"`, `merge` makes a merge commit. The policy must
-then set `carry_unchanged_diff = false`, and on GitHub also `require_reviewed_head = true`.
+not set `carry_unchanged_diff = true`, and on GitHub it must set
+`require_reviewed_head = true`.
 The repository and each ruleset for the base branch must allow merge commits, which a
 required linear history does not.
 
@@ -497,7 +496,7 @@ warning: a typo would otherwise silently change which rule runs.
 | `[repository]` | `name` | `OWNER/REPO` this policy governs |
 | | `base_branch` | Branch a merge lands on |
 | | `forge` | The forge this policy governs: `github` or `forgejo`. There is no default: see [The forge](#the-forge) |
-| | `merge_method` | `squash` by default, or `merge` for a merge commit. `merge` requires `carry_unchanged_diff = false`, and on GitHub `require_reviewed_head = true`. See [The merge commit](#the-merge-commit) |
+| | `merge_method` | `squash` by default, or `merge` for a merge commit. `merge` refuses `carry_unchanged_diff = true`, and on GitHub needs `require_reviewed_head = true`. See [The merge commit](#the-merge-commit) |
 | `[review]` | `reviewer_id` | Numeric reviewer identity (a login can be renamed; an id cannot) |
 | | `reviewer_login` | Reviewer login, checked together with the id |
 | | `reviewer_type` | Reviewer actor type, `Bot` by default |
@@ -507,8 +506,8 @@ warning: a typo would otherwise silently change which rule runs.
 | | `review_workflow` | Workflow file allowed to publish, `merge-guard-review.yml` by default |
 | | `merge_workflow` | Workflow file allowed to merge, `merge-guard-merge.yml` by default |
 | | `request_sender_id` | Omit for queue mode. A positive integer selects [explicit requests](trusted-relay.md#explicit-requests) instead: the numeric user ID of a dedicated GitHub App bot, not the App or installation ID |
-| | `carry_unchanged_diff` | **Deprecated.** Accepted until the clean-refresh release; an approval of an identical patch on a new head inherits nothing when it is off. It is removed by that release, which is a documented breaking change |
-| | `require_reviewed_head` | Off by default. When enabled each counted approval needs an unedited body ending in `Reviewed-Head: <head>`. Requires `carry_unchanged_diff = false` on GitHub. See [The reviewed head](#the-reviewed-head). |
+| | `carry_unchanged_diff` | Boolean, `false` by default. The old rule behind it is removed, so `true` has no effect in this release: a new head needs a new approval. An older release reads an absent key as `true`, so keep an explicit `false`. A new rule for this key is tracked in [#48](https://github.com/mikomiel/merge-guard/issues/48) |
+| | `require_reviewed_head` | Off by default. When enabled each counted approval needs an unedited body ending in `Reviewed-Head: <head>`. Refuses `carry_unchanged_diff = true`. See [The reviewed head](#the-reviewed-head). |
 | `[paths]` | `ordinary` | Allowlist of paths an authorised merge may touch; anything else is human-only |
 | | `dependency_update_exemption` | Whether a dependency update is ordinary, off by default |
 
@@ -589,9 +588,9 @@ performed the review. Forgejo derives actor type from configuration.
 
 A verified maintainer can still request changes. A later approval withdraws
 that person's veto without satisfying the gate. The author cannot approve.
-The existing carry, timestamp and reviewed-head rules still apply. For
-exact-head approval set `carry_unchanged_diff = false`. Older pins reject the
-new field even when false. Update the pin before adding it.
+The approval must be of the head, and the timestamp and reviewed-head rules still
+apply. Older pins reject the new field even when false. Update the pin before
+adding it.
 
 A non-boolean value gives `policy_require_app_approval_invalid`. A missing or
 incompatible forge, a non-bot reviewer or the shared GitHub Actions account
@@ -669,7 +668,7 @@ The codes of this rule:
 | `reviewed_head_edited` | `pending` reason | The review was edited after submission |
 | `review_edit_state_unusable` | operation failure, exit 1 | The response that holds the bodies and the edit state is unreadable, is incomplete, or lacks a counted review. `review --apply` then publishes `review_snapshot_unavailable` for the head of that pull request. In a `merge` run the code is the `reason` of that pull request. [A pull request that cannot be read](#a-pull-request-that-cannot-be-read) says when that run exits 1 |
 | `policy_require_reviewed_head_invalid` | unusable input, exit 2 | The switch is not a boolean |
-| `policy_reviewed_head_requires_carry_off` | unusable input, exit 2 | The switch is on and `carry_unchanged_diff` is absent or `true`. An approval binds to the one head that its line names, so it never carries. This code is retired when the schema drops `carry_unchanged_diff` |
+| `policy_reviewed_head_requires_carry_off` | unusable input, exit 2 | The switch is on and `carry_unchanged_diff` is `true`. An approval binds to the one head that its line names, so the policy cannot also ask to keep it for another |
 | `policy_reviewed_head_forge_unsupported` | unusable input, exit 2 | The switch is on and the forge is `forgejo`: this release reads a review's edit state on GitHub only |
 
 `docs/troubleshooting.md` says what to do for each code.
@@ -857,8 +856,6 @@ Limits of this release:
   `merge --apply` are refused with `forgejo_write_unsupported`: see [Writes are
   trusted-context only](#writes-are-trusted-context-only). `status` works, and
   so do `review` and `merge` without `--apply`.
-- An approval never carries to a new head. Forgejo returns no per-file patch,
-  so the adapter cannot prove an unchanged diff.
 - The reviewed-head rule is not available. A policy with
   `require_reviewed_head = true` and the forge `forgejo` is refused with
   `policy_reviewed_head_forge_unsupported`, exit 2, because this release reads

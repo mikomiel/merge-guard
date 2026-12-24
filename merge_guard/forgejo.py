@@ -26,8 +26,7 @@ does return onto the port's records (``forge.py``):
 - A comparison takes its commits from ``compare``, proves that the head
   contains the base by comparing the other way, and takes the changed files
   from the one open pull request whose head is that commit, only when each
-  file names that commit. Forgejo returns no per-file patch, so an
-  unchanged-diff approval never carries.
+  file names that commit.
 """
 
 from __future__ import annotations

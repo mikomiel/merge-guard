@@ -35,6 +35,9 @@ here changes it.
 
 ## Planned
 
+- **Approval after a base update**: a new head needs a new approval today, and a
+  rule that keeps one when only the base branch was merged in is tracked in
+  [#48](https://github.com/mikomiel/merge-guard/issues/48).
 - **The merge executor**: all of it moves here in small steps, after its source is
   stable. The rules for [CI evidence](ci-evidence.md) are here as a library, and no
   command uses them yet. The queue and merging come last

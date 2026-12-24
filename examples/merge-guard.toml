@@ -29,8 +29,8 @@ required_checks = ["CHECKS"]
 gate_context = "review"
 review_workflow = "merge-guard-review.yml"
 merge_workflow = "merge-guard-merge.yml"
-# Deprecated: keep it off. An approval then counts only for the commit it was
-# given for. A policy without this key turns it on.
+# `true` has no effect in this release: a new head needs a new approval. Keep the
+# explicit false, because an older release reads an absent key as true.
 carry_unchanged_diff = false
 # Set require_reviewed_head = true only together with carry_unchanged_diff = false.
 # The reviewer must then end each approval with the line

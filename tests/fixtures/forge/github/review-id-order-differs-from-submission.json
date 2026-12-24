@@ -2,7 +2,7 @@
   "case": "review-id-order-differs-from-submission",
   "forge": "github",
   "kind": "forge",
-  "description": "GitHub gives a review its id when the reviewer starts it, not when they submit it. The highest id counts: here the change request, not the approval that was submitted later.",
+  "description": "Synthetic. GitHub does not produce this order for one reviewer: it does not let them submit a newer review while an older one is pending. The case pins that the highest id counts: here the change request, not the approval with the later submission time.",
   "policy": {
     "repository": {
       "name": "example/widgets",

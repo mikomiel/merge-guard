@@ -84,9 +84,8 @@ class Policy:
     dependency_update_exemption: bool
     review_workflow: str
     merge_workflow: str
-    # Defaults on so an existing consumer keeps the behaviour it pinned. A
-    # repository that must bind the approval to the commit itself turns it off
-    # and then a new commit always needs a new approval.
+    # No effect in this release: an approval counts for its own head alone (#48).
+    # False when the file leaves it out.
     carry_unchanged_diff: bool
     # The forge the policy names, or None when the file names none. A file
     # written before the key existed still loads; whatever opens the forge then
@@ -94,7 +93,7 @@ class Policy:
     forge: str | None = None
     # Off by default, so a policy built directly keeps the rule it had. On, an
     # approval counts only when its unedited body ends with a line that names
-    # the head (docs/design/reviewed-head.md). It never carries.
+    # the head (docs/design/reviewed-head.md).
     require_reviewed_head: bool = False
     request_sender_id: int | None = None
     require_app_approval: bool = False
@@ -113,7 +112,7 @@ KNOWN_FIELDS: dict[str, frozenset[str]] = {
     }),
     "paths": frozenset({"ordinary", "dependency_update_exemption"}),
 }
-#: Accepted today, removed when the clean-refresh rule replaces it.
+#: Accepted, with no effect in this release (#48).
 DEPRECATED_FIELDS = frozenset({"review.carry_unchanged_diff"})
 
 
@@ -138,7 +137,7 @@ def load_policy(data: Any) -> Policy:
         exemption = bool(paths.get("dependency_update_exemption", False))
         review_workflow = review.get("review_workflow", "merge-guard-review.yml")
         merge_workflow = review.get("merge_workflow", "merge-guard-merge.yml")
-        carry = review.get("carry_unchanged_diff", True)
+        carry = review.get("carry_unchanged_diff", False)
         reviewed_head = review.get("require_reviewed_head", False)
     except (KeyError, TypeError, AttributeError) as exc:
         raise Unusable(f"policy_missing_field: {exc}") from exc
@@ -171,9 +170,8 @@ def load_policy(data: Any) -> Policy:
     if type(reviewed_head) is not bool:
         raise Unusable("policy_require_reviewed_head_invalid")
     if reviewed_head and carry:
-        # The carry finds the older head through `commit_id`, the field that the
-        # switch stops trusting, and the key is true when absent. Retired with
-        # the key (docs/design/reviewed-head.md, "Carry and refresh").
+        # The line names exactly one head, so this policy cannot also ask for
+        # reuse on another (docs/design/reviewed-head.md, "Carry and refresh").
         raise Unusable("policy_reviewed_head_requires_carry_off")
     if merge_method not in MERGE_METHODS:
         raise Unusable("policy_merge_method_invalid")
@@ -399,7 +397,7 @@ def approvals_at_head(reviews: Any, head: str, author: str, maintainers: Any,
 
 
 def review_verdict(reviews: Any, head: str, author: str, maintainers: Any, policy: Policy,
-                   head_committed_at: str, carried: Any = frozenset(),
+                   head_committed_at: str,
                    base_changed_at: str | None = None) -> tuple[str, str]:
     """Latest decisive state per verified identity; any change request blocks.
 
@@ -413,8 +411,8 @@ def review_verdict(reviews: Any, head: str, author: str, maintainers: Any, polic
     ``head_committed_at`` is required rather than optional: a caller that cannot
     supply it cannot get ``approved_at_head``.
 
-    An approval of ``head`` and a carried one count only when they were submitted
-    after ``base_changed_at``, the newest change of the base branch: another base
+    An approval of ``head`` counts only when it was submitted after
+    ``base_changed_at``, the newest change of the base branch: another base
     gives another diff. None says that the base never changed, so a caller that
     acts on a success must have read it (``Forge.base_changed_at``). Both times
     come from the forge's clock, so there is no tolerance, and an approval of the
@@ -428,53 +426,37 @@ def review_verdict(reviews: Any, head: str, author: str, maintainers: Any, polic
     The rank is a change request, then an approval that counts, then the code of
     the newest approval that was set aside (``reviewed_head_*``, or
     ``approval_before_base_change`` when nothing else is wrong with it), then
-    ``current_head_approval_required``. An approval of an earlier head that does
-    not carry is never examined, so it keeps that last reason. A bad line is a
-    reason, never an :class:`Unusable`.
+    ``current_head_approval_required``. An approval of an earlier head is never
+    examined, so it keeps that last reason. A bad line is a reason, never an
+    :class:`Unusable`.
     """
     if not valid_sha(head) or not isinstance(reviews, list) or not author:
         raise Unusable("invalid_review_snapshot")
     if not isinstance(maintainers, (set, frozenset)):
         raise Unusable("invalid_maintainer_set")
-    if not isinstance(carried, (set, frozenset)):
-        raise Unusable("invalid_carried_set")
     head_committed = _timestamp(head_committed_at, "invalid_head_commit_time")
     base_changed = (None if base_changed_at is None
                     else _timestamp(base_changed_at, "base_change_unusable"))
-    if not policy.carry_unchanged_diff or policy.require_reviewed_head:
-        # The runner never supplies carry evidence under this policy. Zeroing it
-        # here as well means a direct caller of this function cannot reintroduce
-        # it, so the guarantee does not depend on one call site remembering. The
-        # reviewed-head rule never carries: it needs `carry_unchanged_diff` off,
-        # and a policy built without `load_policy` is held to that here.
-        carried = frozenset()
     latest = _latest_decisive(reviews, author, maintainers, policy)
     if any(x["state"] == "CHANGES_REQUESTED" for x in latest.values()):
         return "failure", "changes_requested"
     attested = False
     set_aside: list[tuple[int, str]] = []
     for item in latest.values():
-        if not _counts_as_approval(item, policy):
+        if not _counts_as_approval(item, policy) or item["commit_id"] != head:
             continue
-        code = None
-        at_head = item["commit_id"] == head
-        if at_head:
-            submitted = _timestamp(item.get("submitted_at"), "invalid_review_submitted_at")
-            try:
-                tolerated = submitted + timedelta(seconds=REVIEW_ASSOCIATION_TOLERANCE_SECONDS)
-            except OverflowError:
-                raise Unusable("invalid_review_submitted_at") from None
-            if tolerated < head_committed:
-                # The commit did not exist when this approval was written, so
-                # the approval says nothing about it. Let the carried branch and
-                # the final refusal decide instead of inventing a success.
-                continue
-            if policy.require_reviewed_head:
-                code = _review_reviewed_head_code(item, head)
-        elif item["commit_id"] not in carried:
+        submitted = _timestamp(item.get("submitted_at"), "invalid_review_submitted_at")
+        try:
+            tolerated = submitted + timedelta(seconds=REVIEW_ASSOCIATION_TOLERANCE_SECONDS)
+        except OverflowError:
+            raise Unusable("invalid_review_submitted_at") from None
+        if tolerated < head_committed:
+            # The commit did not exist when this approval was written, so the
+            # approval says nothing about it. Let the final refusal decide
+            # instead of inventing a success.
             continue
-        if code is None and base_changed is not None and _timestamp(
-                item.get("submitted_at"), "invalid_review_submitted_at") <= base_changed:
+        code = _review_reviewed_head_code(item, head) if policy.require_reviewed_head else None
+        if code is None and base_changed is not None and submitted <= base_changed:
             code = "approval_before_base_change"
         if code is not None:
             set_aside.append((item["id"], code))
@@ -482,10 +464,8 @@ def review_verdict(reviews: Any, head: str, author: str, maintainers: Any, polic
             # Every approval of the head is weighed before the rank, so the
             # answer does not depend on the order of the reviews.
             attested = True
-        elif at_head:
-            return "success", "approved_at_head"
         else:
-            return "success", f"approved at {item['commit_id'][:12]} (carried, unchanged diff)"
+            return "success", "approved_at_head"
     if attested:
         return "success", "approved_at_head"
     if set_aside:
@@ -531,8 +511,7 @@ def review_plan(prs: Any, policy: Policy) -> dict[str, tuple[str, str]]:
         head = pr["head"]["sha"]
         state, reason = review_verdict(
             pr.get("reviews"), head, pr["user"]["login"], set(pr.get("maintainers", ())),
-            policy, pr.get("head_committed_at"), frozenset(pr.get("carried_heads", ())),
-            pr["base_changed_at"])
+            policy, pr.get("head_committed_at"), pr["base_changed_at"])
         if pr["draft"]:
             state, reason = "pending", "pull_request_is_draft"
         if head not in result or SEVERITY[state] > SEVERITY[result[head][0]]:
@@ -779,11 +758,11 @@ def _comparison_head_commit_time(comparison: Any, head: str) -> str:
 
 
 def merge_decision(pr: Any, reviews: Any, runs: Any, statuses: Any, comparison: Any,
-                   maintainers: Any, policy: Policy, carried: Any = frozenset(),
+                   maintainers: Any, policy: Policy,
                    base_changed_at: str | None = None) -> tuple[bool, str]:
     """Whether the gate merges this pull request, and the first reason if it does not."""
     code = next(merge_blockers(pr, reviews, runs, statuses, comparison, maintainers, policy,
-                               carried, base_changed_at), None)
+                               base_changed_at), None)
     if code is not None:
         return False, code
     paths = changed_paths(comparison, pr.get("changed_files"), pr["base"]["sha"])
@@ -791,7 +770,7 @@ def merge_decision(pr: Any, reviews: Any, runs: Any, statuses: Any, comparison: 
 
 
 def merge_blockers(pr: Any, reviews: Any, runs: Any, statuses: Any, comparison: Any,
-                   maintainers: Any, policy: Policy, carried: Any = frozenset(),
+                   maintainers: Any, policy: Policy,
                    base_changed_at: str | None = None) -> Iterator[str]:
     """Each reason why the gate refuses this pull request, in the order of the decision.
 
@@ -816,7 +795,7 @@ def merge_blockers(pr: Any, reviews: Any, runs: Any, statuses: Any, comparison: 
     if not mergeable or state != "clean":
         yield "mergeability_not_clean"
     yield from _until_unusable(_review_blockers(
-        pr, reviews, comparison, maintainers, policy, carried, base_changed_at))
+        pr, reviews, comparison, maintainers, policy, base_changed_at))
     # Nothing is left of them here when a blocked head already named them.
     yield from checks
     yield from _until_unusable(_path_blockers(pr, comparison, policy))
@@ -834,17 +813,17 @@ def _until_unusable(codes: Iterator[str]) -> Iterator[str]:
 
 
 def _review_blockers(pr: Any, reviews: Any, comparison: Any, maintainers: Any, policy: Policy,
-                     carried: Any, base_changed_at: str | None) -> Iterator[str]:
+                     base_changed_at: str | None) -> Iterator[str]:
     head, author = pr["head"]["sha"], pr["user"]["login"]
     head_committed_at = _comparison_head_commit_time(comparison, head)
     state, reason = review_verdict(reviews, head, author, maintainers, policy,
-                                   head_committed_at, carried, base_changed_at)
+                                   head_committed_at, base_changed_at)
     if state != "success":
         yield reason
     # Even when a maintainer can approve, unattended merges require
     # the configured reviewer.
     elif review_verdict(reviews, head, author, set(), policy,
-                        head_committed_at, carried, base_changed_at)[0] != "success":
+                        head_committed_at, base_changed_at)[0] != "success":
         yield "configured_reviewer_required_for_automerge"
 
 

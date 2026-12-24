@@ -49,7 +49,7 @@ Replace every placeholder in `.github/merge-guard.toml`
 - `reviewer_type` is `Bot` for a GitHub App and `User` for a person.
 - `required_checks` are the exact names of your CI jobs.
 - `ordinary` lists what the gate may merge. Keep workflows and the policy out of it.
-- Set `carry_unchanged_diff = false`.
+- Keep `carry_unchanged_diff = false`. An older release reads an absent key as `true`.
 
 Find `reviewer_id` with one of these commands. An App login ends in `[bot]`, and
 the URL needs the brackets encoded.
@@ -153,10 +153,11 @@ python3 ../merge-guard/scripts/merge_guard.py explain --pr NUMBER --text
 pull request does not merge. An agent leaves out `--text` and gets JSON.
 [docs/reasons.md](docs/reasons.md) gives the next action for each code.
 
-## Carried approvals
+## A new head needs a new approval
 
-`carry_unchanged_diff = true` lets an approval carry to a new head with an identical
-patch. The key is deprecated, and it is `true` when you leave it out
+An approval counts only for its own head, also when the patch stays the same. The
+key `carry_unchanged_diff` changed that in older releases. That rule is removed:
+`true` has no effect in this release, and the key is `false` when you leave it out
 ([docs/cli.md](docs/cli.md#policy-schema)).
 
 ## More

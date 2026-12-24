@@ -18,7 +18,7 @@ You can keep that restriction in place.
    payload, artifact or checkout from the triggering run. A schedule repeats
    the check if the relay is delayed, for example on a first-time fork.
 
-A new head needs its own approval when carry is off. Drafts remain pending.
+A new head needs its own approval. Drafts remain pending.
 After a reopen or a return to ready state, the gate reads the current reviews.
 Dismissal withdraws approval. With `require_reviewed_head` enabled, editing an
 approval makes it unusable. A missing required check leaves the review pending.
@@ -136,8 +136,8 @@ head another diff, so an approval counts only when it was submitted after the la
 base change of the pull request. In the same second is not after. Otherwise the
 reason is `approval_before_base_change`, and the pull request needs a new approval.
 
-- The rule holds for an approval of the head, for a carried approval and for an
-  explicit request, in `review` and in `merge`. A change request still blocks.
+- The rule holds for an approval of the head and for an explicit request, in
+  `review` and in `merge`. A change request still blocks.
 - A change that the forge makes itself counts too: GitHub and Forgejo can move a pull
   request to another base when its base branch was merged.
 - The gate reads the base changes only when an approval would count otherwise. When it
@@ -178,8 +178,7 @@ not exist at submission time, and `original_commit_id` is `null` in observed
 data, so there is no immutable field to fall back to. A review whose
 `submitted_at` is missing or unreadable, or a head without a usable committer
 date, is a refusal rather than a pass. When an approval is skipped this way, the
-pull request falls back to `current_head_approval_required` unless the
-unchanged-diff carry applies.
+pull request falls back to `current_head_approval_required`.
 
 GitHub returns `commit_id: null` for a review whose commit no longer exists. Such
 an approval counts for no head. Such a change request still blocks until the same
