@@ -6,7 +6,6 @@ docs/design/batch.md has the reasons for each rule.
 
 from __future__ import annotations
 
-import os
 import subprocess
 import tempfile
 from collections import Counter
@@ -14,9 +13,9 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from .git_proof import git
 from .policy import Unusable, valid_sha
 
-GIT_TIMEOUT_SECONDS = 60
 #: The commits between two merges need an identity. They are deleted with the scratch.
 _IDENTITY = {f"GIT_{role}_{field}": value for role in ("AUTHOR", "COMMITTER")
              for field, value in (("NAME", "merge-guard"), ("EMAIL", "batch@example.invalid"))}
@@ -104,12 +103,8 @@ def plan(candidates: Iterable[Candidate], max_size: int) -> Plan:
 
 
 def _git(repository: Path, *args: str, **settings: str) -> tuple[int, str]:
-    """Run git. A GIT_* variable of the caller could name another repository."""
-    inherited = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    done = subprocess.run(["git", "-C", str(repository), *args], capture_output=True,
-                          text=True, errors="replace", timeout=GIT_TIMEOUT_SECONDS,
-                          check=False, env={**inherited, **settings})
-    return done.returncode, done.stdout
+    status, output = git(repository, *args, **settings)
+    return status, output.decode(errors="replace")
 
 
 def combine(clone: Path, base: str, members: Sequence[Candidate]) -> str:
