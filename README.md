@@ -168,6 +168,7 @@ patch. The key is deprecated, and it is `true` when you leave it out
   gate off.
 - [docs/classifier-rules.md](docs/classifier-rules.md): rules for
   `scripts/assurance.py`, which classifies a change.
+- [docs/ci-evidence.md](docs/ci-evidence.md): judge a CI run from your own program.
 - [docs/release-actions.md](docs/release-actions.md): publish a release from a tag.
 - [docs/direction.md](docs/direction.md): what is planned.
 - [CONTRIBUTING.md](CONTRIBUTING.md): work on merge-guard.

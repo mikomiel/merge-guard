@@ -10,8 +10,9 @@ vendors a release can load this one file by its path.
 The four results are ``PASS``, ``FAIL``, ``NOT_RUN`` and ``UNAVAILABLE``. A run that is
 still queued or in progress is ``UNAVAILABLE`` with a retry hint, not a fifth result.
 
-``evaluate_evidence`` joins the rules into one record. The rules that choose the run to
-judge are not here yet, so no command uses this module.
+``select_newest_run`` chooses the run to judge, and ``evaluate_evidence`` joins the rules
+into one record. ``docs/ci-evidence.md`` has the order of the calls and the reason codes.
+No command uses this module yet.
 """
 
 from __future__ import annotations
@@ -394,3 +395,117 @@ def evaluate_evidence(
         "retry_after_seconds": answer["retry_after_seconds"],
         "failure_summary_available": answer["result"] == "FAIL",
     }
+
+
+def _is_settled(run: dict[str, Any]) -> bool:
+    return run.get("status") == "completed" and run.get("conclusion") in _SETTLED_RUN_CONCLUSIONS
+
+
+def _runs_of(
+    workflow_runs: object, head_sha: str | None, event: str | None, path: str | None,
+    pull_request: int | None,
+) -> list[dict[str, Any]]:
+    """The listed runs with an integer id that match every given identity value."""
+    def matches(run: dict[str, Any]) -> bool:
+        if pull_request is not None:
+            records = run.get("pull_requests")
+            if (not isinstance(records, list) or len(records) != 1
+                    or not isinstance(records[0], dict) or records[0].get("number") != pull_request):
+                return False
+        return (head_sha in (None, run.get("head_sha")) and event in (None, run.get("event"))
+                and path in (None, run.get("path")))
+
+    if not isinstance(workflow_runs, list):
+        return []
+    return [run for run in workflow_runs
+            if isinstance(run, dict) and isinstance(run.get("id"), int) and matches(run)]
+
+
+def select_newest_run(
+    workflow_runs: object, head_sha: str | None = None, *, event: str | None = None,
+    path: str | None = None, pull_request: int | None = None,
+) -> dict[str, Any] | None:
+    """The run to judge for a head, or None: the newest one of the first group with a run.
+
+    1. Runs that ended with success or failure. A newer run that still moves does not
+       take away the verdict that the same commit already has.
+    2. Runs that did not end. A skipped run can be newer than the one that will judge.
+    3. All other runs.
+    """
+    runs = _runs_of(workflow_runs, head_sha, event, path, pull_request)
+    group = ([run for run in runs if _is_settled(run)]
+             or [run for run in runs if run.get("status") != "completed"] or runs)
+    return max((run for run in group if run["id"] > -1), key=lambda run: run["id"], default=None)
+
+
+def newer_run_in_flight(
+    workflow_runs: object, selected: dict[str, Any] | None, head_sha: str | None, *,
+    event: str | None = None, path: str | None = None, pull_request: int | None = None,
+) -> dict[str, Any] | None:
+    """The newer run of the head that replaces a selected run with a too weak profile.
+
+    A run that did not end comes first, because it can still have the profile. Then a
+    run that ended without a verdict, so that a cancelled full run is not hidden by the
+    weaker success before it. A skipped run never replaces anything.
+    """
+    selected_id = selected.get("id") if isinstance(selected, dict) else None
+    if not isinstance(selected_id, int):
+        return None
+    newer = [run for run in _runs_of(workflow_runs, head_sha, event, path, pull_request)
+             if run["id"] > selected_id]
+    return (select_newest_run([run for run in newer if run.get("status") != "completed"])
+            or select_newest_run([run for run in newer if run.get("status") == "completed"
+                                  and run.get("conclusion") in (
+                                      "cancelled", "timed_out", "action_required")]))
+
+
+def selection_metadata(
+    workflow_runs: object, head_sha: str | None, run: dict[str, Any] | None, *,
+    event: str | None = None, path: str | None = None, pull_request: int | None = None,
+) -> dict[str, Any]:
+    """Which runs of the head were seen and which one was judged. It decides nothing.
+
+    The newest run with a verdict is named too, so that a caller who waits for another
+    run knows that the commit already has one.
+    """
+    runs = _runs_of(workflow_runs, head_sha, event, path, pull_request)
+    chosen = run.get("id") if isinstance(run, dict) else None
+    found = {"candidate_run_ids": sorted(entry["id"] for entry in runs),
+             "selected_run_id": chosen if isinstance(chosen, int) else None}
+    settled = select_newest_run([entry for entry in runs if _is_settled(entry)])
+    if settled is not None:
+        found |= {"terminal_candidate_run_id": settled["id"],
+                  "terminal_candidate_conclusion": settled["conclusion"]}
+    return found
+
+
+def needs_jobs_fetch(run: dict[str, Any]) -> bool:
+    """Whether the caller must read the jobs of the run before the run can be judged."""
+    if run.get("forge_status") == "blocked":  # it can be stuck behind a failed job
+        return True
+    return run.get("status") == "completed" and run.get("conclusion") not in (
+        "cancelled", "skipped", "timed_out")
+
+
+def with_job_lifecycle(run: dict[str, Any], jobs: dict[str, Any]) -> dict[str, Any]:
+    """The run with the state that its jobs prove.
+
+    Forgejo can call a run finished while a job still runs, and can leave a run blocked
+    for ever behind a failed job. When only blocked jobs are left of a finished run, the
+    run keeps its state, and ``evaluate_evidence`` decides by its age.
+    """
+    if _stranded_by_failed_job(run, jobs):
+        return {**run, "status": "completed", "conclusion": "failure"}
+    rows = jobs.get("jobs")
+    if run.get("status") != "completed" or not isinstance(rows, list) or not rows:
+        return run
+    if all(isinstance(row, dict) for row in rows):
+        left = [row for row in rows if row.get("status") != "completed"]
+        if 0 < len(left) < len(rows) and all(row.get("forge_status") == "blocked" for row in left):
+            return run
+    states = [row.get("status") if isinstance(row, dict) else None for row in rows]
+    if any(state not in ("queued", "in_progress", "completed") for state in states):
+        return {**run, "status": "unknown", "conclusion": None}
+    if any(state != "completed" for state in states):
+        return {**run, "status": "in_progress", "conclusion": None}
+    return run

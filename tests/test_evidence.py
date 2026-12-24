@@ -455,3 +455,149 @@ def test_a_value_of_another_type_makes_no_evidence_and_no_error(odd):
 def test_an_identity_job_without_an_id_makes_no_evidence():
     nameless = {name: value for name, value in job().items() if name != "id"}
     assert judge(answer=jobs(nameless))["reason_code"] == "CI_RESPONSE_INVALID"
+
+
+# Which run is judged ------------------------------------------------------------------
+
+
+def listed(number, status="completed", conclusion="success", **changes):
+    return run(id=number, status=status, conclusion=conclusion, **changes)
+
+
+MOVES = {"status": "in_progress", "conclusion": None}
+
+
+def number_of(found):
+    return None if found is None else found["id"]
+
+
+@pytest.mark.parametrize(("runs", "expected"), [
+    ([listed(1), listed(3, conclusion="failure"), listed(2)], 3),
+    ([listed(1), listed(2, **MOVES)], 1),
+    ([listed(1), listed(2, conclusion="cancelled")], 1),
+    ([listed(1, **MOVES), listed(2, conclusion="skipped")], 1),
+    ([listed(1, conclusion="cancelled"), listed(2, conclusion="skipped")], 2),
+    ([listed(1, status="in_progress"), listed(2, conclusion="skipped")], 1),
+    ([listed(1), listed(2, status="in_progress")], 1),
+    ([listed(-1)], None),
+    ([], None),
+    (None, None),
+    ([None, "x", listed(None), listed("9"), listed(1)], 1),
+])
+def test_a_verdict_comes_before_a_moving_run_and_that_before_any_other(runs, expected):
+    assert number_of(evidence.select_newest_run(runs)) == expected
+
+
+WANTED = {"event": TRUST.event, "path": TRUST.launcher_path, "pull_request": 1}
+
+
+@pytest.mark.parametrize("changes", [
+    {"head_sha": OTHER},
+    {"event": "push"},
+    {"path": ".example/workflows/other.yml"},
+    {"pull_requests": None},
+    {"pull_requests": []},
+    {"pull_requests": run()["pull_requests"] * 2},
+    {"pull_requests": ["x"]},
+    {"pull_requests": [{"number": 2}]},
+])
+def test_a_run_of_another_identity_is_never_chosen(changes):
+    runs = [listed(1), listed(2, **changes)]
+    assert number_of(evidence.select_newest_run(runs, HEAD, **WANTED)) == 1
+    assert number_of(evidence.select_newest_run(runs)) == 2
+    assert evidence.selection_metadata(runs, HEAD, None, **WANTED)["candidate_run_ids"] == [1]
+    runs = [listed(1), listed(2, **{**MOVES, **changes})]
+    assert evidence.newer_run_in_flight(runs, runs[0], HEAD, **WANTED) is None
+    assert number_of(evidence.newer_run_in_flight(runs, runs[0], None)) == 2
+
+
+@pytest.mark.parametrize(("newer", "expected"), [
+    ([listed(6, **MOVES), listed(7, conclusion="cancelled")], 6),
+    ([listed(6, **MOVES), listed(7, status="queued", conclusion=None)], 7),
+    ([listed(6, conclusion="cancelled")], 6),
+    ([listed(6, conclusion="timed_out")], 6),
+    ([listed(6, conclusion="action_required")], 6),
+    ([listed(6, conclusion="skipped")], None),
+    ([listed(6), listed(7, conclusion="failure")], None),
+    ([listed(4, **MOVES)], None),
+    ([listed(5, **MOVES)], None),
+])
+def test_a_newer_run_can_replace_one_with_a_too_weak_profile(newer, expected):
+    selected = listed(5)
+    assert number_of(evidence.newer_run_in_flight([selected, *newer], selected, HEAD)) == expected
+
+
+@pytest.mark.parametrize("selected", [None, {}, {"id": "5"}, 5])
+def test_nothing_is_newer_than_an_unknown_run(selected):
+    assert evidence.newer_run_in_flight([listed(6, **MOVES)], selected, HEAD) is None
+
+
+def test_the_selection_names_the_runs_it_saw_and_the_newest_verdict():
+    runs = [listed(3, **MOVES), listed(2, conclusion="failure"), listed(1)]
+    assert evidence.selection_metadata(runs, HEAD, runs[0]) == {
+        "candidate_run_ids": [1, 2, 3], "selected_run_id": 3,
+        "terminal_candidate_run_id": 2, "terminal_candidate_conclusion": "failure"}
+
+
+@pytest.mark.parametrize("chosen", [None, {}, {"id": "3"}])
+def test_a_selection_without_a_verdict_names_none(chosen):
+    assert evidence.selection_metadata([listed(3, **MOVES)], HEAD, chosen) == {
+        "candidate_run_ids": [3], "selected_run_id": None}
+    assert evidence.selection_metadata(None, HEAD, chosen)["candidate_run_ids"] == []
+
+
+# When the jobs are needed, and what they say about the run ------------------------------
+
+
+@pytest.mark.parametrize(("changes", "expected"), [
+    ({}, True),
+    ({"conclusion": "failure"}, True),
+    ({"conclusion": None}, True),
+    ({"conclusion": "cancelled"}, False),
+    ({"conclusion": "skipped"}, False),
+    ({"conclusion": "timed_out"}, False),
+    ({"status": "in_progress"}, False),
+    ({"status": "queued", "forge_status": "blocked"}, True),
+])
+def test_the_jobs_are_read_only_when_they_can_decide(changes, expected):
+    assert evidence.needs_jobs_fetch(run(**changes)) is expected
+
+
+LEFT = {"status": "queued", "conclusion": None}
+
+
+@pytest.mark.parametrize(("changes", "rows", "expected"), [
+    ({}, [job()], ("completed", "success")),
+    ({}, [], ("completed", "success")),
+    ({}, [job(), job(**MOVES)], ("in_progress", None)),
+    ({}, [job(**LEFT)], ("in_progress", None)),
+    ({}, [job(), job(status="paused")], ("unknown", None)),
+    ({}, [job(**MOVES), "x"], ("unknown", None)),
+    ({}, [job(), job(**LEFT, forge_status="blocked")], ("completed", "success")),
+    ({}, [job(), job(**LEFT, forge_status="blocked"), job(**LEFT)], ("in_progress", None)),
+    ({}, [job(**LEFT, forge_status="blocked")], ("in_progress", None)),
+    (LEFT, [job(), job(status="paused")], ("queued", None)),
+    ({**LEFT, "forge_status": "blocked"},
+     [job(conclusion="failure"), job(**LEFT, forge_status="blocked")], ("completed", "failure")),
+])
+def test_the_jobs_correct_the_state_of_the_run(changes, rows, expected):
+    before = run(**changes)
+    after = evidence.with_job_lifecycle(before, jobs(*rows))
+    assert (after["status"], after["conclusion"]) == expected
+    assert before == run(**changes)
+    assert {**after, "status": None, "conclusion": None} == {**before, "status": None, "conclusion": None}
+
+
+@pytest.mark.parametrize("answer", [{}, {"jobs": None}, {"jobs": {"full": job()}}])
+def test_an_answer_without_jobs_leaves_the_run_as_it_is(answer):
+    assert evidence.with_job_lifecycle(run(), answer) == run()
+
+
+# The page ------------------------------------------------------------------------------
+
+
+def test_the_page_has_one_row_for_each_code_and_for_no_other():
+    page = Path(__file__).resolve().parents[1] / "docs" / "ci-evidence.md"
+    rows = [line.split("|")[1] for line in page.read_text(encoding="utf-8").splitlines()
+            if line.startswith("| `CI_")]
+    assert sorted(row.strip(" `") for row in rows) == sorted(evidence.CI_REASON_CODES)
