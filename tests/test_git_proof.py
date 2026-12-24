@@ -137,12 +137,15 @@ def test_a_base_change_in_a_reviewed_file_needs_a_review(history: History) -> No
 @pytest.mark.parametrize("shape", [
     "same-head", "head-is-base", "rebased", "commit-after", "commit-and-revert", "side-branch",
     "three-parents", "base-first", "refresh-second", "review-is-lost", "base-is-newer", "reviewed-base-is-gone",
-    "older-review", "rewritten-base"])
+    "older-review", "rewritten-base", "merged-and-reverted"])
 def test_another_shape_needs_a_review(history: History, shape: str) -> None:
     repo, reviewed, base, clean = history.repo, history.reviewed, history.base, history.refresh()
     assert history.clean(clean)
     side = commit(repo, START, CHANGE, MOVE, parents=(history.reviewed_base,))
     new = commit(repo, START, MOVE)
+    # The base branch merged the reviewed commit and then reverted it.
+    landed = commit(repo, START, CHANGE, MOVE, parents=(base, reviewed))
+    back = commit(repo, START, MOVE, parents=(landed,))
     head, other = {
         "same-head": lambda: (reviewed, {"base": history.reviewed_base}),
         "head-is-base": lambda: (clean, {"base": clean}),
@@ -162,6 +165,8 @@ def test_another_shape_needs_a_review(history: History, shape: str) -> None:
         "older-review": lambda: (clean, {"reviewed_base": commit(repo, START, parents=(base,))}),
         # The base branch got a new history with the same files.
         "rewritten-base": lambda: (history.refresh(parents=(reviewed, new)), {"base": new}),
+        # The refresh puts the reverted change back.
+        "merged-and-reverted": lambda: (history.refresh(parents=(reviewed, back)), {"base": back}),
     }[shape]()
     assert not history.clean(head, **other)
 
@@ -173,6 +178,40 @@ def test_a_review_base_outside_the_reviewed_head_needs_a_review(history: History
     assert not history.clean(head, reviewed_base=history.base)
     # A true refresh of that branch is clean from the commit where it left the base branch.
     assert history.clean(history.refresh())
+
+
+def test_a_change_that_the_base_branch_took_back_needs_a_review(history: History) -> None:
+    repo, start = history.repo, history.reviewed_base
+    short: Files = {b"other": (FILE, b"for a short time\n")}
+    between = commit(repo, START, short, parents=(start,))
+    # The branch merged that state before the review. The base branch then reverted it.
+    reviewed = commit(repo, START, CHANGE, short, parents=(history.reviewed, between))
+    base = commit(repo, START, parents=(between,))
+    head = commit(repo, START, CHANGE, short, parents=(reviewed, base))
+    for reviewed_base in (start, between):
+        assert not history.clean(head, reviewed_head=reviewed, base=base,
+                                 reviewed_base=reviewed_base)
+    # A merge that keeps the revert is clean from the merge base.
+    assert history.clean(commit(repo, START, CHANGE, parents=(reviewed, base)),
+                         reviewed_head=reviewed, base=base, reviewed_base=between)
+    # A replace ref of the clone does not move the merge base.
+    git(repo, "replace", reviewed, commit(repo, START, CHANGE, short, parents=(history.reviewed,)))
+    assert not history.clean(head, reviewed_head=reviewed, base=base, reviewed_base=start)
+
+
+def test_two_merge_bases_need_a_review(history: History) -> None:
+    repo, start = history.repo, history.reviewed_base
+    one = commit(repo, START, MOVE, parents=(start,))
+    two = commit(repo, START, MOVE, parents=(commit(repo, START, parents=(start,)),))
+    # Each side merged both commits, so neither of them is the one merge base.
+    reviewed = commit(repo, START, CHANGE, MOVE, parents=(one, two))
+    extra: Files = {b"extra": (FILE, b"extra\n")}
+    base = commit(repo, START, MOVE, extra, parents=(two, one))
+    head = commit(repo, START, CHANGE, MOVE, extra, parents=(reviewed, base))
+    assert set(git(repo, "merge-base", "--all", reviewed, base).split()) == {one, two}
+    for reviewed_base in (one, two):
+        assert not history.clean(head, reviewed_head=reviewed, base=base,
+                                 reviewed_base=reviewed_base)
 
 
 def test_a_review_of_no_change_carries_nothing(history: History) -> None:
@@ -214,30 +253,82 @@ def test_an_unusable_commit_needs_a_review(history: History, name: str, value: s
 
 
 @pytest.mark.parametrize(("run_base", "answer"), [
-    ("recorded", "proven"), ("between", "proven"), ("tip", "proven"),
-    ("older", "refused"), ("newer", "refused"), ("side", "refused"),
+    ("recorded", "proven"), ("between", "proven"), ("merge", "proven"), ("tip", "proven"),
+    ("older", "refused"), ("newer", "refused"), ("side", "refused"), ("inside", "refused"),
     ("a" * 40, "refused"), ("main", "refused"), (None, "refused")])
 def test_run_base_proof(history: History, run_base: str, answer: str) -> None:
     repo, commits = history.repo, {}
-    for name in ("older", "recorded", "between", "tip", "newer"):
+    for name in ("older", "recorded", "between"):
+        commits[name] = commit(repo, START, parents=tuple(commits.values())[-1:])
+    # A commit of a merged branch. The base branch was never at this commit.
+    commits["inside"] = commit(repo, START, MOVE, parents=(commits["recorded"],))
+    commits["merge"] = commit(repo, START, parents=(commits["between"], commits["inside"]))
+    for name in ("tip", "newer"):
         commits[name] = commit(repo, START, parents=tuple(commits.values())[-1:])
     git(repo, "update-ref", "refs/heads/main", commits["tip"])
     commits["side"] = commit(repo, MOVE, parents=(commits["recorded"],))
     facts = {"recorded_base": commits["recorded"], "main_tip": commits["tip"],
              "run_base": commits.get(run_base, run_base)}
     assert run_base_proof(repo, **facts) == answer
+    # A replace ref of the clone does not move the first-parent line.
+    git(repo, "replace", commits["merge"],
+        commit(repo, START, parents=(commits["inside"], commits["between"])))
+    assert run_base_proof(repo, **facts) == answer
     for name in ("recorded_base", "main_tip"):
         assert run_base_proof(repo, **{**facts, name: "main"}) == "unknown"
     assert run_base_proof(repo, **{**facts, "main_tip": "b" * 40}) == "unknown"
 
 
+def test_the_run_base_contains_the_recorded_base_and_so_does_the_tip(history: History) -> None:
+    repo, start = history.repo, history.reviewed_base
+    side = commit(repo, START, CHANGE, parents=(start,))
+    before = commit(repo, START, MOVE, parents=(start,))
+    merge = commit(repo, START, MOVE, CHANGE, parents=(before, side))
+
+    def proof(recorded_base: str, run_base: str, main_tip: str) -> str:
+        return run_base_proof(repo, recorded_base=recorded_base, run_base=run_base,
+                              main_tip=main_tip)
+
+    assert proof(side, merge, merge) == proof(side, side, merge) == "proven"
+    # On the first-parent line of the tip, and older than the recorded base.
+    assert proof(side, before, merge) == "refused"
+    # The recorded base itself, which the tip does not contain.
+    assert proof(side, side, before) == "refused"
+
+
 def test_a_shallow_clone_proves_nothing(history: History, tmp_path: Path) -> None:
-    git(history.repo, "update-ref", "refs/heads/main", history.refresh())
-    git(tmp_path, "clone", "--depth=1", history.repo.as_uri(), "shallow")
+    repo = history.repo
+    # The clone gets every commit that is named here, and not the parent of the review base.
+    history.reviewed_base = commit(repo, START, parents=(commit(repo, MOVE),))
+    history.reviewed = commit(repo, START, CHANGE, parents=(history.reviewed_base,))
+    history.base = commit(repo, START, MOVE, parents=(history.reviewed_base,))
+    head = history.refresh()
+    git(repo, "update-ref", "refs/heads/main", head)
+    git(tmp_path, "clone", "--depth=3", repo.as_uri(), "shallow")
     facts = {"recorded_base": history.reviewed_base, "run_base": history.base,
-             "main_tip": history.refresh()}
-    assert run_base_proof(history.repo, **facts) == "proven"
-    assert run_base_proof(tmp_path / "shallow", **facts) == "unknown"
+             "main_tip": history.base}
+    assert history.clean(head) and run_base_proof(repo, **facts) == "proven"
+    history.repo = tmp_path / "shallow"
+    assert not history.clean(head)
+    assert run_base_proof(history.repo, **facts) == "unknown"
+
+
+def test_a_partial_clone_fetches_nothing(history: History, tmp_path: Path) -> None:
+    repo, head = history.repo, history.refresh()
+    git(repo, "update-ref", "refs/heads/main", head)
+    git(repo, "config", "uploadpack.allowFilter", "true")
+    git(repo, "config", "uploadpack.allowAnySHA1InWant", "true")
+    git(tmp_path, "clone", "--no-checkout", "--filter=tree:0", repo.as_uri(), "partial")
+    partial = tmp_path / "partial"
+    later = commit(repo, START, parents=(history.base,))  # The clone does not have this one.
+    facts = {"recorded_base": history.reviewed_base, "run_base": history.base,
+             "main_tip": later}
+    assert history.clean(head) and run_base_proof(repo, **facts) == "proven"
+    objects = sorted((partial / ".git/objects").rglob("*"))
+    history.repo = partial
+    assert not history.clean(head)
+    assert run_base_proof(partial, **facts) == "unknown"
+    assert sorted((partial / ".git/objects").rglob("*")) == objects
 
 
 def test_git_that_is_missing_or_hangs_proves_nothing(

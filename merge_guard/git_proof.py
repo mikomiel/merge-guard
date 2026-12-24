@@ -15,8 +15,10 @@ from pathlib import Path
 from .policy import valid_sha
 
 GIT_TIMEOUT_SECONDS = 60
-#: A replace ref or a graft is local to a clone, and it could forge the history.
-_REAL_HISTORY = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull}
+#: For each git call that reads commits or trees. A replace ref or a graft of the clone would
+#: change the history that git shows. A partial clone would fetch a missing object.
+_REAL_HISTORY = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.devnull,
+                 "GIT_NO_LAZY_FETCH": "1"}
 
 
 def git(repository: Path, *args: str, **settings: str) -> tuple[int, bytes]:
@@ -30,6 +32,11 @@ def git(repository: Path, *args: str, **settings: str) -> tuple[int, bytes]:
 
 def _contains(clone: Path, newer: str, older: str) -> bool:
     return git(clone, "merge-base", "--is-ancestor", older, newer, **_REAL_HISTORY)[0] == 0
+
+
+def _is_whole(clone: Path) -> bool:
+    """Whether the clone is not shallow. A shallow clone hides parents of commits."""
+    return git(clone, "rev-parse", "--is-shallow-repository") == (0, b"false\n")
 
 
 def _changes(clone: Path, base: str, head: str) -> bytes:
@@ -53,9 +60,12 @@ def is_clean_refresh(clone: Path, *, reviewed_base: str, reviewed_head: str,
     if not all(map(valid_sha, (reviewed_base, reviewed_head, base, head))):
         return False
     try:
-        return (_only_merges_base(clone, reviewed_head, base, head)
-                and _contains(clone, base, reviewed_base)
-                and _contains(clone, reviewed_head, reviewed_base)
+        # With an older common ancestor, a change that the base branch made and took back
+        # could return without a new review.
+        return (_is_whole(clone)
+                and git(clone, "merge-base", "--all", reviewed_head, base,
+                        **_REAL_HISTORY) == (0, f"{reviewed_base}\n".encode())
+                and _only_merges_base(clone, reviewed_head, base, head)
                 and (reviewed := _changes(clone, reviewed_base, reviewed_head)) != b""
                 and _changes(clone, base, head) == reviewed)
     except (OSError, subprocess.TimeoutExpired):
@@ -82,7 +92,7 @@ def _only_merges_base(clone: Path, reviewed_head: str, base: str, head: str) -> 
 
 
 def run_base_proof(clone: Path, *, recorded_base: str, run_base: str, main_tip: str) -> str:
-    """Whether a CI run used a base between the recorded base and the tip.
+    """Whether a CI run used a state of the base branch from the recorded base to the tip.
 
     ``proven``, ``refused``, or ``unknown`` when the clone cannot prove it: it does not have
     the tip, or it is shallow.
@@ -90,11 +100,16 @@ def run_base_proof(clone: Path, *, recorded_base: str, run_base: str, main_tip: 
     if not (valid_sha(recorded_base) and valid_sha(main_tip)):
         return "unknown"
     try:
-        if (git(clone, "rev-parse", "--is-shallow-repository") != (0, b"false\n")
+        if (not _is_whole(clone)
                 or git(clone, "cat-file", "-e", f"{main_tip}^{{commit}}", **_REAL_HISTORY)[0]):
             return "unknown"
-        within = (valid_sha(run_base) and _contains(clone, run_base, recorded_base)
-                  and _contains(clone, main_tip, run_base))
+        # A commit from inside a merged branch was never the state of the base branch.
+        status, output = git(clone, "rev-list", "--first-parent", main_tip, f"^{recorded_base}",
+                             **_REAL_HISTORY)
+        states = [recorded_base, *output.decode("ascii", "replace").split()]
+        within = (status == 0 and run_base in states
+                  and _contains(clone, run_base, recorded_base)
+                  and _contains(clone, main_tip, recorded_base))
     except (OSError, subprocess.TimeoutExpired):
         return "unknown"
     return "proven" if within else "refused"
