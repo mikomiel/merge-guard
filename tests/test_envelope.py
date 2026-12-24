@@ -146,6 +146,21 @@ def test_the_summary_does_not_ask_for_a_new_run_after_a_merge_that_can_have_land
     assert "| #2 | not known | `github_api_failed` | The merge can have landed. Look at" in text
 
 
+@pytest.mark.parametrize(("fields", "action"), [
+    ({"issues_unclosed": [11, 12]},
+     "Check these linked issues and close those that are still open: #11, #12."),
+    ({"issues_unclosed": [EVIL, 11, True, None]},
+     "Check these linked issues and close those that are still open: #11."),
+    ({"issues_unclosed": [EVIL]}, "The linked issues could not be read. Check them by hand."),
+    ({"issues_unclosed": EVIL}, "The linked issues could not be read. Check them by hand."),
+    ({"issues_unread": True}, "The linked issues could not be read. Check them by hand."),
+    ({"issues_closed": [11]}, "-"),
+])
+def test_the_summary_names_linked_issues_that_can_still_be_open(tmp_path, fields, action):
+    text = _summary(tmp_path, _merge({"number": 1, "merged": True, "reason": "eligible", **fields}))
+    assert text.endswith(f"| #1 | merged | `eligible` | {action} |\n")
+
+
 def test_the_summary_of_a_review_run_has_a_row_for_each_head(tmp_path):
     text = _summary(tmp_path, {"mode": "review", "apply": True, "result": {"heads": {
         HEAD: ["success", "approved_at_head"],
