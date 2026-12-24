@@ -44,8 +44,8 @@
       "bytes": 33499
     },
     "merge_guard/git_proof.py": {
-      "sha256": "fc56c15ca8802921a5d4429a5105b73b0c513f893d4a6e4bbf48ca2e18457493",
-      "bytes": 4526
+      "sha256": "4d466e73e34779e0bc4b4a5617f47b9bf86247a2654f86a08b2b52e1ac87f46e",
+      "bytes": 4535
     },
     "merge_guard/github.py": {
       "sha256": "2967fe72b17b8bb85be69c122b64a6f5e3b34c98470adbddbd59654469a2f597",

@@ -136,11 +136,13 @@ def test_a_base_change_in_a_reviewed_file_needs_a_review(history: History) -> No
 
 @pytest.mark.parametrize("shape", [
     "same-head", "head-is-base", "rebased", "commit-after", "commit-and-revert", "side-branch",
-    "three-parents", "base-first", "refresh-second", "review-is-lost", "base-is-newer", "reviewed-base-is-gone", "older-review"])
+    "three-parents", "base-first", "refresh-second", "review-is-lost", "base-is-newer", "reviewed-base-is-gone",
+    "older-review", "rewritten-base"])
 def test_another_shape_needs_a_review(history: History, shape: str) -> None:
     repo, reviewed, base, clean = history.repo, history.reviewed, history.base, history.refresh()
     assert history.clean(clean)
     side = commit(repo, START, CHANGE, MOVE, parents=(history.reviewed_base,))
+    new = commit(repo, START, MOVE)
     head, other = {
         "same-head": lambda: (reviewed, {"base": history.reviewed_base}),
         "head-is-base": lambda: (clean, {"base": clean}),
@@ -158,8 +160,19 @@ def test_another_shape_needs_a_review(history: History, shape: str) -> None:
         "reviewed-base-is-gone": lambda: (
             clean, {"reviewed_base": commit(repo, START)[:39] + "0"}),
         "older-review": lambda: (clean, {"reviewed_base": commit(repo, START, parents=(base,))}),
+        # The base branch got a new history with the same files.
+        "rewritten-base": lambda: (history.refresh(parents=(reviewed, new)), {"base": new}),
     }[shape]()
     assert not history.clean(head, **other)
+
+
+def test_a_review_base_outside_the_reviewed_head_needs_a_review(history: History) -> None:
+    # The branch was behind at the review. The merge then drops what the base branch added,
+    # and both comparisons with the base show the same reversal.
+    head = commit(history.repo, START, CHANGE, parents=(history.reviewed, history.base))
+    assert not history.clean(head, reviewed_base=history.base)
+    # A true refresh of that branch is clean from the commit where it left the base branch.
+    assert history.clean(history.refresh())
 
 
 def test_a_review_of_no_change_carries_nothing(history: History) -> None:

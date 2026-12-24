@@ -55,6 +55,7 @@ def is_clean_refresh(clone: Path, *, reviewed_base: str, reviewed_head: str,
     try:
         return (_only_merges_base(clone, reviewed_head, base, head)
                 and _contains(clone, base, reviewed_base)
+                and _contains(clone, reviewed_head, reviewed_base)
                 and (reviewed := _changes(clone, reviewed_base, reviewed_head)) != b""
                 and _changes(clone, base, head) == reviewed)
     except (OSError, subprocess.TimeoutExpired):
@@ -84,7 +85,7 @@ def run_base_proof(clone: Path, *, recorded_base: str, run_base: str, main_tip: 
     """Whether a CI run used a base between the recorded base and the tip.
 
     ``proven``, ``refused``, or ``unknown`` when the clone cannot prove it: it does not have
-    the tip, or it is shallow. ``ci_evidence_answer`` in ``evidence.py`` takes the word.
+    the tip, or it is shallow.
     """
     if not (valid_sha(recorded_base) and valid_sha(main_tip)):
         return "unknown"

@@ -19,14 +19,17 @@ is `True` only when all of these are true:
 - Each commit that was added after the review is a merge with two parents. The first
   parent is the reviewed head or another of these merges. The second parent is a commit
   of the base branch.
-- The new head contains the current base, and the current base contains the base of the
-  review.
+- The new head contains the current base. The current base and the reviewed head both
+  contain the base of the review.
 - The pull request changes the same paths as before, and each of them has the same mode
   and the same content as before, on the base and on the head.
 
 So the answer is `False` after a rebase, after one more commit, after a conflict that a
 person resolved in a reviewed file, and after the base branch changed a reviewed file. It
 is also `False` when git cannot tell. `False` means: get a new review.
+
+When the branch was behind at the time of the review, name the commit where it left the
+base branch, not the tip of the base branch. GitHub shows the change from that commit.
 
 The answer is about the review only. A new head always needs its own CI run.
 
