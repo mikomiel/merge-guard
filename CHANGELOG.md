@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.0](https://github.com/mikomiel/merge-guard/compare/v0.13.0...v0.14.0) (2026-12-24)
+
+
+### Features
+
+* choose the CI run to judge and explain its evidence ([#178](https://github.com/mikomiel/merge-guard/issues/178)) ([e857f70](https://github.com/mikomiel/merge-guard/commit/e857f70d2e97e4256e66566a8825d7c6bd195b4f))
+
 ## [0.13.0](https://github.com/mikomiel/merge-guard/compare/v0.12.0...v0.13.0) (2026-12-23)
 
 
