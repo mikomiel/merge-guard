@@ -36,6 +36,7 @@ release actions, the classifier and your own code.
 
 | Update to | Policy | Review workflow | Relay | Merge workflow |
 | --- | --- | --- | --- | --- |
+| [0.15.0](#from-0140-to-0150) | - | pin only | - | pin only |
 | [0.14.0](#from-0130-to-0140) | - | pin only | - | pin only |
 | [0.13.0](#from-0120-to-0130) | - | pin only | - | pin only |
 | [0.12.0](#from-0110-to-0120) | - | pin only | - | pin only |
@@ -62,6 +63,32 @@ of your CI jobs.
 
 Each item below says who it concerns, how to check and what to change. Coming from an
 older release, read every section from yours to the new one.
+
+### From 0.14.0 to 0.15.0
+
+The gate decides as before and needs no new permission. Your files need only the new pin.
+
+**New: the job summary of `merge` names linked issues to check.** After a merge, it names
+those that the run did not close, or says that it could not read them
+([the job summary](cli.md#the-job-summary)). This adds no request.
+
+**New: `doctor` reports a workflow that keeps failing.** The code is
+`setup_workflow_failing`: the newest 3 finished runs all failed or timed out. The result
+also has the new key `last_success_at` ([a stopped gate](troubleshooting.md#the-gate-stopped)).
+It reads the same runs, with `Contents: read` and `Actions: read` as before.
+
+- Who: a program or a scheduled job of yours reads the result of `doctor`.
+- Check: run `doctor` once with the new version. It now judges only finished runs, and a
+  finished run without a usable time makes `workflows` `not_checked`.
+- Change: accept the new key and the new code.
+
+**New: more library functions.** [Proofs from the commits](git-proof.md) and
+[an answer on whether to start a review](ci-evidence.md#start-a-review-before-the-full-ci).
+The gate uses neither.
+
+- Who: you copy the closure into your own repository.
+- Change: copy it from the tag again. It has one more file, `merge_guard/git_proof.py`,
+  which `batch` imports.
 
 ### From 0.13.0 to 0.14.0
 
