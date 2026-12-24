@@ -518,6 +518,7 @@ def test_a_run_of_another_identity_is_never_chosen(changes):
     ([listed(6, conclusion="timed_out")], 6),
     ([listed(6, conclusion="action_required")], 6),
     ([listed(6, conclusion="skipped")], None),
+    ([listed(6, conclusion="neutral")], None),
     ([listed(6), listed(7, conclusion="failure")], None),
     ([listed(4, **MOVES)], None),
     ([listed(5, **MOVES)], None),
@@ -588,9 +589,16 @@ def test_the_jobs_correct_the_state_of_the_run(changes, rows, expected):
     assert {**after, "status": None, "conclusion": None} == {**before, "status": None, "conclusion": None}
 
 
-@pytest.mark.parametrize("answer", [{}, {"jobs": None}, {"jobs": {"full": job()}}])
+@pytest.mark.parametrize("answer", [None, {}, {"jobs": None}, {"jobs": {"full": job()}}])
 def test_an_answer_without_jobs_leaves_the_run_as_it_is(answer):
     assert evidence.with_job_lifecycle(run(), answer) == run()
+
+
+@pytest.mark.parametrize("answer", [[], [job()], "x"])
+def test_a_jobs_answer_that_is_not_an_object_is_refused(answer):
+    after = evidence.with_job_lifecycle(PASSED, answer)
+    assert after == PASSED
+    assert judge(after, answer)["reason_code"] == "CI_RESPONSE_INVALID"
 
 
 # The page ------------------------------------------------------------------------------

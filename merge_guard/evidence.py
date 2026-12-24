@@ -445,8 +445,8 @@ def newer_run_in_flight(
     """The newer run of the head that replaces a selected run with a too weak profile.
 
     A run that did not end comes first, because it can still have the profile. Then a
-    run that ended without a verdict, so that a cancelled full run is not hidden by the
-    weaker success before it. A skipped run never replaces anything.
+    run that was cancelled, timed out or waits for an approval, so that a cancelled full
+    run is not hidden by the weaker success before it. No other run replaces anything.
     """
     selected_id = selected.get("id") if isinstance(selected, dict) else None
     if not isinstance(selected_id, int):
@@ -487,13 +487,16 @@ def needs_jobs_fetch(run: dict[str, Any]) -> bool:
         "cancelled", "skipped", "timed_out")
 
 
-def with_job_lifecycle(run: dict[str, Any], jobs: dict[str, Any]) -> dict[str, Any]:
+def with_job_lifecycle(run: dict[str, Any], jobs: object) -> dict[str, Any]:
     """The run with the state that its jobs prove.
 
     Forgejo can call a run finished while a job still runs, and can leave a run blocked
     for ever behind a failed job. When only blocked jobs are left of a finished run, the
-    run keeps its state, and ``evaluate_evidence`` decides by its age.
+    run keeps its state, and ``evaluate_evidence`` decides by its age. An answer that is
+    not an object changes nothing, and ``evaluate_evidence`` refuses it.
     """
+    if not isinstance(jobs, dict):
+        return run
     if _stranded_by_failed_job(run, jobs):
         return {**run, "status": "completed", "conclusion": "failure"}
     rows = jobs.get("jobs")

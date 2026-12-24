@@ -12,7 +12,8 @@ its path.
 ## Judge a head
 
 1. List the runs of the head, and give them to `select_newest_run` with the head, the
-   event, the workflow path and the pull request.
+   event, the workflow path and the pull request. A run that does not match is left
+   out. When no run is left, go to step 3 with None as the run.
 2. When `needs_jobs_fetch` is true for the run, read its jobs, and give both to
    `with_job_lifecycle`. It returns the run with the state that its jobs prove. Pass
    the jobs of this run only: the time limits read every job in the answer.
@@ -51,7 +52,7 @@ as no evidence.
 | `CI_API_UNAVAILABLE` | The caller could not read the forge | Read again later |
 | `CI_RESPONSE_INVALID` | An answer of the forge has a missing or unknown value | Look at the run. With a retry hint, read again first |
 | `CI_LANE_HEAD_MISMATCH` | The forge does not have this head | Push the head |
-| `CI_RUN_MISSING` | The forge lists no run for the head | Read again. If it repeats, check that the workflow runs for this event |
+| `CI_RUN_MISSING` | There is no run to judge: the forge lists none for the head, or none that matches the event, path and pull request of step 1 | Read again. If it repeats, check that the workflow runs for this event and pull request |
 | `CI_RUN_QUEUED` | The run waits for a runner | Read again |
 | `CI_RUN_IN_PROGRESS` | The run did not end | Read again |
 | `CI_RUN_CANCELED` | The run or its identity job was cancelled | Run CI again |
