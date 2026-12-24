@@ -36,8 +36,9 @@ here changes it.
 ## Planned
 
 - **The merge executor**: all of it moves here in small steps, after its source is
-  stable. CI evidence with its reason codes and tests comes first, and the queue and
-  merging come last ([#99](https://github.com/mikomiel/merge-guard/issues/99)).
+  stable. The rules for [CI evidence](ci-evidence.md) are here as a library, and no
+  command uses them yet. The queue and merging come last
+  ([#99](https://github.com/mikomiel/merge-guard/issues/99)).
 - **Landing a batch**: whether a later mode merges several pull requests in one step
   is not decided. A trial comes first, and only when the preview shows that batches
   save enough ([#102](https://github.com/mikomiel/merge-guard/issues/102)).
