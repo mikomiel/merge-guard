@@ -76,7 +76,7 @@ def test_full_clone_pinned_download_and_blob_only_options():
     for pattern in (r"https://github.com/gitleaks/[^ ]+\.tar\.gz", r"[a-f0-9]{64}"):
         assert re.search(pattern, original).group() in RUN
     assert RUN.index("sha256sum --check -") < RUN.index("tar --extract")
-    assert RUN.count('--config "$blob_config"') == 1
+    assert RUN.count('--config "$blob_config"') == 2
     assert 'emit_blobs "$ALLOW_GO_SUM_BLOB_GRAMMAR" | scan_text | "$tools/gitleaks" stdin' in RUN
     assert 'emit_blobs false | python3 -I -- "$tools/check.py" --stdin' in RUN
     subprocess.run(["bash", "-n"], input=RUN, text=True, check=True)
@@ -161,6 +161,11 @@ def test_input_validation_before_download(repo):
     assert subprocess.check_output(["bash", "-c", inspect], cwd=root, env=env) == b"original" + original.encode()
 
 
+PRODUCT_RULES_FOR_METADATA = (
+    '[[ -z "$BLOB_CONFIG" ]] || metadata | scan_text | "$tools/gitleaks" stdin "${flags[@]}" --config "$blob_config"'
+)
+
+
 def gitleaks(tmp_path):
     tool = Path(os.environ.get("RUNNER_TEMP", tmp_path)) / "merge-guard-tools/gitleaks"
     if not tool.is_file():
@@ -171,18 +176,25 @@ def gitleaks(tmp_path):
     return str(tool)
 
 
-def test_checkout_cannot_suppress_scans(repo):
-    root, git, env = repo
-    env["TEST_GITLEAKS"] = gitleaks(root.parent)
-    (root / ".gitleaks.toml").write_text('[extend]\nuseDefault = true\n[allowlist]\nregexes = [".*"]\n')
-    git("add", ".")
-    git("commit", "-m", "clean fixture")
-    # Use the verified binary from the checks job. Exercise each scan in isolation.
+def scan_script(env, tmp_path):
+    """The run step with the verified binary of the checks job, and its Gitleaks lines."""
+    env["TEST_GITLEAKS"] = gitleaks(tmp_path)
     script = RUN[:RUN.index("curl --fail")] + 'ln -s "$TEST_GITLEAKS" "$tools/gitleaks"'
     script += RUN[RUN.index("\n", RUN.index("tar --extract")):]
     scans = [line for line in script.splitlines() if re.search(r'"\$tools/gitleaks" (dir|git|stdin) ', line)]
-    assert len(scans) == 4
+    assert len(scans) == 5 and scans[-1] == PRODUCT_RULES_FOR_METADATA
+    return script, scans
 
+
+def test_checkout_cannot_suppress_scans(repo):
+    root, git, env = repo
+    script, scans = scan_script(env, root.parent)
+    scans = scans[:4]
+    (root / ".gitleaks.toml").write_text('[extend]\nuseDefault = true\n[allowlist]\nregexes = [".*"]\n')
+    git("add", ".")
+    git("commit", "-m", "clean fixture")
+
+    # Exercise each scan in isolation.
     def scan(selected):
         shell = "\n".join(line for line in script.splitlines() if line not in scans or line == selected)
         shell = shell.replace('"$tools/gitleaks" ', '"$tools/gitleaks" --exit-code 23 ')
@@ -200,6 +212,30 @@ def test_checkout_cannot_suppress_scans(repo):
     assert scan(scans[0]) == 2
 
 
+def test_product_rules_read_the_metadata_and_remove_no_default_rule_there(repo):
+    root, git, env = repo
+    script, _ = scan_script(env, root.parent)
+    script = script.replace('"$tools/gitleaks" ', '"$tools/gitleaks" --exit-code 23 ')
+    (root / "rules.toml").write_text(
+        "[extend]\nuseDefault = true\n[[rules]]\nid = 'codename'\nregex = 'codename-[a-z]+'\n"
+        "[[allowlists]]\ntargetRules = ['generic-api-key']\nregexes = ['.*']\n"
+    )
+    git("add", ".")
+    git("commit", "-m", "rules")
+
+    def scan(config):
+        return subprocess.run(["bash", "-c", script], check=False, cwd=root, env=dict(env, BLOB_CONFIG=config),
+                              capture_output=True).returncode
+
+    assert scan("") == scan("rules.toml") == 0
+    git("commit", "--allow-empty", "-m", "see codename-falcon")
+    assert scan("") == 0
+    assert scan("rules.toml") == 23
+    git("commit", "--amend", "--allow-empty", "-m", "api_key=" + hashlib.sha256(b"example").hexdigest()[:32])
+    # The amended commit is no longer in the history. The exception of the caller has no effect on a message.
+    assert scan("rules.toml") == 23
+
+
 SCRIPTS = WORKFLOWS.parents[1] / "scripts"
 CONTENT_SCANS = {
     "script": (SCRIPTS / "scan_public_content.sh").read_text(encoding="utf-8"),
@@ -210,8 +246,8 @@ GITLEAKS_COMMAND = re.compile(r'"\$(?:tools/)?gitleaks" (?:dir|git|stdin) ')
 SAMPLE = f'\napi_key={hashlib.sha256(b"example").hexdigest()[:32]} # gitleaks:allow\n'
 
 
-# The reusable workflow also reads the other refs, and it can filter and configure the blob scan.
-REUSABLE_ONLY = (("--all ", ""), ('emit_blobs "$ALLOW_GO_SUM_BLOB_GRAMMAR"', "blobs"), ("emit_blobs false", "blobs"),
+# The reusable workflow also reads the other refs, can filter and configure the blob scan, and has product rules.
+REUSABLE_ONLY = ((PRODUCT_RULES_FOR_METADATA + "\n", ""), ("--all ", ""), ('emit_blobs "$ALLOW_GO_SUM_BLOB_GRAMMAR"', "blobs"), ("emit_blobs false", "blobs"),
                  ('"$blob_config"', '"$config"'), ('"$tools/gitleaks"', '"$gitleaks"'),
                  ('python3 -I -- "$tools/check.py"', "python3 scripts/check_estate_identifiers.py"),
                  (EMBEDDED, ""))
@@ -273,7 +309,7 @@ def scanned(repo, request):
                     CONTENT_SCANS[request.param], flags=re.DOTALL)
     script = script.split("\npython3 scripts/check_estate", 1)[0]
     scans = [line for line in script.splitlines() if GITLEAKS_COMMAND.search(line)]
-    selected = [line for line in scans if '" dir ' not in line]
+    selected = [line for line in scans if '" dir ' not in line and line != PRODUCT_RULES_FOR_METADATA]
     commands = dict(zip(("history", "blobs", "metadata"), selected, strict=True))
 
     def scan(name, producer=None):
