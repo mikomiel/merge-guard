@@ -164,6 +164,18 @@ def test_a_refusal_without_the_table_keeps_its_line_and_has_no_next_action(
                                "error": "status_is_read_only", "cause": None, "next_action": None}
 
 
+def test_apply_outside_trusted_context_reports_check_detail(monkeypatch, policy_file, capsys):
+    monkeypatch.setenv("GITHUB_ACTIONS", "false")
+    code = cli.main(["review", "--apply", "--policy", str(policy_file)])
+    out, err = capsys.readouterr()
+    assert code == cli.EXIT_UNUSABLE
+    assert err.startswith("write_refused_outside_trusted_workflow\n")
+    assert "merge_guard_detail: check=not_github_actions\n" in err
+    payload = json.loads(out)
+    assert payload["error"] == "write_refused_outside_trusted_workflow"
+    assert payload["check"] == "not_github_actions"
+
+
 @pytest.mark.parametrize("argv", [[], ["nosuch"], ["status", "--text"], ["explain"]])
 def test_wrong_arguments_print_the_usage_and_no_object(capsys, argv):
     with pytest.raises(SystemExit) as raised:
