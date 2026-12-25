@@ -22,7 +22,7 @@ python -m pytest -q
 - Run these commands without asking. The tests need no credential and no
   forge access.
 - A change is ready for a pull request when every command passes.
-  `CONTRIBUTING.md` "Required checks" owns the contexts that `main` requires
+  `docs/maintaining.md` "Required checks" owns the contexts that `main` requires
   on the exact head.
 - Before a push, run the Gitleaks and identifier checks in `CONTRIBUTING.md`.
   Inspect the outgoing diff and commit messages for project-specific
@@ -101,7 +101,8 @@ python -m pytest -q
 
 ## Where to read more
 
-- For the review and merge rules of this repository, read `CONTRIBUTING.md`.
+- For the review and merge rules of this repository, read `docs/maintaining.md`.
+- For the contributor steps, read `CONTRIBUTING.md`.
 - For the relay design and its trust argument, read `docs/trusted-relay.md`.
 - For how a consumer pins and bumps a release, read `docs/pin-bump.md`.
 - For what a release publishes, read `release-manifest.json`;

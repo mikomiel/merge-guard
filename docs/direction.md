@@ -4,6 +4,16 @@ This page records where merge-guard is going and what it deliberately does not
 do. It gives no dates. The contract that exists today is [cli.md](cli.md); nothing
 here changes it.
 
+## Roadmap at a glance
+
+- **Now**: move the merge executor here in small steps.
+- **Next**: a later release removes the key `carry_unchanged_diff`.
+- **Later**: the queue and merging of the executor. Whether to merge a batch of pull
+  requests in one step is not decided.
+- **Not planned**: a hosted service, a merge train, an agent-initiated merge operation,
+  a third-party HTTP client in the gate, and a registry release before the command-line
+  contract settles.
+
 ## Users
 
 - Developers who let AI coding agents open pull requests on GitHub and want a
