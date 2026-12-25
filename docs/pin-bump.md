@@ -36,6 +36,7 @@ release actions, the classifier and your own code.
 
 | Update to | Policy | Review workflow | Relay | Merge workflow |
 | --- | --- | --- | --- | --- |
+| [0.17.0](#from-0160-to-0170) | - | pin only | - | pin only |
 | [0.16.0](#from-0150-to-0160) | `carry_unchanged_diff = true` has no effect | pin only | - | pin only |
 | [0.15.0](#from-0140-to-0150) | - | pin only | - | pin only |
 | [0.14.0](#from-0130-to-0140) | - | pin only | - | pin only |
@@ -65,6 +66,21 @@ of your CI jobs.
 Each item below says who it concerns, how to check and what to change. Coming from an
 older release, read every section from yours to the new one.
 
+### From 0.16.0 to 0.17.0
+
+The gate decides as before. This point concerns the reusable public-content workflow.
+
+**New: `check-identifiers` runs the built-in identifier check.** You need no copy of the
+script, and a new pin brings new rules. The default is `false`
+([public content in CI](reusable-workflows.md)).
+
+- Who: your workflow calls `reusable-public-content.yml`, or your repository has a copy of
+  `scripts/check_estate_identifiers.py`.
+- Check: set `check-identifiers: true` in a pull request and read the result. The rules find
+  more than before, also in old text.
+- Change: when the check passes, delete your copy. If `identifier-script` names that copy,
+  remove this input too. Keep it for a script with rules of your own.
+
 ### From 0.15.0 to 0.16.0
 
 **Breaking: a new head always needs a new approval.** Before, the gate could keep an
@@ -72,7 +88,7 @@ approval when the new head had an identical patch. That rule is removed. The key
 `carry_unchanged_diff` is deprecated, and an absent key now means `false`.
 
 - Who: your policy has `carry_unchanged_diff = true`, or does not have the key.
-- Check: `grep -n carry_unchanged_diff .github/merge-guard.toml`.
+- Check: `grep -n carry_unchanged_diff <path to your policy>`.
 - Change: set `carry_unchanged_diff = false`, and review each new head. Keep the line until
   every workflow pins 0.16.0 or later: an older release reads an absent key as `true`.
 
@@ -91,8 +107,8 @@ those that the run did not close, or says that it could not read them
 ([the job summary](cli.md#the-job-summary)). This adds no request.
 
 **New: `doctor` reports a workflow that keeps failing.** The code is
-`setup_workflow_failing`: the newest 3 finished runs all failed or timed out. The result
-also has the new key `last_success_at` ([a stopped gate](troubleshooting.md#the-gate-stopped)).
+`setup_workflow_failing`: the newest 3 finished runs all failed or timed out. Cancelled and
+skipped runs do not count. The result also has the new key `last_success_at` ([a stopped gate](troubleshooting.md#the-gate-stopped)).
 It reads the same runs, with `Contents: read` and `Actions: read` as before.
 
 - Who: a program or a scheduled job of yours reads the result of `doctor`.
