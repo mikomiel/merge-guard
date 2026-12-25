@@ -726,3 +726,28 @@ def test_the_page_names_each_reason_that_only_a_review_answer_has():
     own = [(state, reason) for state, reasons in evidence.CI_ANSWER_REASONS.items()
            for reason in reasons - evidence.CI_REASON_CODES]
     assert sorted((state.strip(" `"), reason.strip(" `")) for state, reason in rows) == sorted(own)
+
+
+def test_boolean_run_ids_are_ignored_everywhere():
+    runs = [listed(True), listed(False), listed(3)]
+    assert evidence.select_newest_run(runs, HEAD)["id"] == 3
+    assert evidence.newer_run_in_flight(runs, {"id": True}, HEAD) is None
+    meta = evidence.selection_metadata(runs, HEAD, {"id": True})
+    assert meta["candidate_run_ids"] == [3]
+    assert meta["selected_run_id"] is None
+
+
+def test_foreign_run_id_jobs_do_not_leak_into_pending_or_blocked_checks():
+    fresh_run = run(id=10, status="in_progress", conclusion=None, updated_at=NOW)
+    foreign_identity = job(id=99, run_id=999, name="ci/full", status="completed",
+                           conclusion="success", completed_at="2020-01-01T00:00:00Z")
+    res = judge(fresh_run, jobs(foreign_identity))
+    assert res["reason_code"] == "CI_PROFILE_PENDING"
+
+    blocked_run = run(id=10, status="queued", conclusion=None, forge_status="blocked")
+    foreign_failed = job(id=88, run_id=999, name="other", status="completed",
+                         conclusion="failure", completed_at="2020-01-01T00:00:00Z")
+    own_pending = job(id=11, run_id=10, name="ci/full", status="queued",
+                      conclusion=None, forge_status="blocked")
+    res_blocked = judge(blocked_run, jobs(foreign_failed, own_pending))
+    assert res_blocked["reason_code"] == "CI_PROFILE_PENDING"
