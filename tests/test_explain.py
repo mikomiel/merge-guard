@@ -127,8 +127,9 @@ def test_explain_text_escapes_emoji_on_cp1252_stdout(monkeypatch, tmp_path):
 
     policy_path = tmp_path / "policy.toml"
     policy_path.write_text(
-        'version = 2\n\n[repository]\nname = "o/r"\nforge = "github"\n'
-        '[requirements]\nrequired_checks = ["\u2705 tests"]\n',
+        '[repository]\nname = "owner/repo"\nbase_branch = "main"\nforge = "github"\n\n'
+        '[review]\nreviewer_id = 1\nreviewer_login = "reviewer[bot]"\nrequired_checks = ["\u2705 tests"]\n\n'
+        '[paths]\nordinary = ["docs/**"]\n',
         encoding="utf-8",
     )
     buf = io.BytesIO()
