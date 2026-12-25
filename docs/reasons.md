@@ -231,6 +231,17 @@ command finds a shared head and a cut-off file list earlier and reports them as
 | `batch_git_failed` | Function, error | A git command did not run, timed out or failed | Use git 2.41 or later and a clone with every object |
 | `batch_tree_mismatch` | Function, error | The tree is not the tree that the members give | Do not merge it. Build the combined tree again |
 
+## Merge executor operations
+
+`merge_guard/operations.py` gives these as an error to its caller. No command uses it yet.
+See [the operations](executor-operations.md).
+
+| Code | Cause | Next action |
+| --- | --- | --- |
+| `operations_incomplete` | The adapter lacks a member, or the member cannot be called. No member was called. The detail names them | Add the members to the adapter |
+| `operations_input_unusable` | A repository key, pull request number, SHA or switch is malformed. The adapter was not called. The detail names the argument | Correct the argument |
+| `operations_answer_unusable` | The answer of the adapter has no usable `ok` or `code`. The outcome is unknown. The detail names the operation | Read the pull request again before a second write, then correct the adapter |
+
 ## Release actions
 
 The line starts with `release_<action>_refused:`. A refused release stays a

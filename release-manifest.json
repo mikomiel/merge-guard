@@ -51,6 +51,10 @@
       "sha256": "2967fe72b17b8bb85be69c122b64a6f5e3b34c98470adbddbd59654469a2f597",
       "bytes": 26716
     },
+    "merge_guard/operations.py": {
+      "sha256": "38acae7387e9b26afe195d872ac82aeca31f0d79b4f91c9285d7185c1b00b792",
+      "bytes": 5921
+    },
     "merge_guard/policy.py": {
       "sha256": "c1d6a55dfd7f82b048b19e25bcb92e5e32991747e9f40eb07a47abcad1edda00",
       "bytes": 42157
