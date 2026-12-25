@@ -24,6 +24,12 @@ In the answer of `queue_status`, `published` maps the pull request number as a s
 `[head, description]` pair, or to `None` for a write that is not proven. An absent key
 differs from `None`.
 
+The repository key is a short name of the adapter, not `owner/name`. It has lower-case
+letters and digits, with single dots or with hyphens between them. The wrapper checks the
+key, each pull request number and each SHA argument. In `queue_status` it checks only the
+key and the numbers in `descriptions`: the adapter checks the heads, the texts and
+`published`.
+
 An answer of a record operation is a mapping. `ok` is always present and is a `bool`. When
 `ok` is `False`, `code` is a text that is not empty. The wrapper returns a copy with all
 other keys unchanged. The complete list of keys, and the set of codes with a special

@@ -239,7 +239,7 @@ See [the operations](executor-operations.md).
 | Code | Cause | Next action |
 | --- | --- | --- |
 | `operations_incomplete` | The adapter lacks a member, or the member cannot be called. No member was called. The detail names them | Add the members to the adapter |
-| `operations_input_unusable` | A repository key, pull request number, SHA or switch is malformed. The adapter was not called. The detail names the argument | Correct the argument |
+| `operations_input_unusable` | A repository key, pull request number, SHA argument, switch or description list is malformed. The adapter was not called. The detail names the argument | Correct the argument |
 | `operations_answer_unusable` | The answer of the adapter has no usable `ok` or `code`. The outcome is unknown. The detail names the operation | Read the pull request again before a second write, then correct the adapter |
 
 ## Release actions

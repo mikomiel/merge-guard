@@ -79,7 +79,7 @@ BAD = [
           ("refresh", 3, "expected base"))
       for value in ("a" * 39, "g" * 40, None)],
     ("mark_candidate", 2, 1, "candidate"),
-    ("queue_status", 0, "A", "repository"),
+    ("queue_status", 1, None, "descriptions"), ("queue_status", 1, [5], "descriptions"),
 ]
 
 

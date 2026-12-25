@@ -115,6 +115,8 @@ class CheckedOperations:
     def queue_status(self, repository: str, descriptions: dict[int, tuple[str, str | None]],
                      published: dict[str, list[str]]) -> Record:
         key = _repository(repository)
+        if not isinstance(descriptions, Mapping):
+            raise _unusable_input("descriptions")
         for number in descriptions:
             _number(number)
         return self._record(GateOperations.queue_status, key, descriptions, published)
