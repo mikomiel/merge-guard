@@ -26,7 +26,7 @@ Dependency review fails at `low` severity by default. It accepts
 verifies the pinned Gitleaks archive and scans the checkout, history,
 raw blobs, file names, authors, committers and messages across all fetched
 refs and the checked-out commit. It also scans the name, tagger and message
-of every fetched tag. A shallow clone fails. All four Gitleaks scans
+of every fetched tag. A shallow clone fails. All Gitleaks scans
 ignore inline suppression comments, use explicit rules outside the checkout
 and reject a root `.gitleaksignore` file. A checkout `.gitleaks.toml` cannot
 replace the pinned defaults.
@@ -54,14 +54,26 @@ pushed commit for pushes. Merge them before enabling a caller. The script
 must be standalone and run with the checkout as its working directory.
 Review changes to the caller itself, including which controls it selects.
 
+## Your own Gitleaks rules
+
+Pass `blob-config: scripts/blob-scan.toml` under `with` to add rules or a
+narrow exception. Supply a reviewed, self-contained Gitleaks configuration.
+The `[extend]` table must contain only `useDefault = true`. The job rejects
+external configurations and disabled rules.
+
+- Raw blobs: this configuration replaces the default one, so its exceptions
+  apply.
+- Commit metadata, messages, paths and tag data: the default scan runs as
+  always, and a second scan uses this configuration. An exception to a default
+  rule has no effect here, because the default scan does not have it.
+- The checkout and the history: the default rules only.
+
+Retain the caller's positive and negative scanner controls.
+
 ## Go checksums in raw blobs
 
-Raw blobs have no filename. To allow one known public checksum, pass
-`blob-config: scripts/blob-scan.toml` under `with`. Supply a reviewed,
-self-contained Gitleaks configuration. The `[extend]` table must contain
-only `useDefault = true`. The job rejects external configurations and disabled
-rules. Use a narrow exception for the raw blob scan. Retain the caller's
-positive and negative scanner controls.
+Raw blobs have no filename. To allow one known public checksum, use an
+exception in `blob-config`.
 
 Alternatively, `allow-go-sum-blob-grammar: true` omits Go module
 checksum lines with common module paths from the Gitleaks raw blob stream.

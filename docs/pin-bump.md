@@ -36,6 +36,7 @@ release actions, the classifier and your own code.
 
 | Update to | Policy | Review workflow | Relay | Merge workflow |
 | --- | --- | --- | --- | --- |
+| [0.18.0](#from-0170-to-0180) | - | pin only | - | pin only |
 | [0.17.0](#from-0160-to-0170) | - | pin only | - | pin only |
 | [0.16.0](#from-0150-to-0160) | `carry_unchanged_diff = true` has no effect | pin only | - | pin only |
 | [0.15.0](#from-0140-to-0150) | - | pin only | - | pin only |
@@ -65,6 +66,21 @@ of your CI jobs.
 
 Each item below says who it concerns, how to check and what to change. Coming from an
 older release, read every section from yours to the new one.
+
+### From 0.17.0 to 0.18.0
+
+The gate decides as before. This point concerns the reusable public-content workflow.
+
+**New: the rules in `blob-config` also read commit messages, names, paths and tag data.**
+Before, they read raw blobs only. The default rules still read all of these, and an
+exception in your file does not change that
+([your own Gitleaks rules](reusable-workflows.md#your-own-gitleaks-rules)).
+
+- Who: your workflow calls `reusable-public-content.yml` with `blob-config`, and that file
+  has a rule of your own.
+- Check: raise the pin in a pull request and read the result. Your rule can find old
+  messages. Published history stays as it is, so correct the rule if a match is harmless.
+- Change: nothing else.
 
 ### From 0.16.0 to 0.17.0
 

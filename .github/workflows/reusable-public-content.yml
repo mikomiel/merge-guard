@@ -12,7 +12,7 @@ on:
         type: string
         default: ""
       blob-config:
-        description: Optional repository-relative Gitleaks configuration for raw blobs only.
+        description: Optional repository-relative Gitleaks configuration for raw blobs, and extra rules for commit metadata.
         type: string
         default: ""
       allow-go-sum-blob-grammar:
@@ -173,6 +173,8 @@ jobs:
           "$tools/gitleaks" git "${flags[@]}" --config "$config" --log-opts='--all --diff-merges=first-parent HEAD' .
           emit_blobs "$ALLOW_GO_SUM_BLOB_GRAMMAR" | scan_text | "$tools/gitleaks" stdin "${flags[@]}" --config "$blob_config"
           metadata | scan_text | "$tools/gitleaks" stdin "${flags[@]}" --config "$config"
+          # The rules of the caller read the metadata in a second scan, so they cannot remove a default rule there.
+          [[ -z "$BLOB_CONFIG" ]] || metadata | scan_text | "$tools/gitleaks" stdin "${flags[@]}" --config "$blob_config"
           if [[ -n "$IDENTIFIER_SCRIPT" ]]; then
             python3 -I -- "$tools/check.py"
             emit_blobs false | python3 -I -- "$tools/check.py" --stdin
