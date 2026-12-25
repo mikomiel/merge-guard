@@ -112,8 +112,8 @@ is `mikomiel/merge-guard`, branch `main`.
    change. An approval from a passer-by does not count.
 4. A new commit needs a new CI run and a new review.
 5. A change to documents only (`README.md`, `CHANGELOG.md`, `docs/**`) is merged by the
-   gate itself. Every other change is merged by the maintainer, or by an agent session
-   to which the maintainer has delegated that task.
+   gate itself. The maintainer merges every other change that comes from outside the
+   project.
 
 You do not merge your own pull request. Only the maintainer merges a release. There is
 one maintainer, who works on this in spare time, so expect an answer in a few days.
