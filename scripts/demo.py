@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Run the real gate on recorded, made-up GitHub answers: ``python3 scripts/demo.py``.
 
 Each scene is a case of ``tests/fixtures/forge/github``. ``tests/forge_replay.py``
