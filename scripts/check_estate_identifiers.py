@@ -53,7 +53,7 @@ RULES: list[tuple[str, re.Pattern[str]]] = [
     # Only the end of a name is matched where possible: a match from its start is slow on long lines.
     ("internal-hostname", re.compile(
         r"(?<=[A-Za-z0-9-])\.(?:internal|(?i:intranet|lan))\b"
-        r"|(?i:(?<=[a-z0-9])\.local:\d{2,5}\b"
+        r"|(?i:(?<=[a-z0-9])(?<!svc\.cluster)\.local:\d{2,5}\b"
         r"|(?:(?<=//)|(?<=\w@)|host(?:name)?[\"']?\s{0,9}[=:]\s{0,9}[\"']?)"
         r"[a-z0-9][a-z0-9.-]*(?<!svc\.cluster)\.local\b(?![-.]\w|\()"
         r"|(?<![\w./-])(?!docker-compose\.)[a-z0-9]{2,}(?:-[a-z0-9]+)+\.local\b(?![-.]\w|\())"

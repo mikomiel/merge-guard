@@ -79,7 +79,8 @@ ORDINARY_TEXT = [
     # Source code.
     f"if self{LOCAL} is not None:", f"local_only=options{LOCAL},", f"chrome.storage{LOCAL};", f"threading{LOCAL}()",
     f"//my-x{LOCAL}e", f"host = threading{LOCAL}()", f"codes.{'Internal'}", f"SpanKind.{'INTERNAL'}",
-    f"http://api.default.svc.cluster{LOCAL}/x",
+    f"http://api.default.svc.cluster{LOCAL}/x", f"http://api.default.svc.cluster{LOCAL}:8080/x",
+    f"DB_HOST=api.default.svc.cluster{LOCAL}:443",
     # Compressed data.
     f"\x01ct{NUMBER}\x02",
 ]
