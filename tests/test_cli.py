@@ -110,6 +110,14 @@ def test_an_operational_failure_exits_1(monkeypatch, policy_file, capsys):
     assert "merge_guard_refused: api_unavailable" in capsys.readouterr().err
 
 
+def test_a_policy_with_a_utf8_bom_loads_the_same(tmp_path):
+    path = tmp_path / "policy.toml"
+    path.write_bytes(b"\xef\xbb\xbf" + POLICY.encode())
+    plain = tmp_path / "plain.toml"
+    plain.write_text(POLICY, encoding="utf-8")
+    assert cli.read_policy(str(path)) == cli.read_policy(str(plain))
+
+
 def test_an_unknown_policy_field_is_refused(tmp_path, capsys):
     path = tmp_path / "policy.toml"
     path.write_text(POLICY + "\n[review.extra]\nignored = true\n", encoding="utf-8")
