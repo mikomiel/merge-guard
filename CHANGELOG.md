@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.18.0](https://github.com/mikomiel/merge-guard/compare/v0.17.0...v0.18.0) (2026-12-25)
+
+
+### Features
+
+* **ci:** apply the rules of blob-config to commit metadata too ([#198](https://github.com/mikomiel/merge-guard/issues/198)) ([b15b350](https://github.com/mikomiel/merge-guard/commit/b15b35005f187e78a0d3b58873bc6f0dc402ffb2))
+
+
+### Bug Fixes
+
+* **scan:** report an unreadable private rules file as a setup error ([#196](https://github.com/mikomiel/merge-guard/issues/196)) ([707d118](https://github.com/mikomiel/merge-guard/commit/707d1186d2167b2e4ad75cdc3e4c45277ad9077d))
+
 ## [0.17.0](https://github.com/mikomiel/merge-guard/compare/v0.16.0...v0.17.0) (2026-12-25)
 
 
