@@ -115,6 +115,16 @@ def _table_codes() -> set[str]:
     return codes
 
 
+def test_github_api_failed_names_gh_auth_login() -> None:
+    row = next(
+        line
+        for line in (ROOT / "docs" / "reasons.md").read_text().splitlines()
+        if "`github_api_failed`" in line
+    )
+    assert "`gh auth login`" in row
+    assert "On Forgejo" in row
+
+
 def test_every_refusal_code_has_a_row():
     assert sorted(_source_codes() - _table_codes()) == [], "add a row to docs/reasons.md"
 
