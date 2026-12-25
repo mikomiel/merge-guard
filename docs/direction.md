@@ -38,11 +38,11 @@ here changes it.
 - **The key `carry_unchanged_diff`**: it has no effect now, and a later release
   removes it. An approval counts only for its own head
   ([#48](https://github.com/mikomiel/merge-guard/issues/48)).
-- **The merge executor**: all of it moves here in small steps, after its source is
-  stable. The rules for [CI evidence](ci-evidence.md) and the
-  [proofs from the commits](git-proof.md) are here as a library, and no command
-  uses them yet. The queue and merging come last
-  ([#99](https://github.com/mikomiel/merge-guard/issues/99)).
+- **The merge executor**: all of it moves here in small steps. The rules for
+  [CI evidence](ci-evidence.md), the [proofs from the commits](git-proof.md) and the
+  [interface to the gate that does the work](executor-operations.md) are here as a
+  library, and no command uses them yet. The queue and merging come last, after their
+  source is stable ([#99](https://github.com/mikomiel/merge-guard/issues/99)).
 - **Landing a batch**: whether a later mode merges several pull requests in one step
   is not decided. A trial comes first, and only when the preview shows that batches
   save enough ([#102](https://github.com/mikomiel/merge-guard/issues/102)).

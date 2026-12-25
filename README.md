@@ -171,6 +171,8 @@ key `carry_unchanged_diff` changed that in older releases. That rule is removed:
   `scripts/assurance.py`, which classifies a change.
 - [docs/ci-evidence.md](docs/ci-evidence.md): judge a CI run from your own program.
 - [docs/git-proof.md](docs/git-proof.md): what the commits prove about a pull request.
+- [docs/executor-operations.md](docs/executor-operations.md): how a merge executor reaches
+  the gate.
 - [docs/release-actions.md](docs/release-actions.md): publish a release from a tag.
 - [docs/direction.md](docs/direction.md): what is planned.
 - [CONTRIBUTING.md](CONTRIBUTING.md): work on merge-guard.
