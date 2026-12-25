@@ -66,6 +66,7 @@ A status `success` is not in this table.
 | `untrusted_review_status` | Decision | The newest gate status was not written by GitHub Actions, or on Forgejo by the account of the token | Run the review workflow again. Find out what else writes that status |
 | `additional_status_not_green` | Decision | Another commit status is not `success` | Wait for that system, or fix the failure |
 | `configured_reviewer_required_for_automerge` | Decision | Only a maintainer approved. An unattended merge needs the configured reviewer | Request that reviewer's approval, or a person merges |
+| `pull_request_from_fork` | Decision | The head branch is not in the gated repository, for example in a fork. A deleted fork, or an answer that does not name the repository, counts too | A person reviews and merges. This is the rule, not a fault |
 | `sensitive_paths` | Decision | A changed path, old or new, is not in `[paths].ordinary` | A person reviews and merges. This is the rule, not a fault |
 | `pull_text_unusable` | Decision | The forge gave no title, or a description that is not text, so the gate cannot write the text of the [squash commit](cli.md#the-squash-commit) or the [merge commit](cli.md#the-merge-commit) | Run again. If it repeats, correct the title, or a person merges |
 | `head_is_behind_base` | Decision | The head does not contain the base commit | Update the branch from the base branch |

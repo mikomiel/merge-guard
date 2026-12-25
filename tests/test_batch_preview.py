@@ -95,7 +95,7 @@ NOT_READY = {
     "unstable": {"pull": {"mergeable_state": "unstable"}},
     "blocked": {"pull": {"mergeable_state": "blocked"}},
     "cut-off file list": {"pull": {"changed_files": 2}},
-    "shared head": {"pull": {"head": {"sha": sha(2)}}},
+    "shared head": {"pull": {"head": {"sha": sha(2), "repo": {"full_name": "o/r"}}}},
 }
 
 
@@ -118,6 +118,13 @@ def test_a_pull_request_that_is_not_ready_keeps_the_reason_of_merge(fault, stale
     result = preview(queue(stale))
     assert result["left_out"][0] == expected
     assert [item["number"] for item in result["batch"]] == ([] if "head" in fault.get("pull", {}) else [2, 3])
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_a_pull_request_from_a_fork_is_left_out_of_the_batch(stale):
+    fake = Open({1: ["docs/a.md"], 2: ["docs/b.md"], 3: ["docs/c.md"]}, stale=[1] if stale else [])
+    fake.pull(1)["head"]["repo"] = {"full_name": "someone/r"}
+    assert summary(fake) == ([2, 3], {1: "pull_request_from_fork"}, 2)
 
 
 @pytest.mark.parametrize("state", ["behind", "clean"])
