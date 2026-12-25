@@ -6,6 +6,15 @@ name in a fixture, a home directory in a docstring, a container number in a
 comment. This check fails on the *classes* of identifier such a leak produces,
 so the rules themselves carry no private names.
 
+Container numbers match in any case, and so do names under `.lan` and
+`.intranet`. `.internal` must be in lower case, because source code has names
+that end with it in upper case. `.local` is also an attribute and a file name, so it
+matches only where the text around it shows a host: after `//`, `user@` or a
+`host` key, before a port, or in a name with a hyphen.
+
+The reusable public-content workflow holds a copy of this file. A test keeps
+the two equal.
+
 Estate-specific names (client names, internal domains that look public, host
 aliases) must not be committed here either. Put them, one regular expression
 per line, in `.estate-identifiers` at the repository root, or name that file
@@ -36,9 +45,19 @@ SKIP_SUFFIXES = {
 
 RULES: list[tuple[str, re.Pattern[str]]] = [
     ("private-ipv4", re.compile(r"\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b")),
-    ("estate-absolute-path", re.compile(r"/(?:opt|srv|home|Users)/[._-]*[A-Za-z0-9]")),
-    ("container-number", re.compile(r"\bCT\d{2,4}\b")),
-    ("internal-hostname", re.compile(r"\b[a-z0-9][a-z0-9-]*\.(?:internal|intranet|lan)\b")),
+    ("estate-absolute-path", re.compile(r"/(?:opt|srv|home|Users)/(?:[._-]*[A-Za-z0-9]|[._-]+/)")),
+    # In lower case, not beside a control character or invalid text: compressed data has such matches.
+    ("container-number", re.compile(
+        r"\bCT\d{2,4}\b|(?<![\ufffd\x00-\x08\x0e-\x1f])\b(?i:ct)\d{2,4}\b(?![\ufffd\x00-\x08\x0e-\x1f])"
+    )),
+    # Only the end of a name is matched where possible: a match from its start is slow on long lines.
+    ("internal-hostname", re.compile(
+        r"(?<=[A-Za-z0-9-])\.(?:internal|(?i:intranet|lan))\b"
+        r"|(?i:(?<=[a-z0-9])\.local:\d{2,5}\b"
+        r"|(?:(?<=//)|(?<=\w@)|host(?:name)?[\"']?\s{0,9}[=:]\s{0,9}[\"']?)"
+        r"[a-z0-9][a-z0-9.-]*(?<!svc\.cluster)\.local\b(?![-.]\w|\()"
+        r"|(?<![\w./-])(?!docker-compose\.)[a-z0-9]{2,}(?:-[a-z0-9]+)+\.local\b(?![-.]\w|\())"
+    )),
     ("private-key-block", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
     ("github-token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}")),
     ("github-pat", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}")),
@@ -74,7 +93,6 @@ def tracked_files() -> list[Path]:
             ["git", "ls-files", "-z"],
             capture_output=True,
             check=True,
-            text=True,
         ).stdout
     except (OSError, subprocess.CalledProcessError):
         return [
@@ -82,7 +100,7 @@ def tracked_files() -> list[Path]:
             for p in Path(".").rglob("*")
             if p.is_file() and not (set(p.parts) & SKIP_DIRS)
         ]
-    files = [Path(p) for p in out.split("\0") if p]
+    files = [Path(os.fsdecode(p)) for p in out.split(b"\0") if p]
     if files:
         return files
     return [
@@ -93,7 +111,9 @@ def tracked_files() -> list[Path]:
 
 
 def decode(data: bytes) -> str:
-    """Drop NUL bytes, so that the rules also match UTF-16 text."""
+    """Drop NUL bytes and the UTF-16 mark, so that the rules also match UTF-16 text."""
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        data = data[2:]
     return data.replace(b"\0", b"").decode("utf-8", errors="replace")
 
 
@@ -127,6 +147,8 @@ def main() -> int:
     if args not in ([], ["--stdin"]):
         print("usage: check_estate_identifiers.py [--stdin]", file=sys.stderr)
         return 2
+    # A tracked file name can hold bytes that are not UTF-8.
+    sys.stdout.reconfigure(errors="backslashreplace")
     private = extra_rules()
     print(f"{len(private)} private rule(s) loaded")
     rules = RULES + private
