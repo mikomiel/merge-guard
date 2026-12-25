@@ -1,131 +1,123 @@
 # Contributing
 
-## Before you open a pull request
+AI agents write much of merge-guard. Your work is welcome, with or without AI tools,
+when you understand the change and have run the checks. Please follow the
+[code of conduct](CODE_OF_CONDUCT.md).
 
-1. Branch from `main`. One branch, one author.
-2. Open an issue before a behaviour change; a bug fix can go straight to a pull
-   request. Use the issue form and keep the report synthetic.
-3. Run the checks locally:
+## Ask or report
 
-   ```bash
-   python3 scripts/check_estate_identifiers.py
-   python3 scripts/release_manifest.py check
-   ruff check .
-   python -m pytest -q
-   ```
+- A bug, an idea or a question:
+  [open an issue](https://github.com/mikomiel/merge-guard/issues/new/choose).
+- A vulnerability: [report it privately](SECURITY.md), never in a public issue.
 
-4. Open one pull request. Keep it to one change, and say what evidence it adds.
+This repository is public. Use synthetic names such as `octo-org/example-app`. Do not
+paste host names, private addresses, ticket numbers, customer names or credentials.
 
-## Public-content checks before pushing
+## Pick a task
 
-Use Gitleaks 8.30.1. Verify the archive checksum pinned in
-[checks.yml](.github/workflows/checks.yml). Run this command from a clean,
-committed task branch in a full clone. `checks` runs the same script. It covers
-every Git blob, author, commit message and file name reachable from `HEAD`, and
-the names, taggers and messages of all tags. It exits 2 with a message when the
-checkout holds a `.gitleaksignore` file. Review the outgoing diff and messages
-for project-specific identifiers before pushing.
+Look for the label
+[good first issue](https://github.com/mikomiel/merge-guard/labels/good%20first%20issue).
+You can also choose another open issue, but not one with the label `after-import`: it
+waits for code that is not in this repository yet. **Comment on it before you start**, so
+that two people do not do the same work. Open an issue before you change behaviour. A bug
+fix can go straight to a pull request.
+
+## Set up
+
+You need Git and Python 3.12, the version that CI uses. CI runs on Linux only. These
+steps are for Linux and macOS, but macOS is not tested in CI. Native Windows is
+untested; try WSL. Debian and Ubuntu can need the package `python3-venv`.
+
+Fork the repository on GitHub. Then replace `YOUR-NAME` with your GitHub login:
+
+```sh
+git clone https://github.com/YOUR-NAME/merge-guard
+cd merge-guard
+git remote add upstream https://github.com/mikomiel/merge-guard
+git fetch upstream --tags
+git switch --no-track -c my-change upstream/main
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+```
+
+## Run the checks
+
+Commit your change first: the manifest check reads the last commit. If you changed a file
+in `merge_guard/`, `scripts/assurance.py`, `scripts/merge_guard.py` or
+`scripts/reference-rules.toml`, [refresh the manifest](#the-release-manifest) before you
+run the checks. Without that, the manifest check and one test fail.
+
+```sh
+python3 scripts/check_estate_identifiers.py
+python3 scripts/release_manifest.py check
+ruff check .
+python -m pytest -q
+```
+
+Some tests are skipped when a tool or a service is missing. CI also scans for secrets
+with Gitleaks. To run that scan before you push, install Gitleaks 8.30.1
+([details](docs/maintaining.md#public-content-checks)):
 
 ```bash
 bash scripts/scan_public_content.sh
 ```
 
-## Required checks
+### The release manifest
 
-`main` requires these contexts on the pull request's exact head, all strict:
+`release-manifest.json` records the files that users copy. The command reads your last
+**commit**, not your working files. So commit your change, then run:
 
-| Context | What it proves |
-| --- | --- |
-| `checks` | The public-content scan passed, the release manifest matches the tree, and the lint and test suite passed. |
-| `review` | `merge-guard review` published an approval for this exact head. |
-| `dependency-review` | The change does not add a dependency with a known vulnerability. |
+```sh
+python3 scripts/release_manifest.py write
+git commit -m "chore: refresh the release manifest" release-manifest.json
+```
 
-These contexts are enforced twice: GitHub branch protection requires them on the
-pull request, and this repository's gate re-reads the subset in
-`.github/merge-guard.toml` (`checks` and `dependency-review`) before its own
-merge. Both must agree with this table; a missing or skipped check is a refusal,
-not a pass.
+Do this again after each later change to those files. A new file in `merge_guard/`
+needs a new entry: ask in the issue first.
 
-## What lands
+## Open the pull request
 
-A pull request lands only after an independent review approves the exact head
-and CI is green on that same head. A new commit needs a new review and a new
-run.
+Push the branch to your fork:
 
-This repository runs the gate on itself. `merge-guard review` publishes a
-`review` status for each head, and `merge-guard merge` lands one eligible pull
-request per run after re-reading the head, the required checks and the approval
-at that exact head. The reviewer identity is the one named in
-`.github/merge-guard.toml`; a login rename does not substitute for it, and an
-approval from before the latest commit does not count.
+```sh
+git push -u origin my-change
+```
 
-An allowlist in that file decides which paths may land this way. `README.md`,
-`CHANGELOG.md` and `docs/**` are ordinary; `scripts/`, `tests/`, `.github/`,
-`action.yml`, `requirements-dev.txt`, `pyproject.toml`, `merge_guard/` and
-`release-manifest.json` are outside it, so a change to the gate's own code or
-workflow, or to the published closure, is merged by a person after the review.
-The author of a pull request never merges it here.
+Then open your fork on GitHub, choose **Compare & pull request**, and check that the base
+is `mikomiel/merge-guard`, branch `main`.
 
-## Releases
+## A good pull request
 
-Releases use [release-please](https://github.com/googleapis/release-please) so
-the version, the changelog and the tag cannot disagree. A merged
-release-relevant conventional commit (`feat`, `fix` or `perf`) on `main` makes
-release-please open or update one release pull request: it bumps
-`pyproject.toml` and `merge_guard/__init__.py`, writes `CHANGELOG.md` and
-records the version in `.release-please-manifest.json`. That update is observed
-after both a maintainer merge and a merge by the repository's own automation.
+- One change, with tests and documentation for it.
+- A description of what changed, why, and what you ran.
+- A title in [Conventional Commits](https://www.conventionalcommits.org/) form. Commits
+  are squashed, and the title becomes the commit subject. Use `feat`, `fix`, `perf`,
+  `docs`, `test`, `refactor`, `ci` or `chore`, for example:
+  - `fix: report an unreadable private rules file as a setup error`
+  - `feat(doctor): check the merge method of the policy`
+  - `docs: explain how to switch the gate off`
+- With only one commit, give the commit the same subject: GitHub can offer it instead
+  of the title.
+- A branch that is up to date: `git fetch upstream && git merge upstream/main`
+- "Allow edits by maintainers" left on.
 
-Merging the release pull request is the release decision; release-please then
-creates the tag and a draft GitHub Release. The tag starts
-`.github/workflows/release.yml`, which checks the tag and publishes the draft
-([docs/release-actions.md](docs/release-actions.md)). The tag is lightweight:
-never tag by hand and never move a published tag. A `docs`, `chore` or `test`
-commit does not by itself open a release pull request.
+## What happens to your pull request
 
-The workflow authenticates with a fine-grained personal access token stored as
-`RELEASE_PLEASE_TOKEN`, with Contents and pull-request write on this repository.
-The default `GITHUB_TOKEN` cannot be used: a pull request it creates does not
-trigger the pull-request workflows, so the required checks would never run, and a
-merge it makes suppresses the `push`-triggered run, which is why the merge
-workflow calls the release workflow itself when its own run landed a pull
-request. A push made with `GITHUB_TOKEN` has the same defect, so the push of the
-regenerated manifest (below) uses the personal access token too.
+1. If this is your first contribution, GitHub holds the workflows until the maintainer
+   approves the run.
+2. The `review` status stays `pending`. That is normal.
+3. The maintainer's side starts a review of your exact commit. An AI reviewer app does
+   it, and the maintainer, or an agent session that works for the maintainer, reads the
+   change. An approval from a passer-by does not count.
+4. A new commit needs a new CI run and a new review.
+5. A change to documents only (`README.md`, `CHANGELOG.md`, `docs/**`) is merged by the
+   gate itself. Every other change is merged by the maintainer, or by an agent session
+   to which the maintainer has delegated that task.
 
-The release pull request always changes a path outside the ordinary allowlist, so
-the gate never merges it: a maintainer merges it. It bumps `merge_guard/__init__.py`,
-which is in the closure, so the same workflow regenerates `release-manifest.json`
-on the release branch after release-please has written it
-(`.github/workflows/release-please.yml`, `docs/pin-bump.md`). The job checks out
-the default branch only, so the only code it runs is code that review has seen.
-The release branch is data: the job fetches that one ref, never checks it out,
-reads its files with `scripts/release_manifest.py write --commit`, and builds one
-commit, `chore(release): regenerate the release manifest`, with git plumbing on
-top of the fetched head. It builds nothing when the manifest is already right.
-Only the release-please action and the push step hold the token, and the push is
-a plain push, never a forced one. The steps of one job share a runner, so no step
-that reads what the release branch holds may hold the token. The maintainer
-regenerates nothing by hand. The first `checks` run on a head that
-release-please has just written fails and names the stale file; the run for the
-regeneration commit is the one that counts. The release notes do not state the
-closure; `release-manifest.json` owns it (`docs/pin-bump.md`). A tag or a release
-is not a deployment.
-
-## Response expectations
-
-This is a spare-time project with one maintainer. Expect an acknowledgement
-within a few days, not an immediate review. A new commit restarts both CI and the
-review cycle; an approval from before the latest commit does not count.
-
-## Public by construction
-
-This repository is public and has no private counterpart. Do not paste
-material from a private environment: host names, private addresses, container
-or ticket numbers, customer names, credentials. The identifier scan fails on
-whole classes of that material. Repository-specific patterns belong in an
-untracked `.estate-identifiers` file, never in the tree.
+You do not merge your own pull request. Only the maintainer merges a release. There is
+one maintainer, who works on this in spare time, so expect an answer in a few days.
 
 ## Licence
 
-Contributions are accepted under the Apache-2.0 licence; inbound equals
-outbound.
+Contributions are accepted under the Apache-2.0 licence; inbound equals outbound.
