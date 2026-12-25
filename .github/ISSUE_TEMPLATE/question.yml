@@ -1,0 +1,17 @@
+name: Question
+description: Ask how merge-guard works or how to set it up.
+title: "[question] "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Use made-up names such as `octo-org/example-app`, and do not
+        paste credentials, host names or private addresses.
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+      description: What do you want to do, and what did you already read or try?
+    validations:
+      required: true
