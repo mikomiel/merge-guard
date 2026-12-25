@@ -118,6 +118,39 @@ def test_a_pull_request_that_is_not_listed_names_its_state(answer, state, action
 def test_a_pull_request_that_came_back_during_the_run_has_no_state():
     (blocker,) = explain(unlisted(pull(9, sha(9))), 9)["blockers"]
     assert blocker == {"code": "pull_not_ready", **texts("pull_not_ready")}
+
+
+def test_explain_text_escapes_emoji_on_cp1252_stdout(monkeypatch, tmp_path):
+    import io
+    import sys
+    from merge_guard import cli
+
+    policy_path = tmp_path / "policy.toml"
+    policy_path.write_text(
+        'version = 2\n\n[repository]\nname = "o/r"\nforge = "github"\n'
+        '[requirements]\nrequired_checks = ["\u2705 tests"]\n',
+        encoding="utf-8",
+    )
+    buf = io.BytesIO()
+    wrapper = io.TextIOWrapper(buf, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", wrapper)
+    monkeypatch.setattr(cli, "GitHub", lambda *a, **kw: object())
+    monkeypatch.setattr(
+        cli,
+        "run_explain",
+        lambda api, policy, pr: {
+            "number": 7,
+            "head": "a" * 40,
+            "eligible": False,
+            "reason": "checks_failed",
+            "blockers": [{"code": "checks_failed", "checks": ["\u2705 tests"], "cause": "c", "next_action": "n"}],
+        },
+    )
+    code = cli.main(["explain", "--policy", str(policy_path), "--pr", "7", "--text"])
+    wrapper.flush()
+    assert code == cli.EXIT_OK
+    rendered = buf.getvalue().decode("cp1252")
+    assert r"\u2705 tests" in rendered
     assert blocker["next_action"].endswith("run again")
 
 

@@ -91,9 +91,20 @@ def checkup(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _printable(name: str) -> str:
+def _printable(name: str, encoding: str | None = None) -> str:
     """A name from a workflow of the pull request, with no character that acts on a terminal."""
-    return "".join(char if char.isprintable() else ascii(char)[1:-1] for char in name)
+    enc = encoding or getattr(sys.stdout, "encoding", None) or "utf-8"
+    out: list[str] = []
+    for char in name:
+        if not char.isprintable():
+            out.append(ascii(char)[1:-1])
+            continue
+        try:
+            char.encode(enc)
+            out.append(char)
+        except (UnicodeEncodeError, LookupError):
+            out.append(ascii(char)[1:-1])
+    return "".join(out)
 
 
 def explanation(result: dict[str, Any], error: str | None) -> str:
