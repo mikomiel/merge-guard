@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.0](https://github.com/mikomiel/merge-guard/compare/v0.16.0...v0.17.0) (2026-12-25)
+
+
+### Features
+
+* check identifiers without a copy of the script ([#193](https://github.com/mikomiel/merge-guard/issues/193)) ([57fa243](https://github.com/mikomiel/merge-guard/commit/57fa243614982178f3afd98c35e7cd05724213f2))
+
 ## [0.16.0](https://github.com/mikomiel/merge-guard/compare/v0.15.0...v0.16.0) (2026-12-24)
 
 
