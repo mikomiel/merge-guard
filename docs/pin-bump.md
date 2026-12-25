@@ -62,7 +62,7 @@ of your CI jobs.
 4. In one pull request, change every pin, and your workflows and policy as needed.
    A person merges it.
 5. If you run the gate,
-   [open a test pull request](../README.md#5-open-a-test-pull-request).
+   [open a test pull request](setup.md#5-open-a-test-pull-request).
 
 Each item below says who it concerns, how to check and what to change. Coming from an
 older release, read every section from yours to the new one.
@@ -433,7 +433,7 @@ Do the first step first, also when the gate itself is broken. While the branch r
 the status `review`, nothing merges without the gate, and deleting its workflows does
 not change that.
 
-**After step 1 no approval is needed.** With the protection from the README, only your
+**After step 1 no approval is needed.** With the protection from the setup guide, only your
 other required checks still protect the branch: anyone with write access can merge a
 green pull request, on every path. If no required check is left, they can also push
 straight to the branch. To keep a review, first turn on "Require a pull request before
@@ -468,7 +468,7 @@ merging" with at least one approval, and dismiss stale approvals.
 
 To switch the gate on again, first restore the files if you deleted them. Then enable the
 workflows with `gh workflow enable`, require `review` from GitHub Actions again
-([step 4 of the setup](../README.md#4-merge-the-files-then-protect-the-branch)), and run
+([step 4 of the setup](setup.md#4-merge-the-files-then-protect-the-branch)), and run
 [`doctor`](cli.md#the-setup-check).
 
 ## The closure

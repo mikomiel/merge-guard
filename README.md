@@ -1,181 +1,123 @@
 # merge-guard
 
-merge-guard is a pre-merge gate for GitHub pull requests, for repositories where
-agents or people open them. It publishes a `review` status for each head. It merges
-a pull request only when the approval and green CI belong to that exact head, the
-branch is up to date and every changed path is on your allowlist. A person merges
-the rest. Missing evidence is a refusal, and each refusal has a code. The command
-line also reads Forgejo, but does not write there
-([docs/cli.md](docs/cli.md#forgejo)).
+merge-guard is a gate that runs before a merge on GitHub. It merges a pull request only
+when the approval and green CI are for its head, the latest commit of the pull request.
+It is for repositories where AI agents or people open many pull requests.
 
-## Use it in a repository
+The branch must also be up to date, and every changed path must be on your allowlist. A
+person merges the rest. The gate publishes a commit status with the name `review` for each
+head, and branch protection requires it. Missing evidence is a refusal, and each refusal
+has a stable code.
 
-You need admin rights, squash merging allowed, a CI workflow that runs on
-`pull_request` and the default branch as your base branch. A private repository
-needs a paid GitHub plan for branch protection. For a merge commit instead of a squash,
-see [`merge_method`](docs/cli.md#policy-schema).
+## An example
 
-You also need a reviewer: another person, or a GitHub App that submits approving
-reviews. merge-guard does not review. The pull request author never counts as the
-reviewer. Another person with write access can turn `review` green, but only the
-configured reviewer's approval merges.
+An agent opens pull request 42 in `octo-org/example-app`. CI is green and the reviewer
+approves. Then the agent pushes one more commit, and CI is green again. The approval is
+still on the page, but it is for the older commit. At the root of the repository:
 
-### 1. Copy the files
+```console
+$ python3 ../merge-guard/scripts/merge_guard.py explain --pr 42 --text
+Pull request 42 at 9b2e4d7a10c5: the gate would not merge it.
 
-Run this at the root of your repository. It takes the files of the latest release:
+1. current_head_approval_required
+   Cause: No counted approval is at this head. An approval of an earlier head does not count
+   Next: Request a review of this head from the configured reviewer. See troubleshooting (docs/troubleshooting.md#the-gate-says-pending-and-the-review-looks-approved)
 
-```sh
-tag=$(gh api repos/mikomiel/merge-guard/releases/latest --jq .tag_name)
-sha=$(gh api "repos/mikomiel/merge-guard/commits/$tag" --jq .sha)
-echo "$tag $sha"
-mkdir -p .github/workflows
-get() {
-  gh api "repos/mikomiel/merge-guard/contents/examples/$1?ref=$sha" \
-    -H "Accept: application/vnd.github.raw" > "$2"
-}
-get merge-guard.toml .github/merge-guard.toml
-get review.yml .github/workflows/merge-guard-review.yml
-get review-relay.yml .github/workflows/review-relay.yml
-get merge.yml .github/workflows/merge-guard-merge.yml
+2. review_status_not_success
+   Cause: The head has no successful gate status
+   Next: Run the review workflow and read its verdict
+
+3. mergeability_not_clean (blocked)
+   Cause: The forge does not report the pull request as cleanly mergeable: a conflict, a branch behind its base, branch protection, or no answer yet
+   Next: Resolve conflicts, update the branch or satisfy the protection rule. If the forge had no answer yet, run again. The decision names the state: see a pull request that is not clean (docs/cli.md#a-pull-request-that-is-not-clean)
 ```
 
-### 2. Fill the policy
+When the reviewer approves `9b2e4d7a10c5`, the gate can turn the `review` status green and
+merge. The `docs/` paths in the output are files of merge-guard.
 
-Replace every placeholder in `.github/merge-guard.toml`
-([all fields](docs/cli.md#policy-schema)).
-
-- `base_branch` in `[repository]` is your default branch. Change `main` if it has
-  another name.
-- `reviewer_type` is `Bot` for a GitHub App and `User` for a person.
-- `required_checks` are the exact names of your CI jobs.
-- `ordinary` lists what the gate may merge. Keep workflows and the policy out of it.
-- Keep `carry_unchanged_diff = false`. An older release reads an absent key as `true`.
-
-Find `reviewer_id` with one of these commands. An App login ends in `[bot]`, and
-the URL needs the brackets encoded.
+## Try it in two minutes
 
 ```sh
-gh api users/LOGIN --jq .id
-gh api 'users/APP-NAME%5Bbot%5D' --jq .id
+git clone https://github.com/mikomiel/merge-guard
+cd merge-guard
+python3 scripts/demo.py
 ```
 
-This command lists the jobs that ran for the head of a pull request. Use a recent
-one, and take only jobs that run on every pull request:
+The demo runs the real gate on made-up GitHub answers. It needs Python 3.11 or newer, and
+no account, network access or token after the clone.
 
-```sh
-gh api --paginate "repos/OWNER/REPO/commits/refs/pull/NUMBER/head/check-runs?per_page=100" \
-  --jq '.check_runs[] | select(.app.slug == "github-actions") | .name' | sort -u
-```
+## Do you need it?
 
-### 3. Pin the action
+Maybe not. With branch protection or rulesets, GitHub can require approving reviews and
+status checks, require a review from the code owner of a changed file, dismiss stale
+approvals when the diff changes, require approval of the most recent push and require an
+up-to-date branch. Auto-merge then merges when the required
+reviews and checks pass. A merge queue (public repositories of an organization, or private
+ones on Enterprise Cloud) handles busy branches. Dismissal of stale approvals already
+covers the example above. If that is all you need, use GitHub alone.
 
-- Replace the 40 zeros in the review and merge workflows with the SHA from step 1.
-- In `merge-guard-review.yml`, replace `CI` with the `name:` of your CI workflow.
-- In `review-relay.yml`, replace `main` with the same name as `base_branch`.
-- In `merge-guard-merge.yml`, the `release` job is commented out. Turn it on only if
-  your `.github/workflows/release-please.yml` declares `on: workflow_call`. Without
-  that file GitHub rejects the whole workflow.
+merge-guard works on top of branch protection and adds:
 
-Keep each `permissions` block: the review workflow writes statuses, the merge
-workflow writes contents, pull requests and issues. You need no secret.
+- an allowlist of paths that may merge without a person. A code owner rule adds a reviewer
+  for a path, but does not keep auto-merge away from it;
+- one named reviewer for every path, which can be a GitHub App. Code owners are users or
+  teams;
+- a stable code and a next step for each refusal, as JSON that an agent can act on;
+- one decision about one exact commit: approval, checks and changed paths. A skipped or
+  neutral required check is not a pass, although GitHub branch protection accepts it;
+- at most one merge in each run.
 
-**A merge by the gate starts no `on: push` workflow.** The gate merges with the
-workflow token, and GitHub starts no `push` run for what that token does. If a
-deployment, a release or a check runs on a push to your base branch, call it from
-the merge workflow, as the commented `release` job shows
-([more](docs/troubleshooting.md#a-workflow-did-not-run-after-a-merge)).
+Do not use it if:
 
-Which file wakes which:
+- you have no reviewer: merge-guard does not review, and the author never counts;
+- your repository is private and on no paid GitHub plan, so it has no branch protection;
+- you need to merge many pull requests quickly;
+- you want it to merge on another forge. The command line reads Forgejo but does not write
+  to it ([more](docs/cli.md#forgejo)).
 
-- Your CI and `review-relay.yml` wake `merge-guard-review.yml`.
-- `merge-guard-review.yml` wakes `merge-guard-merge.yml`.
+## Install it
 
-Their schedules are only a repair: GitHub can start one hours late on a quiet
-repository. Read [docs/trusted-relay.md](docs/trusted-relay.md) before you change a
-trigger.
+You need admin rights and a reviewer. The [setup guide](docs/setup.md) has every command.
 
-### 4. Merge the files, then protect the branch
+1. [Copy four files](docs/setup.md#1-copy-the-files) from the latest release into your
+   repository.
+2. [Fill the policy](docs/setup.md#2-fill-the-policy): the reviewer, the required checks
+   and the paths that may merge without a person.
+3. [Pin the action](docs/setup.md#3-pin-the-action) to the release commit, and name your
+   CI workflow and base branch.
+4. [Have a person merge the files, then protect the branch](docs/setup.md#4-merge-the-files-then-protect-the-branch).
+   The command there replaces the current protection.
+5. [Open a test pull request](docs/setup.md#5-open-a-test-pull-request).
 
-A person merges the pull request that adds these files, because the gate runs only
-from the default branch. Until you protect the branch, a gate run fails with
-`write_refused_outside_trusted_workflow`.
+**A merge by the gate starts no `on: push` workflow.** If a deployment or a release runs
+on a push to your base branch,
+[call it from the merge workflow](docs/troubleshooting.md#a-workflow-did-not-run-after-a-merge).
 
-The next command **replaces** the current protection of the branch. Use your
-repository and branch, and one `checks` entry for each of `required_checks`. The
-number 15368 is GitHub Actions.
+## Status and limits
 
-```sh
-gh api -X PUT repos/OWNER/REPO/branches/main/protection --input - <<'JSON'
-{
-  "required_status_checks": {
-    "strict": true,
-    "checks": [
-      {"context": "CHECKS", "app_id": 15368},
-      {"context": "review", "app_id": 15368}
-    ]
-  },
-  "enforce_admins": true,
-  "required_pull_request_reviews": null,
-  "restrictions": null
-}
-JSON
-```
+merge-guard is a 0.x project with one maintainer, who uses it on their own repositories.
+A new release can change the policy file, the command line or the output. A published
+refusal code keeps its meaning. Read [docs/pin-bump.md](docs/pin-bump.md) before you move
+to a new release.
 
-To keep other rules, use the repository settings instead: require your checks and
-`review`, require up-to-date branches, include administrators, and allow no bypass,
-force push or deletion.
+AI coding agents write most of the code and documents. An independent AI reviewer reviews
+each pull request at its exact commit, and CI must be green. The maintainer sets the
+direction and decides on every release. Read the code before you give it write access to
+your repository.
 
-To undo this step, or when the gate itself is broken, read
-[Switch the gate off](docs/pin-bump.md#switch-the-gate-off).
+## Links
 
-### 5. Open a test pull request
-
-1. With an account that is not the reviewer, open a pull request that changes only
-   `README.md`.
-2. `review` is `pending` with `current_head_approval_required`, and GitHub blocks
-   the merge.
-3. The reviewer approves. `review` turns green, and after green CI the merge run
-   squash-merges the pull request.
-
-If it stays open, the summary of the merge run gives the reason. To see every reason, run
-this at the root of your repository, with the SHA from step 1 and the number of the pull
-request. It needs Python 3.11 or later and a `gh` that is
-logged in, and it changes nothing on GitHub:
-
-```sh
-git clone https://github.com/mikomiel/merge-guard ../merge-guard
-git -C ../merge-guard checkout --detach SHA
-python3 ../merge-guard/scripts/merge_guard.py doctor --text
-python3 ../merge-guard/scripts/merge_guard.py explain --pr NUMBER --text
-```
-
-`doctor` [checks the setup](docs/cli.md#the-setup-check), and `explain` says why the
-pull request does not merge. An agent leaves out `--text` and gets JSON.
-[docs/reasons.md](docs/reasons.md) gives the next action for each code.
-
-## A new head needs a new approval
-
-An approval counts only for its own head, also when the patch stays the same. The
-key `carry_unchanged_diff` changed that in older releases. That rule is removed:
-`true` has no effect in this release, and the key is `false` when you leave it out
-([docs/cli.md](docs/cli.md#policy-schema)).
-
-## More
-
-- [docs/cli.md](docs/cli.md): the contract. Read it before you build on the gate.
-- [docs/reasons.md](docs/reasons.md): each refusal code and the next action.
-- [docs/troubleshooting.md](docs/troubleshooting.md): a pull request does not merge.
-- [docs/pin-bump.md](docs/pin-bump.md): move a pin to a new release, or switch the
-  gate off.
-- [docs/classifier-rules.md](docs/classifier-rules.md): rules for
-  `scripts/assurance.py`, which classifies a change.
-- [docs/ci-evidence.md](docs/ci-evidence.md): judge a CI run from your own program.
-- [docs/git-proof.md](docs/git-proof.md): what the commits prove about a pull request.
-- [docs/executor-operations.md](docs/executor-operations.md): how a merge executor reaches
-  the gate.
-- [docs/release-actions.md](docs/release-actions.md): publish a release from a tag.
-- [docs/direction.md](docs/direction.md): what is planned.
-- [CONTRIBUTING.md](CONTRIBUTING.md): work on merge-guard.
+- Use it: [setup](docs/setup.md), [command line and policy](docs/cli.md),
+  [update a pin or switch it off](docs/pin-bump.md), [examples](examples).
+- Something does not work: [troubleshooting](docs/troubleshooting.md),
+  [refusal codes](docs/reasons.md), [report a vulnerability](SECURITY.md).
+- Build on it: [the contract](docs/cli.md), [classifier rules](docs/classifier-rules.md),
+  [CI evidence](docs/ci-evidence.md), [commit proofs](docs/git-proof.md),
+  [merge executors](docs/executor-operations.md),
+  [reusable workflows](docs/reusable-workflows.md),
+  [release actions](docs/release-actions.md).
+- Contribute: [CONTRIBUTING.md](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md),
+  [maintaining and releases](docs/maintaining.md), [direction](docs/direction.md).
 
 ## Licence
 
