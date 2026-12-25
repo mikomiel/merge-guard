@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.16.0](https://github.com/mikomiel/merge-guard/compare/v0.15.0...v0.16.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* **policy:** an approval of an earlier head with an identical patch does not count, and `carry_unchanged_diff` is `false` when the policy leaves it out.
+
+### Features
+
+* **policy:** stop keeping an approval for an identical patch ([#189](https://github.com/mikomiel/merge-guard/issues/189)) ([c5f65aa](https://github.com/mikomiel/merge-guard/commit/c5f65aad359450cdcf0eb403fcfd8accdd1ed255))
+
 ## [0.15.0](https://github.com/mikomiel/merge-guard/compare/v0.14.0...v0.15.0) (2026-12-24)
 
 
