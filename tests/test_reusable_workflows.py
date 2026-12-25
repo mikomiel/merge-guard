@@ -24,6 +24,8 @@ PUBLIC = load("reusable-public-content.yml")
 DEPENDENCY = load("reusable-dependency-review.yml")
 SCAN = PUBLIC["jobs"]["public-content"]["steps"][-1]
 RUN = SCAN["run"]
+# The identifier checker that the workflow holds, without the YAML indentation.
+EMBEDDED = RUN.split("<<'IDENTIFIERS'\n", 1)[1].split("\nIDENTIFIERS\n", 1)[0] + "\n"
 
 
 @pytest.mark.parametrize("doc", [PUBLIC, DEPENDENCY])
@@ -56,7 +58,8 @@ def test_dependency_review_runs_on_prs_without_commenting():
 
 def test_full_clone_pinned_download_and_blob_only_options():
     inputs = PUBLIC[True]["workflow_call"]["inputs"]
-    assert set(inputs) == {"identifier-script", "blob-config", "allow-go-sum-blob-grammar"}
+    assert set(inputs) == {"check-identifiers", "identifier-script", "blob-config", "allow-go-sum-blob-grammar"}
+    assert inputs["check-identifiers"]["default"] is False
     assert inputs["allow-go-sum-blob-grammar"]["default"] is False
     assert SCAN["env"] == {key.upper().replace("-", "_"): "${{ inputs." + key + " }}" for key in inputs}
     steps = PUBLIC["jobs"]["public-content"]["steps"]
@@ -101,7 +104,8 @@ def repo(tmp_path):
     git("config", "user.email", "test@example.invalid")
     git("config", "commit.gpgsign", "false")
     return root, git, dict(os.environ, GITHUB_EVENT_NAME="push", RUNNER_TEMP=str(tmp_path),
-                           BLOB_CONFIG="", IDENTIFIER_SCRIPT="", ALLOW_GO_SUM_BLOB_GRAMMAR="false")
+                           BLOB_CONFIG="", IDENTIFIER_SCRIPT="", ALLOW_GO_SUM_BLOB_GRAMMAR="false",
+                           CHECK_IDENTIFIERS="false")
 
 
 def test_input_validation_before_download(repo):
@@ -209,7 +213,8 @@ SAMPLE = f'\napi_key={hashlib.sha256(b"example").hexdigest()[:32]} # gitleaks:al
 # The reusable workflow also reads the other refs, and it can filter and configure the blob scan.
 REUSABLE_ONLY = (("--all ", ""), ('emit_blobs "$ALLOW_GO_SUM_BLOB_GRAMMAR"', "blobs"), ("emit_blobs false", "blobs"),
                  ('"$blob_config"', '"$config"'), ('"$tools/gitleaks"', '"$gitleaks"'),
-                 ('python3 -I -- "$tools/check.py"', "python3 scripts/check_estate_identifiers.py"))
+                 ('python3 -I -- "$tools/check.py"', "python3 scripts/check_estate_identifiers.py"),
+                 (EMBEDDED, ""))
 
 
 def shared(pattern):
@@ -388,3 +393,103 @@ def test_only_supported_lines_unique_to_regular_go_sum_blobs_can_be_filtered(rep
     (tmp_path / "z-alias").unlink()
     git("commit", "-am", "retired alias")
     assert mod in emitted("true")
+
+
+def test_the_workflow_holds_the_checker_byte_for_byte():
+    assert EMBEDDED.encode() == (SCRIPTS / "check_estate_identifiers.py").read_bytes()
+
+
+@pytest.fixture
+def identifier_run(repo):
+    """A function that runs every step of the scan except Gitleaks and its download."""
+    root, git, env = repo
+    start, rest = RUN.split("curl --fail", 1)
+    rest = rest[rest.index("\n", rest.index("tar --extract")):]
+    script = "".join(line for line in (start + rest).splitlines(keepends=True) if '"$tools/gitleaks" ' not in line)
+    (root / "scripts").mkdir()
+    # The checker of the caller: one extra rule, and a line that shows that it ran.
+    (root / "scripts/check.py").write_text(
+        'import pathlib, sys\n'
+        'text = sys.stdin.read() if sys.argv[1:] else pathlib.Path("notes").read_text()\n'
+        'print("caller check ran")\n'
+        'raise SystemExit("caller" + "-only" in text)\n')
+    (root / "notes").write_text("clean\n")
+
+    def run(builtin="true", own="", message="commit", go_sum="false"):
+        git("add", "-A")
+        git("commit", "--quiet", "--allow-empty", "-m", message)
+        return subprocess.run(["bash", "-c", script], cwd=root, check=False, capture_output=True, text=True,
+                              env=dict(env, CHECK_IDENTIFIERS=builtin, IDENTIFIER_SCRIPT=own,
+                                       ALLOW_GO_SUM_BLOB_GRAMMAR=go_sum))
+
+    return root, run
+
+
+# Built at run time, so that the identifier scan of this file stays clean.
+FINDING = f"see ct{100 + 23}\n"
+
+
+def test_the_built_in_check_is_opt_in_and_reads_tree_history_and_messages(identifier_run):
+    root, run = identifier_run
+    result = run()
+    assert result.returncode == 0 and result.stdout.count("no estate identifiers found") == 3
+    (root / "notes").write_text(FINDING)
+    result = run(builtin="false")
+    assert result.returncode == 0 and "estate identifiers" not in result.stdout
+    result = run()
+    assert result.returncode == 1 and "notes:1: container-number" in result.stdout
+    (root / "notes").write_text("clean\n")
+    result = run()
+    assert result.returncode == 1 and "stdin:" in result.stdout and "container-number" in result.stdout
+    assert run(builtin="").returncode == run(builtin="yes").returncode == 2
+
+
+def test_the_built_in_check_reads_commit_messages(identifier_run):
+    _, run = identifier_run
+    result = run(message=FINDING)
+    assert result.returncode == 1 and "container-number" in result.stdout
+
+
+def test_the_built_in_check_reads_go_sum_lines_that_the_secret_scan_skips(identifier_run):
+    root, run = identifier_run
+    (root / "go.sum").write_text(f"git.corp.{'internal'}/x v1.0.0 h1:{'A' * 43}=\n")
+    run()
+    (root / "go.sum").write_text("")
+    result = run(go_sum="true")
+    assert result.returncode == 1 and "internal-hostname" in result.stdout
+
+
+def test_the_built_in_check_runs_after_the_caller_check_passes(identifier_run):
+    root, run = identifier_run
+    result = run(own="scripts/check.py")
+    assert result.returncode == 0
+    assert result.stdout.count("caller check ran") == result.stdout.count("no estate identifiers found") == 3
+    (root / "notes").write_text(FINDING)
+    result = run(own="scripts/check.py")
+    assert result.returncode == 1
+    assert "caller check ran" in result.stdout and "container-number" in result.stdout
+    (root / "notes").write_text("caller-only\n")
+    result = run(own="scripts/check.py")
+    assert result.returncode == 1 and "container-number" not in result.stdout
+    assert "rule(s) loaded" not in result.stdout
+
+
+def test_a_tracked_rule_file_can_only_add_rules(identifier_run):
+    root, run = identifier_run
+    rules = root / ".estate-identifiers"
+    (root / "notes").write_text("synthetic-private\n")
+    assert run().returncode == 0
+    rules.write_text("synthetic-priv[a]te\n")
+    result = run()
+    assert result.returncode == 1 and "notes:1: private-rule-1" in result.stdout
+    # Text that reads like an exception or a replacement is one more rule.
+    rules.write_text("(?!x)x\n!container-number\n")
+    (root / "notes").write_text(FINDING)
+    result = run()
+    assert result.returncode == 1 and "notes:1: container-number" in result.stdout
+    (root / "notes").write_text("clean\n")
+    for unusable in (b"(\n", b"\xff\n"):
+        rules.write_bytes(unusable)
+        result = run()
+        # The run stops while it loads the rules: it scans nothing.
+        assert result.returncode != 0 and "rule(s) loaded" not in result.stdout, unusable

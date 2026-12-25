@@ -14,7 +14,7 @@ jobs:
     permissions: { contents: read }
     uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@<40-hex-commit-sha>
     with:
-      identifier-script: scripts/check_estate_identifiers.py
+      check-identifiers: true
   dependencies:
     if: github.event_name == 'pull_request'
     permissions: { contents: read }
@@ -31,7 +31,21 @@ ignore inline suppression comments, use explicit rules outside the checkout
 and reject a root `.gitleaksignore` file. A checkout `.gitleaks.toml` cannot
 replace the pinned defaults.
 
-Omit `identifier-script` if the caller has no local checker. The Python
+`check-identifiers: true` runs the built-in identifier check. Its source is
+`scripts/check_estate_identifiers.py`, and the workflow holds a copy of it.
+The caller needs no copy, and a new pin brings new rules. The default is
+`false`. New rules can find old text, so read the result of a run before you
+require the check. The built-in check runs on the same three inputs as
+`identifier-script`. It also reads a tracked `.estate-identifiers` file, if
+there is one. Its lines can add rules and cannot remove built-in rules. An
+unusable line stops the run. A tracked file is public, so keep private names
+out of it: check those before the push, with a local file that Git ignores. On
+a pull request the file comes from the test merge, so the pull request can
+change it.
+
+Use `identifier-script` for extra rules of your own. With both inputs, your
+script runs first, and the built-in check runs after it passes. Omit it if
+the caller has no local checker. The Python
 script runs once without arguments, then with `--stdin` on unfiltered
 blobs and again on commit metadata, messages, paths and tag data. Use plain
 repository-relative paths without symlinks for both file inputs. The job
