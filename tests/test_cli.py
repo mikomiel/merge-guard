@@ -88,14 +88,17 @@ def test_review_without_apply_is_a_dry_run(monkeypatch, policy_file, capsys):
 
 
 def test_apply_outside_a_trusted_context_is_refused(monkeypatch, policy_file, capsys):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
     code = cli.main(["review", "--apply", "--policy", str(policy_file)])
     assert code == cli.EXIT_UNUSABLE
     out, err = capsys.readouterr()
     assert err == ("write_refused_outside_trusted_workflow\n"
+                   + "merge_guard_detail: check=repository_mismatch\n"
                    + next_line("write_refused_outside_trusted_workflow"))
     assert json.loads(out) == {"mode": "review", "apply": True, "result": None,
                                "error": "write_refused_outside_trusted_workflow",
+                               "check": "repository_mismatch",
                                **texts("write_refused_outside_trusted_workflow")}
 
 
