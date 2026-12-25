@@ -26,6 +26,13 @@ def test_a_named_rule_file_must_exist(tmp_path):
         assert "ESTATE_IDENTIFIERS" in result.stderr
 
 
+def test_a_rule_file_that_is_not_utf8_is_an_environment_failure(tmp_path):
+    (tmp_path / ".estate-identifiers").write_bytes("synthetic-one\n".encode("utf-16"))
+    result = check(tmp_path, "a synthetic-one b\n")
+    assert result.returncode == 2 and result.stdout == ""
+    assert result.stderr == ".estate-identifiers: not a readable UTF-8 file\n"
+
+
 def test_every_run_reports_the_number_of_private_rules(tmp_path):
     result = check(tmp_path)
     assert result.returncode == 0 and "0 private rule(s) loaded" in result.stdout

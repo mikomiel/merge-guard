@@ -258,8 +258,13 @@ jobs:
                       print("ESTATE_IDENTIFIERS does not name a readable file", file=sys.stderr)
                       raise SystemExit(2)
                   return []
+              try:
+                  lines = path.read_text(encoding="utf-8").splitlines()
+              except (OSError, UnicodeDecodeError) as exc:
+                  print(f"{path}: not a readable UTF-8 file", file=sys.stderr)
+                  raise SystemExit(2) from exc
               rules: list[tuple[str, re.Pattern[str]]] = []
-              for index, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+              for index, raw in enumerate(lines, 1):
                   line = raw.strip()
                   if not line or line.startswith("#"):
                       continue
