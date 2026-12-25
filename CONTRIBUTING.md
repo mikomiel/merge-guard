@@ -107,13 +107,12 @@ is `mikomiel/merge-guard`, branch `main`.
 1. If this is your first contribution, GitHub holds the workflows until the maintainer
    approves the run.
 2. The `review` status stays `pending`. That is normal.
-3. The maintainer's side starts a review of your exact commit. An AI reviewer app does
-   it, and the maintainer, or an agent session that works for the maintainer, reads the
-   change. An approval from a passer-by does not count.
+3. The maintainer's side starts a review of your exact commit. An AI reviewer app or
+   the maintainer reviews it. The maintainer, or an agent session that works for the
+   maintainer, reads the change. An approval from a passer-by does not count.
 4. A new commit needs a new CI run and a new review.
-5. A change to documents only (`README.md`, `CHANGELOG.md`, `docs/**`) is merged by the
-   gate itself. The maintainer merges every other change that comes from outside the
-   project.
+5. The maintainer merges a pull request from a fork, also when it changes only
+   documents (`README.md`, `CHANGELOG.md`, `docs/**`). The gate never merges it.
 
 You do not merge your own pull request. Only the maintainer merges a release. There is
 one maintainer, who works on this in spare time, so expect an answer in a few days.

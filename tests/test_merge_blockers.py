@@ -53,13 +53,14 @@ BREAK = {
     "review_status_not_success": lambda d: d["statuses"][0].update(state="pending"),
     "untrusted_review_status": lambda d: d["statuses"][0].update(creator=None),
     "additional_status_not_green": lambda d: d["statuses"][1].update(state="failure"),
+    "pull_request_from_fork": lambda d: d["pr"]["head"].update(repo=None),
     "sensitive_paths": lambda d: d["comparison"]["files"][0].update(filename="setup.py"),
     "pull_text_unusable": lambda d: d["pr"].update(title=""),
 }
 CHECKS = [code for code in BREAK if "check" in code or "status" in code]
 #: A blocked head names its checks before its mergeability.
 BLOCKED_ORDER = ["pull_not_ready", *CHECKS, "mergeability_not_clean", "changes_requested",
-                 "sensitive_paths", "pull_text_unusable"]
+                 "pull_request_from_fork", "sensitive_paths", "pull_text_unusable"]
 COMBINATIONS = list(chain.from_iterable(combinations(BREAK, n) for n in range(len(BREAK) + 1)))
 
 
@@ -135,6 +136,7 @@ def test_a_pull_request_out_of_scope_has_no_other_blocker():
     ("changes_requested", ["review_verdict"]),
     ("required_check_run_missing", ["review_verdict"] * 2 + ["latest_check_runs"]),
     ("additional_status_not_green", ["review_verdict"] * 2 + ["latest_check_runs"]),
+    ("pull_request_from_fork", ["review_verdict"] * 2 + ["latest_check_runs"]),
     ("sensitive_paths", ["review_verdict"] * 2 + ["latest_check_runs", "changed_paths"]),
 ])
 def test_the_decision_evaluates_no_rule_after_its_reason(monkeypatch, code, read):

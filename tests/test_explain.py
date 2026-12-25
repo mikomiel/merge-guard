@@ -60,7 +60,7 @@ def test_the_reason_is_the_one_that_merge_gives(fault, stale):
 
 def test_every_blocker_is_named_once_in_the_order_of_the_decision():
     fake = Open({1: ["src/x.py"], 2: ["docs/b.md"]}, stale=[1])
-    fake.change(1, head={"sha": sha(2)}, draft=True)
+    fake.change(1, head={"sha": sha(2), "repo": {"full_name": "o/r"}}, draft=True)
     fake.files[sha(2)], fake.stale = fake.files[sha(1)], {sha(2)}
     fake.reviews = lambda number: [review("CHANGES_REQUESTED", sha(2))]
     fake.check_runs = lambda head: []

@@ -544,3 +544,22 @@ def test_the_github_adapter_writes_and_confirms_a_comment():
         api.comment(7, "parked")
     with pytest.raises(ApiError, match="comment_write_refused"):
         github.GitHub(policy("github")).comment(7, "parked")
+
+
+OWN = {"full_name": "example/widgets"}
+
+
+@pytest.mark.parametrize(("extra", "repo", "name"), [
+    ({"flow": 0}, OWN, "example/widgets"),
+    ({"flow": 0}, {"full_name": "someone/widgets"}, "someone/widgets"),
+    ({"flow": 0}, None, None),
+    ({"flow": 1}, OWN, None),
+    ({"flow": False}, OWN, None),
+    ({}, OWN, None),
+], ids=["own", "fork", "deleted", "no head branch", "flow is no number", "no flow"])
+def test_a_pull_request_names_the_repository_of_its_head_branch(extra, repo, name):
+    api = adapter([{"request": {"method": "GET", "path": "/repos/example/widgets/pulls/7"},
+                    "response": {"status": 200,
+                                 "body": {"number": 7, "head": {"sha": HEAD, "repo": repo},
+                                          **extra}}}])
+    assert api.pull(7)["head"] == {"sha": HEAD, "repo": {"full_name": name}}

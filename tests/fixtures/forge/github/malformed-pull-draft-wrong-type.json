@@ -92,7 +92,10 @@
           "head": {
             "label": "example:docs-widget-limits",
             "ref": "docs-widget-limits",
-            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "repo": {
+              "full_name": "example/widgets"
+            }
           },
           "base": {
             "label": "example:main",

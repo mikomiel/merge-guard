@@ -143,6 +143,10 @@ Check, in this order:
 3. **The base branch.** Protection is `strict`, so a head whose base has moved is
    refused until the branch is updated; the automation re-reads the exact head
    before merging.
+4. **The repository of the head branch.** The gate never merges a pull request whose
+   head branch is outside the gated repository, such as one from a fork. It gives
+   `pull_request_from_fork`: a person reviews it and a person merges it. An approval
+   still turns the `review` status green.
 
 ## A workflow did not run after a merge
 

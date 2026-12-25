@@ -91,7 +91,10 @@
           "head": {
             "label": "example:docs-widget-limits",
             "ref": "docs-widget-limits",
-            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "repo": {
+              "full_name": "example/widgets"
+            }
           },
           "base": {
             "label": "example:main",
@@ -181,7 +184,10 @@
           "head": {
             "label": "example:docs-widget-limits",
             "ref": "docs-widget-limits",
-            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "repo": {
+              "full_name": "example/widgets"
+            }
           },
           "base": {
             "label": "example:main",
@@ -346,7 +352,10 @@
             }
           },
           "head": {
-            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "repo": {
+              "full_name": "example/widgets"
+            }
           },
           "user": {
             "login": "alice"
@@ -395,7 +404,10 @@
           "head": {
             "label": "example:docs-widget-limits",
             "ref": "docs-widget-limits",
-            "sha": "cccccccccccccccccccccccccccccccccccccccc"
+            "sha": "cccccccccccccccccccccccccccccccccccccccc",
+            "repo": {
+              "full_name": "example/widgets"
+            }
           },
           "base": {
             "label": "example:main",
