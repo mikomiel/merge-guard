@@ -91,8 +91,7 @@ def main() -> int:
     print("\nOffline demo: the real engine decides five recorded cases. Nothing is contacted, and")
     print("all the data is made up.")
     ended_as_expected = [show(number, *scene) for number, scene in enumerate(SCENES, 1)]
-    print("\nNext: README.md says what the gate checks.")
-    print("To install it on your repository, follow docs/setup.md.")
+    print("\nNext: README.md says what the gate checks and how to install it.")
     return 0 if all(ended_as_expected) else 1
 
 
