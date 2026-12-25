@@ -73,21 +73,36 @@ def _texts(item: dict[str, Any]) -> list[str]:
     return [f"   {label}: {text}" for label, text in texts if text]
 
 
+def _needs(items: list[dict[str, Any]]) -> str:
+    seen = dict.fromkeys(
+        part.strip()
+        for item in items
+        if item["needs"]
+        for part in item["needs"].split(",")
+        if part.strip()
+    )
+    return ", ".join(seen)
+
+
 def checkup(result: dict[str, Any]) -> str:
     """The result of ``doctor`` for a person."""
     passed = [item["check"] for item in result["checks"] if item["state"] == "ok"]
     counts = f"Problems: {result['problems']}. Not checked: {result['not_checked']}."
     lines = [f"{counts} OK: {', '.join(passed) or 'none'}."]
+    unread: dict[tuple[str, tuple[str, ...]], list[dict[str, Any]]] = {}
     for item in result["checks"]:
         if item["state"] == "problem":
             lines += ["", f"Problem in {item['check']}: {item['code']} ({', '.join(item['names'])})"]
             lines += _texts(item)
         elif item["state"] == "not_checked":
-            about = [f"HTTP {item['http_status']}"] if "http_status" in item else item.get("names")
-            lines += ["", f"Not checked, {item['check']}: {item['code']}"
-                          + (f" ({', '.join(about)})" if about else "")]
-            lines += [f"   Token needs: {item['needs']}"] if item["needs"] else []
-            lines += _texts(item)
+            about = (f"HTTP {item['http_status']}",) if "http_status" in item else tuple(item.get("names") or ())
+            unread.setdefault((item["code"], about), []).append(item)
+    for (code, about), items in unread.items():
+        checks = ", ".join(item["check"] for item in items)
+        lines += ["", f"Not checked, {checks}: {code}" + (f" ({', '.join(about)})" if about else "")]
+        needs = _needs(items)
+        lines += [f"   Token needs: {needs}"] if needs else []
+        lines += _texts(items[0])
     return "\n".join(lines)
 
 
