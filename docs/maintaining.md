@@ -63,8 +63,8 @@ An allowlist in that file decides which paths may land through the gate. `README
 `action.yml`, `requirements-dev.txt`, `pyproject.toml`, `merge_guard/` and
 `release-manifest.json` are outside it. A change outside the allowlist, such as one to
 the gate's own code or workflow or to the published closure, is merged after the review
-by the maintainer, or by an agent session to which the maintainer has delegated that
-task. A contributor does not merge their own pull request. Agent sessions work through the
+by the maintainer, or by an agent session that the maintainer told directly to do it. Only
+the maintainer merges a change from outside the project. A contributor does not merge their own pull request. Agent sessions work through the
 maintainer's GitHub account, so on GitHub the author and the person who merged are often
 the same account. The independent part is the review, which another identity gives.
 
