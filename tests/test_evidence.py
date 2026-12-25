@@ -750,4 +750,4 @@ def test_foreign_run_id_jobs_do_not_leak_into_pending_or_blocked_checks():
     own_pending = job(id=11, run_id=10, name="ci/full", status="queued",
                       conclusion=None, forge_status="blocked")
     res_blocked = judge(blocked_run, jobs(foreign_failed, own_pending))
-    assert res_blocked["reason_code"] == "CI_PROFILE_PENDING"
+    assert res_blocked["reason_code"] == "CI_RUN_QUEUED"
