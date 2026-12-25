@@ -11,6 +11,11 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+if sys.version_info < (3, 11):
+    running = f"{sys.version_info[0]}.{sys.version_info[1]}.{sys.version_info[2]}"
+    sys.stderr.write(f"merge-guard requires Python 3.11 or later (running {running}).\n")
+    raise SystemExit(2)
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from merge_guard.cli import main
