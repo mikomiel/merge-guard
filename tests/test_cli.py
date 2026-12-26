@@ -274,3 +274,26 @@ def test_the_action_combinations_reach_the_trusted_context_check(monkeypatch, po
     code = cli.main(["status", "--apply", "--policy", str(policy_file)])
     assert code == cli.EXIT_UNUSABLE
     assert "status_is_read_only" in capsys.readouterr().err
+
+
+def test_help_describes_every_mode():
+    text = cli.parser().format_help()
+    assert "``" not in text
+    for mode in cli.MODES:
+        assert mode + ": " in text
+    assert "docs/cli.md" in text
+    assert ".github/merge-guard.toml" in text
+
+
+@pytest.mark.parametrize(
+    ("argv", "flag", "other"),
+    [(["status", "--pr", "7"], "--pr", "--text"), (["status", "--text"], "--text", "--pr")],
+)
+def test_a_wrong_flag_names_only_that_flag(argv, flag, other, capsys):
+    with pytest.raises(SystemExit) as caught:
+        cli.main(argv)
+    assert caught.value.code == 2
+    err = capsys.readouterr().err
+    assert flag in err
+    assert other not in err
+

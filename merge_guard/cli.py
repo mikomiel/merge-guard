@@ -46,9 +46,42 @@ EXIT_UNUSABLE = 2
 
 
 def parser() -> argparse.ArgumentParser:
-    result = argparse.ArgumentParser(prog="merge-guard", description=__doc__)
-    result.add_argument("mode", choices=MODES)
-    result.add_argument("--policy", default=".github/merge-guard.toml")
+    result = argparse.ArgumentParser(
+        prog="merge-guard",
+        description=(
+            "Check whether a pull request may merge under the policy in your "
+            "repository. It can publish the review status, merge one eligible "
+            "pull request, or explain why one is blocked. Only review and merge "
+            "write, and only with --apply from the trusted workflow."
+        ),
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    result.add_argument(
+        "mode",
+        choices=MODES,
+        help=(
+            "what to do:\n"
+            "  status: show the verdict for the current heads; writes nothing\n"
+            "  review: publish the gate status for the current heads; "
+            "writes with --apply\n"
+            "  merge: merge at most one eligible pull request, oldest first; "
+            "writes with --apply\n"
+            "  batch: show which open pull requests could land together; "
+            "writes nothing\n"
+            "  explain: say whether the gate would merge one pull request "
+            "and name its blockers; writes nothing\n"
+            "  doctor: compare the repository settings with what the gate "
+            "needs; writes nothing"
+        ),
+    )
+    result.add_argument(
+        "--policy",
+        default=".github/merge-guard.toml",
+        help=(
+            "policy file with the repository, reviewer, required checks "
+            "and path rules (default: %(default)s); see docs/cli.md"
+        ),
+    )
     result.add_argument("--forge", choices=mg.FORGES,
                         help="the forge, when the policy file does not name it")
     result.add_argument("--apply", action="store_true",
@@ -163,8 +196,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.mode == "explain":
         if args.pr is None or args.pr < 1:
             known.error("explain needs --pr with the number of a pull request")
-    elif args.pr is not None or (args.text and args.mode != "doctor"):
-        known.error("--pr belongs to explain, and --text to explain and doctor")
+    elif args.pr is not None:
+        known.error("--pr belongs to explain")
+    elif args.text and args.mode != "doctor":
+        known.error("--text belongs to explain and doctor")
     try:
         policy = read_policy(args.policy)
     except UnicodeDecodeError:
