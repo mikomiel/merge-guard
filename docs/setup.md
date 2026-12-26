@@ -151,7 +151,8 @@ To undo this step, or when the gate itself is broken, see
 ## 5. Open a test pull request
 
 1. With an account that is not the reviewer, open a pull request that changes only
-   `README.md`.
+   `README.md`. Its branch must be in this repository: the gate never merges a pull
+   request from a fork.
 2. `review` is `pending` with `current_head_approval_required`, and GitHub blocks
    the merge.
 3. The reviewer approves. `review` turns green, and after green CI the merge run

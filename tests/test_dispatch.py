@@ -80,6 +80,12 @@ def test_a_request_does_not_merge_an_approval_from_before_the_base_change(job):
     assert (decision["reason"], job.merged) == ("approval_before_base_change", [])
 
 
+def test_a_request_does_not_merge_a_pull_request_from_a_fork(job):
+    job.prs[1]["head"]["repo"] = {"full_name": "someone/r"}
+    [decision] = run(job)
+    assert (decision["eligible"], decision["reason"], job.merged) == (False, "pull_request_from_fork", [])
+
+
 def test_first_delivery_only_merges_requested_head(job):
     read = job.pull
     def target_only(number):

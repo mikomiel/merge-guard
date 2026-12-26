@@ -4,10 +4,10 @@ merge-guard is a gate that runs before a merge on GitHub. It merges a pull reque
 when the approval and green CI are for its head, the latest commit of the pull request.
 It is for repositories where AI agents or people open many pull requests.
 
-The branch must also be up to date, and every changed path must be on your allowlist. A
-person merges the rest. The gate publishes a commit status with the name `review` for each
-head, and branch protection requires it. Missing evidence is a refusal, and each refusal
-has a stable code.
+The branch must also be up to date and be in your repository, not in a fork, and every
+changed path must be on your allowlist. A person merges the rest. The gate publishes a
+commit status with the name `review` for each head, and branch protection requires it.
+Missing evidence is a refusal, and each refusal has a stable code.
 
 ## An example
 
@@ -115,7 +115,8 @@ your repository.
   [CI evidence](docs/ci-evidence.md), [commit proofs](docs/git-proof.md),
   [merge executors](docs/executor-operations.md),
   [reusable workflows](docs/reusable-workflows.md),
-  [release actions](docs/release-actions.md).
+  [release actions](docs/release-actions.md), with
+  [Go checks and builds](docs/release-actions.md#go-programs).
 - Contribute: [CONTRIBUTING.md](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md),
   [maintaining and releases](docs/maintaining.md), [direction](docs/direction.md).
 

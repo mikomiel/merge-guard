@@ -459,8 +459,9 @@ def write(root: Path, paths: list[str] | None = None) -> list[str]:
     )
     temporary = Path(temporary_name)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(_dump(updated))
+        # Bytes, so that Windows does not turn each line ending into CRLF.
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(_dump(updated).encode("utf-8"))
         os.chmod(temporary, mode)
         os.replace(temporary, root / MANIFEST_NAME)
     finally:

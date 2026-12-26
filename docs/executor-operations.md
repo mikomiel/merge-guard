@@ -1,8 +1,9 @@
 # Operations of the merge executor
 
 `merge_guard/operations.py` defines how a merge executor reaches the gate that does the
-work. It is a library. No command uses it yet, the interface can still change, and later
-releases can add members.
+work. It is a library. No command uses an adapter yet: the queue commands only read a stored
+answer with its `read_answer`. The interface can still change, and later releases can add
+members.
 
 You write an adapter with the members of `GateOperations` and wrap it in
 `CheckedOperations`. The wrapper checks the input, passes the arguments on in the same
@@ -12,8 +13,8 @@ order, and checks the answer. It does not check the authority to write: the adap
 
 | Operation | It must | Result keys beside `ok` and `code` |
 | --- | --- | --- |
-| `candidates(repository)` | List the pull requests to consider | `pull_requests` |
-| `inspect(repository, pull_request)` | Read one pull request. After a write the read must be fresh | `pr_state`, `head_sha`, `base_sha` |
+| `candidates(repository)` | List the pull requests to consider | `pull_requests`, and the keys of [the queue order](queue-order.md#the-listing) |
+| `inspect(repository, pull_request)` | Read one pull request. After a write the read must be fresh | `pr_state`, `head_sha`, `base_sha`, and the [CI evidence keys](queue-evidence.md#the-answer) |
 | `consent_preserved(repository, pull_request, consented_head, expected_head, expected_base)` | Say whether the consent for `consented_head` still covers this head and base. It returns a `bool`, and only `True` counts | None |
 | `merge(repository, pull_request, expected_head, expected_base)` | Merge only at this head and base, or refuse | None defined |
 | `refresh(repository, pull_request, expected_head, expected_base)` | Update the branch only from this head and base, or refuse | On success, `head_sha` |

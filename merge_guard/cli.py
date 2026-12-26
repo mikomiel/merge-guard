@@ -26,6 +26,7 @@ from .engine import (
     run_merge,
     run_review,
     trusted_context,
+    trusted_context_problem,
 )
 from .forgejo import Forgejo
 from .github import GitHub
@@ -64,7 +65,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def read_policy(path: str) -> mg.Policy:
-    data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    data = tomllib.loads(Path(path).read_text(encoding="utf-8-sig"))
     return mg.load_policy(data)
 
 
@@ -111,6 +112,20 @@ def _printable(name: str) -> str:
     return "".join(char if char.isprintable() else ascii(char)[1:-1] for char in name)
 
 
+def _encodable(text: str, stream: Any) -> str:
+    """Escape characters that *stream*'s encoding cannot represent."""
+    encoding = getattr(stream, "encoding", None)
+    if not encoding:
+        return text
+    try:
+        text.encode(encoding)
+    except LookupError:
+        return text
+    except UnicodeEncodeError:
+        return text.encode(encoding, errors="backslashreplace").decode(encoding)
+    return text
+
+
 def explanation(result: dict[str, Any], error: str | None) -> str:
     """The result of ``explain`` for a person."""
     head = f" at {result['head'][:12]}" if result["head"] else ""
@@ -134,8 +149,9 @@ def main(argv: list[str] | None = None) -> int:
 
     def envelope(result: Any, **extra: Any) -> str:
         if args.text:
-            return (checkup(result) if args.mode == "doctor"
+            text = (checkup(result) if args.mode == "doctor"
                     else explanation(result, extra.get("error")))
+            return _encodable(text, sys.stdout)
         return json.dumps({"mode": args.mode, "apply": args.apply, "result": result, **extra},
                           sort_keys=True)
 
@@ -186,7 +202,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.mode == "doctor" and policy.forge != "github":
         return refuse("doctor_forge_unsupported")
     if args.apply and not trusted_context(policy, args.mode):
-        return refuse("write_refused_outside_trusted_workflow", prefix="")
+        return refuse("write_refused_outside_trusted_workflow", prefix="",
+                      check=trusted_context_problem(policy, args.mode))
     try:
         api = (GitHub(policy, apply=args.apply) if policy.forge == "github"
                else Forgejo.from_environment(policy, apply=args.apply))

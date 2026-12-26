@@ -3,20 +3,46 @@
 :class:`GateOperations` is what an adapter offers. :class:`CheckedOperations` wraps
 one adapter, checks what goes into it and what comes back, and adds nothing else.
 It reads no forge and does not check the authority to write: the adapter does.
-``docs/executor-operations.md`` has the contract. No command uses this module yet.
+``docs/executor-operations.md`` has the contract. No command uses an adapter yet. The
+queue commands read a stored answer with :func:`read_answer`.
 """
 
 from __future__ import annotations
 
+import json
 import re
+import sys
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any, Protocol
 
 from .policy import Unusable, valid_sha
 
 Record = Mapping[str, Any]
+#: The largest stored answer that a command reads.
+MAX_ANSWER_BYTES = 4 * 1024 * 1024
 
 _REPOSITORY = re.compile(r"[a-z0-9]+(?:(?:-+|[.])[a-z0-9]+)*")
+
+
+class AnswerUnusable(Exception):
+    """A file holds no answer of a successful operation. The command names its own code."""
+
+
+def read_answer(source: str) -> dict[str, Any]:
+    """The answer of a successful operation in the file ``source``. ``-`` is standard input."""
+    try:
+        if source == "-":
+            data = sys.stdin.buffer.read(MAX_ANSWER_BYTES + 1)
+        else:
+            with Path(source).open("rb") as handle:
+                data = handle.read(MAX_ANSWER_BYTES + 1)
+        answer = json.loads(data.decode("utf-8")) if len(data) <= MAX_ANSWER_BYTES else None
+    except (OSError, ValueError, RecursionError) as exc:  # RecursionError: nested too deeply
+        raise AnswerUnusable from exc
+    if not isinstance(answer, dict) or answer.get("ok") is not True:
+        raise AnswerUnusable
+    return answer
 
 
 class GateOperations(Protocol):

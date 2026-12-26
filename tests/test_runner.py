@@ -36,7 +36,7 @@ def pull(number=1, head=HEAD, mergeable=True, draft=False, state="open", body=No
     return {"number": number, "state": state, "draft": draft, "mergeable": mergeable,
             "mergeable_state": "clean" if mergeable else "dirty", "changed_files": 1,
             "base": {"ref": "main", "sha": BASE, "repo": {"full_name": "o/r"}},
-            "head": {"sha": head}, "title": TITLE, "body": body, "user": {"login": "author"}}
+            "head": {"sha": head, "repo": {"full_name": "o/r"}}, "title": TITLE, "body": body, "user": {"login": "author"}}
 
 
 def check():
@@ -431,6 +431,20 @@ def trusted(monkeypatch, mode, workflow, event="schedule", **changed):
     return runner.trusted_context(policy(), mode)
 
 
+@pytest.mark.parametrize(("env_override", "expected"), [
+    ({}, None),
+    ({"GITHUB_ACTIONS": "false"}, "not_github_actions"),
+    ({"GITHUB_REPOSITORY": "other/repo"}, "repository_mismatch"),
+    ({"GITHUB_EVENT_NAME": "workflow_dispatch"}, "event_not_allowed"),
+    ({"GITHUB_REF": "refs/heads/feature"}, "ref_mismatch"),
+    ({"GITHUB_REF_PROTECTED": "false"}, "ref_not_protected"),
+    ({"GITHUB_WORKFLOW_REF": "o/r/.github/workflows/wrong.yml@refs/heads/main"}, "workflow_ref_mismatch"),
+])
+def test_trusted_context_problem_reports_first_failing_check(monkeypatch, env_override, expected):
+    assert trusted(monkeypatch, "review", "merge-guard-review.yml", **env_override) is (expected is None)
+    assert runner.trusted_context_problem(policy(), "review") == expected
+
+
 @pytest.mark.parametrize("mode", ["review", "merge"])
 def test_a_write_needs_the_workflow_file_and_an_event_of_its_mode(monkeypatch, mode):
     events = {*WRITE_EVENTS["review"], "pull_request", "push", "workflow_dispatch",
@@ -452,3 +466,24 @@ def test_one_wrong_variable_refuses_a_write(monkeypatch, mode, name, value):
     workflow = WRITE_WORKFLOWS[mode]
     assert trusted(monkeypatch, mode, workflow)
     assert not trusted(monkeypatch, mode, workflow, **{name: value.format(workflow)})
+
+
+def fork(number=1, head=HEAD):
+    data = pull(number, head)
+    data["head"]["repo"] = {"full_name": "someone/r"}
+    return data
+
+
+@pytest.mark.parametrize("apply", [True, False], ids=["applied", "dry run"])
+def test_an_approved_documents_only_pull_request_from_a_fork_is_not_merged(apply):
+    fake = Fake(prs=[fork()])
+    assert runner.run_merge(fake, policy(), apply=apply) == [
+        {"number": 1, "head": HEAD, "eligible": False, "merged": False,
+         "reason": "pull_request_from_fork"}]
+    assert fake.merged == []
+
+
+def test_an_approval_still_makes_the_review_status_of_a_fork_a_success():
+    fake = Fake(prs=[fork()])
+    runner.run_review(fake, policy(), apply=True, event_head=None)
+    assert fake.published == [(HEAD, "success", "approved_at_head")]

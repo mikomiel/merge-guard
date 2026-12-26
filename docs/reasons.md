@@ -4,6 +4,7 @@ Every code with which merge-guard says no, its cause and your next action. Searc
 this page for the code. A test fails when the source has a code that no row names.
 [The output](cli.md#output) describes the JSON of a run and its fields, for
 example `merge_error` and `merge_unproven`.
+The `AUTOMERGE_` codes of the queue state are in [queue-state.md](queue-state.md#error-codes).
 
 ## Where a code appears
 
@@ -66,6 +67,7 @@ A status `success` is not in this table.
 | `untrusted_review_status` | Decision | The newest gate status was not written by GitHub Actions, or on Forgejo by the account of the token | Run the review workflow again. Find out what else writes that status |
 | `additional_status_not_green` | Decision | Another commit status is not `success` | Wait for that system, or fix the failure |
 | `configured_reviewer_required_for_automerge` | Decision | Only a maintainer approved. An unattended merge needs the configured reviewer | Request that reviewer's approval, or a person merges |
+| `pull_request_from_fork` | Decision | The head branch is not in the gated repository, for example in a fork. A deleted fork, or an answer that does not name the repository, counts too | A person reviews and merges. This is the rule, not a fault |
 | `sensitive_paths` | Decision | A changed path, old or new, is not in `[paths].ordinary` | A person reviews and merges. This is the rule, not a fault |
 | `pull_text_unusable` | Decision | The forge gave no title, or a description that is not text, so the gate cannot write the text of the [squash commit](cli.md#the-squash-commit) or the [merge commit](cli.md#the-merge-commit) | Run again. If it repeats, correct the title, or a person merges |
 | `head_is_behind_base` | Decision | The head does not contain the base commit | Update the branch from the base branch |
@@ -233,14 +235,19 @@ command finds a shared head and a cut-off file list earlier and reports them as
 
 ## Merge executor operations
 
-`merge_guard/operations.py` gives these as an error to its caller. No command uses it yet.
-See [the operations](executor-operations.md).
+The wrapper in `merge_guard/operations.py` gives the `operations_` codes as an error to its
+caller, and no command uses the wrapper yet. See [the operations](executor-operations.md).
+The command of [the queue order](queue-order.md) gives `queue_listing_unusable`, and the
+commands of [the queue evidence](queue-evidence.md) and [the parks](queue-parks.md#the-command)
+give `queue_inspection_unusable`.
 
 | Code | Cause | Next action |
 | --- | --- | --- |
 | `operations_incomplete` | The adapter lacks a member, or the member cannot be called. No member was called. The detail names them | Add the members to the adapter |
 | `operations_input_unusable` | A repository key, pull request number, SHA argument, switch or description list is malformed. The adapter was not called. The detail names the argument | Correct the argument |
 | `operations_answer_unusable` | The answer of the adapter has no usable `ok` or `code`. The outcome is unknown. The detail names the operation | Read the pull request again before a second write, then correct the adapter |
+| `queue_listing_unusable` | The listing cannot be read, is above 4 MiB, is not a JSON object with `ok` true or has a pull request number that is no positive integer | Get a new listing. Check the adapter |
+| `queue_inspection_unusable` | The file given as `--inspected` cannot be read, is above 4 MiB, is not a JSON object with `ok` of `true`, or has a list or an object in a key that is looked up in a set of texts, for example `blocking_reason` or `ci_run_conclusion`. Other wrong values are compared as they are and are not refused | Give the unchanged answer of a successful `inspect` |
 
 ## Release actions
 
@@ -265,3 +272,22 @@ draft, except for `not_immutable`. See [release actions](release-actions.md).
 | `not_immutable` | The release is public but can still change | Turn on immutable releases before the next release |
 | `release_python_refused` | The build did not give one wheel and one sdist | Correct the package build |
 | `release_image_refused` | The image could not be checked or tagged. The line says why | Follow that line, then run the failed jobs again |
+
+## Go actions
+
+The line starts with `release_go_refused:` or `go_check_refused:`. Nothing is published:
+correct the cause and run the job again. See [Go programs](release-actions.md#go-programs).
+
+| Code | Cause | Next action |
+| --- | --- | --- |
+| `go_missing` | `go` is not on `PATH` | Run `actions/setup-go` before the action |
+| `version_invalid`, `packages_invalid`, `targets_invalid`, `version_variable_invalid`, `duration_invalid`, `fuzz_invalid` | An input does not have its form | Correct the input |
+| `working_directory_missing` | `working-directory` is not a directory | Correct the input |
+| `output_inside_checkout`, `output_exists` | `output` is in the checkout, or holds a result already | Name an empty directory outside the checkout |
+| `command_failed`, `check_failed` | A command failed. Its output is above the line | Fix what it reports |
+| `package_invalid` | A package is not a main package, two have the same name, or one is named `licenses` | Correct `packages` |
+| `version_unproven` | The program does not record the version of an unmodified checkout | Fetch the tags, keep the checkout clean, or name a `version-variable` |
+| `version_variable_unknown` | The linker did not set the variable | Name a string variable that the program uses |
+| `license_missing` | A module or the repository has no `LICENSE` or `COPYING` file | Add the file, or remove the dependency |
+| `unformatted` | `gofmt` would change the named files | Run `gofmt -w` on them |
+| `fuzz_missing` | The package has no fuzz test with that name | Correct `fuzz` |
