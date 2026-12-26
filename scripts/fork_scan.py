@@ -3,7 +3,7 @@
 `.github/workflows/fork-scan.yml` runs the subcommands; `docs/trusted-relay.md`
 describes them. Nothing here runs, imports or checks out a file of a pull request.
 
-Exit status: 0, or 2 for a read or a write that did not complete.
+Exit status: 0, 1 for a finding, or 2 for a scan or a read that did not complete.
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ import json
 import os
 import re
 import subprocess
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +22,7 @@ CONTEXT = "fork scan"
 MAX_TARGETS = 5
 MAX_PAGES = 10
 MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+LEAKS = 42
 SHA = re.compile(r"[0-9a-f]{40}")
 DESCRIPTIONS = {
     "success": "No findings in this commit",
@@ -167,6 +170,103 @@ def fetch(number: int, head: str, base: str, source: str, repo: Path) -> int:
     return 0
 
 
+def objects(repo: Path, ids: list[str]) -> Iterator[tuple[bytes, bytes]]:
+    """The type and the bytes of each object, in order."""
+    with tempfile.TemporaryFile() as wanted:
+        wanted.write("".join(f"{oid}\n" for oid in ids).encode())
+        wanted.seek(0)
+        with subprocess.Popen(["git", "-C", str(repo), "cat-file", "--batch"], stdin=wanted,
+                              stdout=subprocess.PIPE, env=git_env()) as process:
+            assert process.stdout is not None
+            for oid in ids:
+                header = process.stdout.readline().split()
+                if len(header) != 3 or header[0].decode() != oid:
+                    raise ScanError("unreadable Git object")
+                size = int(header[2])
+                data = process.stdout.read(size + 1)
+                if len(data) != size + 1:
+                    raise ScanError("incomplete Git object")
+                yield header[1], data[:-1]
+
+
+def secrets(repo: Path, base: str, head: str, gitleaks: str) -> int:
+    """Gitleaks over the new commits, then over the new blobs, messages and names.
+
+    docs/reusable-workflows.md describes the same two scans. The second one also reads
+    what Git calls binary, and paths that the built-in rules leave out.
+    """
+    new = f"{base}..{head}"
+    if not git(repo, "rev-list", new):
+        raise ScanError("the pull request has no new commit")
+    with tempfile.TemporaryDirectory() as name:
+        work = Path(name)
+        (work / "empty").mkdir()
+        (work / "rules.toml").write_text("[extend]\nuseDefault = true\n", encoding="utf-8")
+        places = write_stream(repo, new, work / "stream")
+        command = [str(Path(gitleaks).resolve()), "--redact", "--no-banner", "--no-color",
+                   "--ignore-gitleaks-allow", "--gitleaks-ignore-path", str(work / "empty"),
+                   "--config", str(work / "rules.toml"), "--exit-code", str(LEAKS),
+                   "--report-format", "json", "--report-path", str(work / "report.json")]
+        found = 0
+        for scan in (["git", f"--log-opts=--text --diff-merges=separate {new}",
+                      str(repo.resolve())], ["stdin"]):
+            with (work / "stream").open("rb") as stream:
+                done = subprocess.run([*command, *scan], cwd=work / "empty", env=git_env(),
+                                      stdin=stream, stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT, check=False)
+            if done.returncode not in (0, LEAKS) or b" ERR " in done.stdout:
+                show(done.stdout.decode(errors="replace"))
+                raise ScanError("Gitleaks did not complete")
+            leaks = json.loads((work / "report.json").read_bytes()) or []
+            if bool(leaks) != (done.returncode == LEAKS):
+                raise ScanError("Gitleaks gave a result without a report")
+            for leak in leaks:
+                line = leak["StartLine"]
+                place = (f"{leak['File']}:{line} in commit {leak['Commit']}" if scan[0] == "git"
+                         else [label for start, label in places if start <= line][-1])
+                show(f"possible secret ({leak['RuleID']}): {place}")
+            found += len(leaks)
+    show(f"{found} possible secret(s)")
+    return 1 if found else 0
+
+
+def write_stream(repo: Path, new: str, path: Path) -> list[tuple[int, str]]:
+    """What the new commits add, as one text. Returns the first line of each part.
+
+    The start is fixed text, longer than one Gitleaks read: it decides the file type
+    from that. The second copy has no NUL bytes and has a blank line after each line.
+    """
+    rows = [row.partition(b" ") for row in
+            git(repo, "rev-list", "--objects", new).splitlines()]
+    names = {oid.decode(): os.fsdecode(name) for oid, _, name in rows}
+    metadata = git(repo, "-c", "core.quotePath=false", "log", "--name-only", "--no-renames",
+                   "--diff-merges=separate", "--format=%an %ae %cn %ce%n%B", new)
+    places = [(0, "stream")]
+    with path.open("wb") as stream:
+        line = 1
+
+        def write(label: str, data: bytes) -> None:
+            nonlocal line
+            places.append((line, label))
+            stream.write(data)
+            line += data.count(b"\n")
+
+        def both() -> Iterator[tuple[str, bytes]]:
+            for name, (kind, data) in zip(names.values(), objects(repo, list(names)),
+                                          strict=True):
+                if kind == b"blob":
+                    yield name, data + b"\n"
+            yield "a commit message, author or file name", metadata + b"\n"
+
+        write("stream", b"text" * 25000 + b"\n\n")
+        for label, data in both():
+            write(label, data)
+        write("stream", b"\n\n")
+        for label, data in both():
+            write(label, data.replace(b"\0", b"").replace(b"\n", b"\n\n"))
+    return places
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Scan pull requests from forks as data.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -177,6 +277,10 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("head", "base", "source"):
         command.add_argument(name)
     command.add_argument("repo", type=Path)
+    command = commands.add_parser("secrets")
+    command.add_argument("repo", type=Path)
+    for name in ("base", "head", "gitleaks"):
+        command.add_argument(name)
     options = vars(parser.parse_args(argv))
     try:
         return globals()[options.pop("command")](**options)
