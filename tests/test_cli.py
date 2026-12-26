@@ -206,6 +206,23 @@ def test_an_unreadable_policy_encoding_is_refused(tmp_path, capsys):
     assert "policy_not_utf8" in capsys.readouterr().err
 
 
+def test_entrypoint_exits_2_with_clear_message_before_python_3_11():
+    import subprocess
+    import sys
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "merge_guard.py"
+    code = (
+        "import runpy, sys; "
+        "sys.version_info = (3, 10, 0, 'final', 0); "
+        f"runpy.run_path({str(script)!r}, run_name='__main__')"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert proc.returncode == 2
+    assert "3.11" in proc.stderr
+    assert "3.10.0" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
 def test_a_negative_review_verdict_still_exits_zero(monkeypatch, policy_file, capsys):
     head = "a" * 40
     monkeypatch.setattr(cli, "GitHub", Recorded().factory)
