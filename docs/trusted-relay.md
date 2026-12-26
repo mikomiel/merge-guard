@@ -134,7 +134,8 @@ snapshot. The status records what the gate saw, for the head it saw it on.
 
 GitHub holds the CI of a first-time contributor until a maintainer approves the
 run. `.github/workflows/fork-scan.yml` scans such a pull request before that, as
-data, and writes the `fork scan` status on its head. It runs in this repository only.
+data, and writes the `fork scan` status on its head. Another repository
+can [call it](reusable-workflows.md#fork-scan).
 
 1. `find` lists the open pull requests from forks whose head has no result yet.
    One run takes the five oldest.
@@ -152,8 +153,11 @@ data, and writes the `fork scan` status on its head. It runs in this repository 
 | `error` | The job was cancelled or is missing |
 
 A CodeQL result is strong when its level is `error` or its security severity is 7.0 or
-more, in a file that the pull request changes. The run lists the weaker ones in these
-files. A possible secret, and each finding that fails dependency review, is strong.
+more, and it touches a line that the pull request changes: with its place, or with a step
+of the data flow that CodeQL shows. The run lists the weaker ones that touch such a line,
+and counts the others. A change that makes old code unsafe without touching its data flow
+is only in that count. A possible secret, and each finding that fails dependency review, is
+strong.
 
 The run also lists the changed Python and JavaScript files that CodeQL did not read
 completely: for example with a syntax error, or JavaScript over 10 MB or in a directory

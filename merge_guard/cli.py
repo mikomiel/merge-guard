@@ -26,6 +26,7 @@ from .engine import (
     run_merge,
     run_review,
     trusted_context,
+    trusted_context_problem,
 )
 from .forgejo import Forgejo
 from .github import GitHub
@@ -186,7 +187,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.mode == "doctor" and policy.forge != "github":
         return refuse("doctor_forge_unsupported")
     if args.apply and not trusted_context(policy, args.mode):
-        return refuse("write_refused_outside_trusted_workflow", prefix="")
+        return refuse("write_refused_outside_trusted_workflow", prefix="",
+                      check=trusted_context_problem(policy, args.mode))
     try:
         api = (GitHub(policy, apply=args.apply) if policy.forge == "github"
                else Forgejo.from_environment(policy, apply=args.apply))

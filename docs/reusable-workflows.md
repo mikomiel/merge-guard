@@ -1,5 +1,8 @@
 # Reusable checks for public repositories
 
+This page starts with the two checks of a pull request. The [fork scan](#fork-scan)
+has a section of its own.
+
 Pin both workflows to a reviewed 40-character commit SHA. Give each caller
 only `contents: read`. Never pass secrets. The scanner accepts `pull_request`
 and `push` events only. On a pull request it checks out GitHub's test merge
@@ -88,3 +91,25 @@ Before migrating required checks, inspect an actual run for the job names
 including any caller prefix. Confirm that branch protection and the gate
 both require successful checks at the intended head. Keep existing checks
 in place until coverage and names are verified.
+
+## Fork scan
+
+GitHub can hold the CI of an outside contributor until you approve it. The fork scan
+reads such a pull request before that, as data, and writes the `fork scan` status on
+its head: new commits for secrets, dependency changes, and CodeQL for workflow files,
+Python and JavaScript. It runs nothing of the pull request. Go and other languages
+stay with your own CI. [How it works](trusted-relay.md#fork-scan).
+
+1. Copy [`examples/fork-scan.yml`](../examples/fork-scan.yml) to
+   `.github/workflows/fork-scan.yml` and pin a release that has this section.
+2. Under `workflow_run`, name a workflow that runs on your pull requests.
+3. Merge it: these events use only the file on the default branch. Then start it by hand
+   with the number of an open pull request from a fork.
+
+- The four permissions of the example are necessary. Pass no secret.
+- Add no `concurrency` to the caller. The called workflow has its own group.
+- The scripts come from the commit that you pin, not from your repository.
+- The status is information. Do not add it to `required_checks`: pull requests from your
+  own branches never get it.
+- It needs GitHub.com. GitHub Enterprise Server does not give a called workflow its own
+  commit.

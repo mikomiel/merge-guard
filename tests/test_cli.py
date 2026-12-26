@@ -88,14 +88,17 @@ def test_review_without_apply_is_a_dry_run(monkeypatch, policy_file, capsys):
 
 
 def test_apply_outside_a_trusted_context_is_refused(monkeypatch, policy_file, capsys):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
     code = cli.main(["review", "--apply", "--policy", str(policy_file)])
     assert code == cli.EXIT_UNUSABLE
     out, err = capsys.readouterr()
     assert err == ("write_refused_outside_trusted_workflow\n"
+                   + "merge_guard_detail: check=repository_mismatch\n"
                    + next_line("write_refused_outside_trusted_workflow"))
     assert json.loads(out) == {"mode": "review", "apply": True, "result": None,
                                "error": "write_refused_outside_trusted_workflow",
+                               "check": "repository_mismatch",
                                **texts("write_refused_outside_trusted_workflow")}
 
 
@@ -162,6 +165,18 @@ def test_a_refusal_without_the_table_keeps_its_line_and_has_no_next_action(
     assert err == "merge_guard_refused: status_is_read_only\n"
     assert json.loads(out) == {"mode": "status", "apply": True, "result": None,
                                "error": "status_is_read_only", "cause": None, "next_action": None}
+
+
+def test_apply_outside_trusted_context_reports_check_detail(monkeypatch, policy_file, capsys):
+    monkeypatch.setenv("GITHUB_ACTIONS", "false")
+    code = cli.main(["review", "--apply", "--policy", str(policy_file)])
+    out, err = capsys.readouterr()
+    assert code == cli.EXIT_UNUSABLE
+    assert err.startswith("write_refused_outside_trusted_workflow\n")
+    assert "merge_guard_detail: check=not_github_actions\n" in err
+    payload = json.loads(out)
+    assert payload["error"] == "write_refused_outside_trusted_workflow"
+    assert payload["check"] == "not_github_actions"
 
 
 @pytest.mark.parametrize("argv", [[], ["nosuch"], ["status", "--text"], ["explain"]])

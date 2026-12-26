@@ -103,9 +103,10 @@ def test_find_refuses_a_list_that_it_cannot_read_completely(forge, monkeypatch, 
         forge.targets()
 
 
-def test_publish_maps_each_conclusion_and_a_missing_job(forge):
+@pytest.mark.parametrize("caller", ["", "fork scan / "])
+def test_publish_maps_each_conclusion_and_a_missing_job(forge, caller):
     conclusions = {1: "success", 2: "failure", 3: "cancelled", 4: None, 6: "success", 7: "failure"}
-    jobs = [{"name": name.format(number), "conclusion": value}
+    jobs = [{"name": caller + name.format(number), "conclusion": value}
             for number, value in conclusions.items()
             for name in ("scan #{}", "codeql #{} actions", "codeql #{} python",
                          "codeql #{} javascript")]
@@ -135,7 +136,7 @@ class Pull:
         self.source.mkdir()
         self.sarif.mkdir()
         self.git("init", "--quiet", "--initial-branch=main")
-        (self.source / "old.py").write_text("old = 1\n")
+        (self.source / "old.py").write_text("".join(f"old = {n}\n" for n in range(20)))
         self.base = self.commit("base")
 
     def git(self, *args):
@@ -291,11 +292,11 @@ def test_secret_scan_is_an_error_without_a_commit_or_a_working_tool(change, gitl
     assert change.scan("secrets", gitleaks) == 2
 
 
-def sarif(path, severity, level=None, default="warning"):
+def sarif(path, severity, level=None, default="warning", line=4, **more):
     properties = {} if severity is None else {"security-severity": severity}
     rule = {"id": "r", "properties": properties, "defaultConfiguration": {"level": default}}
     result = {"ruleId": "r", "locations": [{"physicalLocation": {
-        "artifactLocation": {"uri": path}, "region": {"startLine": 4}}}]}
+        "artifactLocation": {"uri": path}, "region": {"startLine": line}}}], **more}
     if level:
         result["level"] = level
     return {"runs": [{"tool": {"driver": {}, "extensions": [{"rules": [rule]}]},
@@ -315,8 +316,8 @@ def sarif(path, severity, level=None, default="warning"):
     (None, 2),
 ])
 def test_findings_need_a_strong_result_in_a_changed_file(change, report, code, capsys):
-    (change.source / "new file.py").write_text("new = 1\n")
-    (change.source / os.fsdecode(b"\xff.py")).write_text("")
+    (change.source / "new file.py").write_text("new = 1\n" * 4)
+    (change.source / os.fsdecode(b"\xff.py")).write_text("new = 1\n" * 4)
     assert change.files() == 0
     if report is not None:
         (change.sarif / "actions.sarif").write_text(json.dumps(report))
@@ -324,9 +325,58 @@ def test_findings_need_a_strong_result_in_a_changed_file(change, report, code, c
     assert ("r: new file.py:4" in capsys.readouterr().out) == ("new%20file" in str(report))
 
 
+def step(path, line):
+    return {"physicalLocation": {"artifactLocation": {"uri": path},
+                                 "region": {"startLine": line}}}
+
+
+def flow(*steps):
+    return {"codeFlows": [{"threadFlows": [{"locations": [{"location": s} for s in steps]}]}]}
+
+
+@pytest.mark.parametrize("report, code", [
+    (sarif("old.py", "9.8", line=4), 0),
+    (sarif("old.py", "9.8", line=5), 1),
+    (sarif("old.py", "9.8", line=6), 0),
+    (sarif("old.py", "9.8", line=10), 1),  # line 11 of the base is gone
+    (sarif("old.py", "9.8", line=11), 1),
+    (sarif("old.py", "9.8", line=12), 0),
+    (sarif("same.py", "9.8", **flow(step("same.py", 1), step("old.py", 5))), 1),
+    (sarif("old.py", "9.8", **flow(step("old.py", 1), step("file:///lib.py", 5))), 0),
+    (sarif("old.py", "9.8", relatedLocations=[step("old.py", 5)]), 1),
+    (sarif("old.py", "9.8", relatedLocations=[
+        {"physicalLocation": {"artifactLocation": {"uri": "old.py"}}}]), 1),
+    (sarif("old.py", "6.9", line=5), 0),
+])
+def test_only_a_result_that_touches_a_changed_line_is_red(change, report, code, capsys):
+    (change.source / "same.py").write_text("same = 1\n" * 9)
+    change.base = change.commit("base 2")
+    lines = (change.source / "old.py").read_text().splitlines(True)
+    lines[4] = "new = 1\n"
+    del lines[10]
+    (change.source / "old.py").write_text("".join(lines))
+    # Attributes of the pull request do not hide a change.
+    (change.source / ".gitattributes").write_text("*.py binary\n")
+    assert change.files() == 0
+    (change.sarif / "actions.sarif").write_text(json.dumps(report))
+    assert change.scan("findings", change.sarif, "actions") == code
+    out = capsys.readouterr().out
+    assert f"{code} finding(s) that need a decision" in out
+    assert ("1 result(s) that touch no changed line" in out) != ("(warning, security" in out)
+
+
+@pytest.mark.parametrize("data", ["# a\u2028# b\n", "# a\r# b\n", "# a\f\n", b"# \xff\n"])
+def test_a_file_whose_lines_can_be_counted_in_two_ways_counts_as_changed(change, data):
+    data = data if isinstance(data, bytes) else data.encode()
+    (change.source / "old.py").write_bytes(data + b"old = 1\n" * 20)
+    assert change.files() == 0
+    (change.sarif / "actions.sarif").write_text(json.dumps(sarif("old.py", "9.8", line=15)))
+    assert change.scan("findings", change.sarif, "actions") == 1
+
+
 def test_findings_name_the_changed_code_that_codeql_did_not_read(change, capsys):
     for name in ("read.py", "partly.py", "unread.py", "other.txt"):
-        (change.source / name).write_text("")
+        (change.source / name).write_text("new = 1\n" * 4)
     assert change.files() == 0
     report = sarif("candidate/read.py", "9.8")
     report["runs"][0]["invocations"] = [{"toolExecutionNotifications": [
@@ -350,7 +400,10 @@ def test_findings_name_the_changed_code_that_codeql_did_not_read(change, capsys)
 def test_the_workflow_keeps_the_pull_request_away_from_write_access():
     text = (ROOT / ".github/workflows/fork-scan.yml").read_text(encoding="utf-8")
     document = yaml.safe_load(text)
-    assert set(document[True]) == {"schedule", "workflow_dispatch", "workflow_run"}
+    assert set(document[True]) == {
+        "schedule", "workflow_call", "workflow_dispatch", "workflow_run"}
+    assert (document[True]["workflow_call"]["inputs"]
+            == document[True]["workflow_dispatch"]["inputs"])
     assert document["permissions"] == {} and "secrets." not in text
     assert document["cache-mode"] == "none"
     jobs = document["jobs"]
@@ -373,8 +426,10 @@ def test_the_workflow_keeps_the_pull_request_away_from_write_access():
             if "uses" in step:
                 assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", step["uses"])
             if step.get("uses", "").startswith("actions/checkout@"):
-                assert step["with"]["persist-credentials"] is False
-                assert step["with"]["ref"] == "${{ github.event.repository.default_branch }}"
+                # The scripts come from the commit of the workflow, also for a caller.
+                assert step["with"] == {
+                    "repository": "${{ job.workflow_repository }}",
+                    "ref": "${{ job.workflow_sha }}", "persist-credentials": False}
         assert ("github.token" in str(job)) == (name not in ("scan", "codeql"))
     assert not re.search(r"\buses: \S+@[0-9a-f]{40}(?!\s+# v\d)", text)
     steps = {step.get("uses", "").partition("@")[0]: step for step in
@@ -389,3 +444,19 @@ def test_the_workflow_keeps_the_pull_request_away_from_write_access():
     analyze = steps["github/codeql-action/analyze"]["with"]
     assert (analyze["upload"], analyze["upload-database"]) == ("never", False)
     assert "config-file" not in steps["actions/dependency-review-action"]["with"]
+
+
+def test_the_example_gives_the_workflow_the_permissions_that_it_needs():
+    called = yaml.safe_load((ROOT / ".github/workflows/fork-scan.yml").read_text(encoding="utf-8"))
+    example = yaml.safe_load((ROOT / "examples/fork-scan.yml").read_text(encoding="utf-8"))
+    needed = {}
+    for job in called["jobs"].values():
+        for scope, access in job["permissions"].items():
+            needed[scope] = max(access, needed.get(scope, ""))  # "write" sorts after "read"
+    job, = example["jobs"].values()
+    assert job["permissions"] == needed and example["permissions"] == {}
+    assert job["cache-mode"] == "none" and "secrets" not in job
+    assert job["uses"].startswith("mikomiel/merge-guard/.github/workflows/fork-scan.yml@")
+    assert set(example[True]) == set(called[True]) - {"workflow_call"}
+    # The same group here and in the called workflow would wait for itself.
+    assert "concurrency" not in example and "concurrency" not in job

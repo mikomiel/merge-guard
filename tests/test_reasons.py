@@ -34,6 +34,9 @@ NOT_A_CODE = {
     "not_passed",
     # The verdict words of a CI evidence record: docs/ci-evidence.md has them.
     "no_pr", "no_run",
+    # Trusted-context check labels in `merge_guard/engine.py`.
+    "event_not_allowed", "not_github_actions", "ref_mismatch",
+    "ref_not_protected", "repository_mismatch", "workflow_ref_mismatch",
 }
 #: A refusal is written with one of these; its code can be a single word.
 REFUSALS = {"ApiError", "MergeLanded", "Refused", "RulesUnusable", "Unusable"}

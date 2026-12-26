@@ -14,6 +14,12 @@ on:
 permissions:
   contents: read
 
+# A new commit replaces the run of the older one. Only a pull request shares a group: each
+# push to main has its own, because a group keeps one waiting run and drops the others.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   checks:
     runs-on: ubuntu-24.04

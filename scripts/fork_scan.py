@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
@@ -28,6 +29,8 @@ LEAKS = 42
 CODE = {"python": (".py", ".pyw"),
         "javascript": (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")}
 SHA = re.compile(r"[0-9a-f]{40}")
+HUNK = re.compile(rb"^@@ -[0-9,]+ \+([0-9]+)(?:,([0-9]+))? @@", re.MULTILINE)
+OTHER_LINE_ENDS = re.compile("\r(?!\n)|[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 DESCRIPTIONS = {
     "success": ("No strong finding. This is not a review: weaker findings and unread code are "
                 "possible, open the run"),
@@ -136,7 +139,8 @@ def find(requested: str) -> int:
 
 def publish(targets: str) -> int:
     run = os.environ["GITHUB_RUN_ID"]
-    jobs = {job["name"]: job["conclusion"]
+    # In a called workflow, each name starts with the name of the calling job.
+    jobs = {job["name"].rpartition(" / ")[2]: job["conclusion"]
             for job in pages(f"actions/runs/{run}/jobs?filter=latest", "jobs")}
     states: dict[str, str] = {}
     for target in map(checked, json.loads(targets)):
@@ -280,6 +284,25 @@ def changed(repo: Path, base: str, head: str) -> set[str]:
     return {os.fsdecode(name) for name in names.split(b"\0")[:-1]}
 
 
+def changed_lines(repo: Path, base: str, head: str, name: str) -> list[tuple[int, float]]:
+    """The first and last line of each change in the head's file."""
+    try:
+        text = git(repo, "cat-file", "blob", f"{head}:{name}").decode()
+    except UnicodeDecodeError:
+        return [(1, math.inf)]
+    # CodeQL can count these as the end of a line. Git does not, so the numbers can differ.
+    if OTHER_LINE_ENDS.search(text):
+        return [(1, math.inf)]
+    diff = git(repo, "--literal-pathspecs", "diff", "--unified=0", "--no-renames", "--no-color",
+               "--no-ext-diff", "--no-textconv", "--text", base, head, "--", name)
+    spans = []
+    for start, count in HUNK.findall(diff):
+        first, size = int(start), int(count or 1)
+        # Removed lines leave no line behind: the two lines around them count.
+        spans.append((first, first + size - 1) if size else (first, first + 1))
+    return spans
+
+
 def files(repo: Path, base: str, head: str, candidate: Path) -> int:
     """Write the files for CodeQL, and name the languages that have a changed file."""
     write_files(repo, head, candidate)
@@ -324,7 +347,8 @@ def write_files(repo: Path, head: str, candidate: Path) -> None:
 
 
 def findings(repo: Path, base: str, head: str, sarif: Path, language: str) -> int:
-    """The results in files that the pull request changed. A strong one makes it red."""
+    """The results in the files of the pull request. A strong one on a changed line, or with a
+    step of its data flow on one, makes it red."""
     names = changed(repo, base, head)
     root = "" if language == "actions" else "candidate/"
 
@@ -334,6 +358,22 @@ def findings(repo: Path, base: str, head: str, sarif: Path, language: str) -> in
         if not path.startswith(root):
             raise ScanError(f"CodeQL names a file outside the pull request: {path}")
         return path.removeprefix(root)
+
+    spans: dict[str, list[tuple[int, float]]] = {}
+
+    def touched(item: dict[str, Any]) -> bool:
+        place = item.get("physicalLocation", {})
+        path = unquote(place.get("artifactLocation", {}).get("uri", ""),
+                       errors="surrogateescape")
+        name = path.removeprefix(root)
+        if not path.startswith(root) or name not in names:
+            return False
+        if name not in spans:
+            spans[name] = changed_lines(repo, base, head, name)
+        region = place.get("region", {"startLine": 1, "endLine": math.inf})
+        first = region.get("startLine", 1)
+        last = region.get("endLine", first)
+        return any(start <= last and first <= end for start, end in spans[name])
 
     read: set[str] = set()
     problems: set[str] = set()
@@ -358,7 +398,10 @@ def findings(repo: Path, base: str, head: str, sarif: Path, language: str) -> in
             for result in run["results"]:
                 place = result["locations"][0]["physicalLocation"]
                 path = source(result["locations"][0])
-                if path not in names:
+                steps = [step["location"] for flow in result.get("codeFlows", [])
+                         for thread in flow["threadFlows"] for step in thread["locations"]]
+                if not any(map(touched, [
+                        *result["locations"], *result.get("relatedLocations", []), *steps])):
                     elsewhere += 1
                     continue
                 rule = rules[result["ruleId"]]
@@ -375,7 +418,7 @@ def findings(repo: Path, base: str, head: str, sarif: Path, language: str) -> in
             show(f"not read, or not completely: {name}")
         show(f"CodeQL did not read {len(unread)} of {len(code)} changed {language} file(s)")
     show(f"{strong} finding(s) that need a decision; "
-         f"{elsewhere} result(s) in files that the pull request does not change")
+         f"{elsewhere} result(s) that touch no changed line")
     return 1 if strong else 0
 
 
