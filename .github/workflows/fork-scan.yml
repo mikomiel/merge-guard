@@ -106,8 +106,82 @@ jobs:
           head-ref: ${{ matrix.target.head }}
           comment-summary-in-pr: never
 
+  codeql:
+    needs: find
+    if: needs.find.outputs.targets != '[]'
+    # The publish job finds the result by this name.
+    name: "codeql #${{ matrix.target.number }} ${{ matrix.language }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.find.outputs.targets) }}
+        language: [actions, python, javascript]
+    env:
+      NUMBER: ${{ matrix.target.number }}
+      HEAD: ${{ matrix.target.head }}
+      BASE: ${{ matrix.target.base }}
+      # With `trap-caching: false` below, CodeQL does not try to use the cache.
+      CODEQL_OVERLAY_DATABASE_MODE: none
+      # Read also what looks like a virtual environment, a build or a minified file.
+      CODEQL_EXTRACTOR_PYTHON_DISABLE_AUTOMATIC_VENV_EXCLUDE: "1"
+      CODEQL_EXTRACTOR_PYTHON_DISABLE_AUTOMATIC_PIP_BUILD_DIR_EXCLUDE: "1"
+      CODEQL_EXTRACTOR_JAVASCRIPT_ALLOW_MINIFIED_FILES: "true"
+      LGTM_INDEX_FILTERS: ${{ matrix.language == 'javascript' && 'include:**/*' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - id: fetch
+        name: Fetch the pull request as data
+        run: >-
+          python3 -I scripts/fork_scan.py fetch "$NUMBER" "$HEAD" "$BASE"
+          "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$RUNNER_TEMP/pull.git"
+      - id: files
+        name: Write its files without a checkout
+        env:
+          MERGE_BASE: ${{ steps.fetch.outputs.merge-base }}
+        run: >-
+          python3 -I scripts/fork_scan.py files
+          "$RUNNER_TEMP/pull.git" "$MERGE_BASE" "$HEAD" "$GITHUB_WORKSPACE/pull/candidate"
+      # The Python extractor starts Python in `source-root`, and Python imports from there.
+      # So `pull` holds only the directory `candidate`. The workflow files have to be at
+      # the root, and that extractor starts no Python.
+      # No `build-mode`: with it, CodeQL reads the workspace and not `source-root`.
+      # A new version needs the planted-module check again: `docs/trusted-relay.md`.
+      - id: codeql
+        name: Prepare CodeQL
+        if: ${{ contains(steps.files.outputs.languages, matrix.language) }}
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
+        with:
+          tools: linked
+          languages: ${{ matrix.language }}
+          queries: security-extended
+          source-root: ${{ matrix.language == 'actions' && 'pull/candidate' || 'pull' }}
+          trap-caching: false
+          dependency-caching: false
+      - name: Run CodeQL
+        if: ${{ steps.codeql.outcome == 'success' }}
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
+        with:
+          output: ${{ runner.temp }}/sarif
+          upload: never
+          upload-database: false
+      - name: CodeQL findings in the changed files
+        if: ${{ steps.codeql.outcome == 'success' }}
+        env:
+          MERGE_BASE: ${{ steps.fetch.outputs.merge-base }}
+          LANGUAGE: ${{ matrix.language }}
+        run: >-
+          python3 -I scripts/fork_scan.py findings
+          "$RUNNER_TEMP/pull.git" "$MERGE_BASE" "$HEAD" "$RUNNER_TEMP/sarif" "$LANGUAGE"
+
   publish:
-    needs: [find, scan]
+    needs: [find, scan, codeql]
     if: >-
       always()
       && needs.find.result == 'success' && needs.find.outputs.targets != '[]'

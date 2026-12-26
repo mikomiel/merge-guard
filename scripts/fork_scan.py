@@ -3,7 +3,7 @@
 `.github/workflows/fork-scan.yml` runs the subcommands; `docs/trusted-relay.md`
 describes them. Nothing here runs, imports or checks out a file of a pull request.
 
-Exit status: 0, 1 for a finding, or 2 for a scan or a read that did not complete.
+Exit status: 0, 1 for a finding, or 2 for a scan, a read or a write that did not complete.
 """
 
 from __future__ import annotations
@@ -17,15 +17,20 @@ import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 CONTEXT = "fork scan"
 MAX_TARGETS = 5
 MAX_PAGES = 10
 MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 LEAKS = 42
+# The files that need CodeQL and are counted when it did not read them.
+CODE = {"python": (".py", ".pyw"),
+        "javascript": (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")}
 SHA = re.compile(r"[0-9a-f]{40}")
 DESCRIPTIONS = {
-    "success": "No findings in this commit",
+    "success": ("No strong finding. This is not a review: weaker findings and unread code are "
+                "possible, open the run"),
     "failure": "Findings, or a scanner that failed: open the run",
     "error": "The scan did not finish: open the run",
 }
@@ -135,8 +140,11 @@ def publish(targets: str) -> int:
             for job in pages(f"actions/runs/{run}/jobs?filter=latest", "jobs")}
     states: dict[str, str] = {}
     for target in map(checked, json.loads(targets)):
-        conclusion = jobs.get(f"scan #{target['number']}")
-        state = conclusion if conclusion in ("success", "failure") else "error"
+        number = target["number"]
+        names = [f"scan #{number}", *(f"codeql #{number} {name}" for name in ("actions", *CODE))]
+        conclusions = {jobs.get(name) for name in names}
+        state = ("failure" if "failure" in conclusions
+                 else "success" if conclusions == {"success"} else "error")
         # Two pull requests can have one head: a result that is not green stays.
         if states.get(target["head"], "success") == "success":
             states[target["head"]] = state
@@ -267,6 +275,110 @@ def write_stream(repo: Path, new: str, path: Path) -> list[tuple[int, str]]:
     return places
 
 
+def changed(repo: Path, base: str, head: str) -> set[str]:
+    names = git(repo, "diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", base, head)
+    return {os.fsdecode(name) for name in names.split(b"\0")[:-1]}
+
+
+def files(repo: Path, base: str, head: str, candidate: Path) -> int:
+    """Write the files for CodeQL, and name the languages that have a changed file."""
+    write_files(repo, head, candidate)
+    names = changed(repo, base, head)
+    output("languages", " ".join(["actions", *(
+        language for language, suffixes in CODE.items()
+        if any(name.lower().endswith(suffixes) for name in names))]))
+    return 0
+
+
+def write_files(repo: Path, head: str, candidate: Path) -> None:
+    """Write each file of a commit from its blob, without a checkout or an archive.
+
+    So no attribute, filter or hook changes, hides or runs a file. A symbolic link
+    becomes a file that holds its target. A `tsconfig` file is left out: CodeQL does not
+    read the directory that it names as `outDir`.
+    """
+    candidate.mkdir(parents=True)
+    files: list[tuple[str, str]] = []
+    for entry in git(repo, "ls-tree", "-r", "-z", "--full-tree", head).split(b"\0")[:-1]:
+        meta, _, raw = entry.partition(b"\t")
+        mode, kind, oid = meta.decode().split()
+        path = os.fsdecode(raw)
+        if any(part.casefold() in ("", ".", "..", ".git") for part in path.split("/")):
+            raise ScanError("unusable path in the pull request")
+        if kind != "blob":
+            show(f"submodule, not fetched: {path}")
+            continue
+        name = path.rpartition("/")[2].casefold()
+        if "tsconfig" in name and name.endswith(".json"):
+            show(f"TypeScript configuration, left out: {path}")
+            continue
+        if mode == "120000":
+            show(f"symbolic link, written as a text file: {path}")
+        files.append((path, oid))
+    contents = objects(repo, [oid for _, oid in files])
+    for (path, _), (_, data) in zip(files, contents, strict=True):
+        target = candidate / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as file:
+            file.write(data)
+
+
+def findings(repo: Path, base: str, head: str, sarif: Path, language: str) -> int:
+    """The results in files that the pull request changed. A strong one makes it red."""
+    names = changed(repo, base, head)
+    root = "" if language == "actions" else "candidate/"
+
+    def source(item: dict[str, Any]) -> str:
+        path = unquote(item["physicalLocation"]["artifactLocation"]["uri"],
+                       errors="surrogateescape")
+        if not path.startswith(root):
+            raise ScanError(f"CodeQL names a file outside the pull request: {path}")
+        return path.removeprefix(root)
+
+    read: set[str] = set()
+    problems: set[str] = set()
+    reports = sorted(sarif.glob("*.sarif"))
+    if not reports:
+        raise ScanError("CodeQL left no result file")
+    strong = elsewhere = 0
+    for report in reports:
+        runs = json.loads(report.read_bytes())["runs"]
+        if not runs:
+            raise ScanError("a result file has no run")
+        for run in runs:
+            tools = [run["tool"]["driver"], *run["tool"].get("extensions", [])]
+            rules = {rule["id"]: rule for tool in tools for rule in tool.get("rules", [])}
+            for note in (note for invocation in run.get("invocations", [])
+                         for note in invocation.get("toolExecutionNotifications", [])):
+                kind = note["descriptor"]["id"]
+                # Others, such as `cli/expected-extracted-files/python`, name every file.
+                if "/diagnostics/" in kind:
+                    done = kind.endswith("/successfully-extracted-files")
+                    (read if done else problems).update(map(source, note.get("locations", [])))
+            for result in run["results"]:
+                place = result["locations"][0]["physicalLocation"]
+                path = source(result["locations"][0])
+                if path not in names:
+                    elsewhere += 1
+                    continue
+                rule = rules[result["ruleId"]]
+                level = (result.get("level")
+                         or rule.get("defaultConfiguration", {}).get("level", "warning"))
+                score = rule.get("properties", {}).get("security-severity")
+                strong += level == "error" or float(score or 0) >= 7.0
+                show(f"{result['ruleId']}: {path}:{place.get('region', {}).get('startLine', 1)} "
+                     f"({level}, security severity {score or 'none'})")
+    if language in CODE:
+        code = {name for name in names if name.lower().endswith(CODE[language])}
+        unread = sorted(code - (read - problems))
+        for name in unread:
+            show(f"not read, or not completely: {name}")
+        show(f"CodeQL did not read {len(unread)} of {len(code)} changed {language} file(s)")
+    show(f"{strong} finding(s) that need a decision; "
+         f"{elsewhere} result(s) in files that the pull request does not change")
+    return 1 if strong else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Scan pull requests from forks as data.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -281,6 +393,13 @@ def main(argv: list[str] | None = None) -> int:
     command.add_argument("repo", type=Path)
     for name in ("base", "head", "gitleaks"):
         command.add_argument(name)
+    for name, last in (("files", "candidate"), ("findings", "sarif")):
+        command = commands.add_parser(name)
+        command.add_argument("repo", type=Path)
+        command.add_argument("base")
+        command.add_argument("head")
+        command.add_argument(last, type=Path)
+    command.add_argument("language", choices=["actions", *CODE])
     options = vars(parser.parse_args(argv))
     try:
         return globals()[options.pop("command")](**options)
