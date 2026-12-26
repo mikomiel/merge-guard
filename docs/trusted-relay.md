@@ -134,7 +134,8 @@ snapshot. The status records what the gate saw, for the head it saw it on.
 
 GitHub holds the CI of a first-time contributor until a maintainer approves the
 run. `.github/workflows/fork-scan.yml` scans such a pull request before that, as
-data, and writes the `fork scan` status on its head. It runs in this repository only.
+data, and writes the `fork scan` status on its head. Another repository
+can [call it](reusable-workflows.md#fork-scan).
 
 1. `find` lists the open pull requests from forks whose head has no result yet.
    One run takes the five oldest.

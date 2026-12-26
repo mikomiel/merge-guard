@@ -1,12 +1,19 @@
 # .github/workflows/fork-scan.yml — reads pull requests from forks as data and
 # publishes the `fork scan` status. docs/trusted-relay.md "Fork scan" describes it.
 #
-# Each job runs only code of the default branch. The files of a pull request are
+# Each job runs only code of the commit of this file. The files of a pull request are
 # input for the scanners. The job that reads them has no write permission, and the
 # job that writes the status reads no file, log or artifact of that job.
 name: fork scan
 
 on:
+  # Another repository calls it: docs/reusable-workflows.md "Fork scan".
+  workflow_call:
+    inputs:
+      pull_request:
+        description: Number of a pull request to scan again. The others follow as usual.
+        type: string
+        default: ""
   schedule:
     - cron: "43 * * * *"
   workflow_dispatch:
@@ -44,7 +51,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           persist-credentials: false
       - id: find
         name: List the heads that have no result yet
@@ -73,7 +81,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           persist-credentials: false
       - id: fetch
         name: Fetch the pull request as data
@@ -134,7 +143,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           persist-credentials: false
       - id: fetch
         name: Fetch the pull request as data
@@ -194,7 +204,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           persist-credentials: false
       - name: Write the status of each head
         env:
