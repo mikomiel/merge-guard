@@ -126,7 +126,8 @@ In the batch `progress`, the state is `CI_RUN_MISSING`, `CI_RUN_QUEUED` or
 
 ## Owner of a park
 
-The owner says who must act before the pull request can move.
+The owner says who must act before the pull request can move. [Parks](queue-parks.md) says
+why a queue parks and what ends a park.
 
 | Owner | Reasons |
 | --- | --- |

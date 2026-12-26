@@ -67,9 +67,13 @@
       "sha256": "4c305efbfead24ea97fbe7148f74f51c171d8b0f7c0a0ed5bd3e672b7d7313d3",
       "bytes": 14342
     },
+    "merge_guard/queue_parks.py": {
+      "sha256": "c50263051643cda8883606f5a1ee428fb3e6804fb5525e87383a92acd08bf54a",
+      "bytes": 15785
+    },
     "merge_guard/queue_state.py": {
-      "sha256": "66c9aa9092c3b5eecacaae4b5c7137bc73e5792eeb33940a74a9ed898b57c71d",
-      "bytes": 17196
+      "sha256": "856d351765fe8a8e39bdadf1e5c08cc2aceae56845b31df67b0a93e96c1d30de",
+      "bytes": 17193
     },
     "merge_guard/reasons.py": {
       "sha256": "b2ddcbedacbd213f47de1c0f98b24a680d369ac09993abd603727a30f594646c",

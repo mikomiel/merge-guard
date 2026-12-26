@@ -236,9 +236,10 @@ command finds a shared head and a cut-off file list earlier and reports them as
 ## Merge executor operations
 
 The wrapper in `merge_guard/operations.py` gives the `operations_` codes as an error to its
-caller, and no command uses the wrapper yet. See [the operations](executor-operations.md). The command of
-[the queue order](queue-order.md) gives `queue_listing_unusable`, and the command of
-[the queue evidence](queue-evidence.md) gives `queue_inspection_unusable`.
+caller, and no command uses the wrapper yet. See [the operations](executor-operations.md).
+The command of [the queue order](queue-order.md) gives `queue_listing_unusable`, and the
+commands of [the queue evidence](queue-evidence.md) and [the parks](queue-parks.md#the-command)
+give `queue_inspection_unusable`.
 
 | Code | Cause | Next action |
 | --- | --- | --- |

@@ -33,7 +33,7 @@ STAGING_BRANCH_PREFIX = "mq/main/staging-"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 QUEUE_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
 HOLD_ID = re.compile(r"[A-Za-z0-9._:+-]{1,128}\Z")
-_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _REVIEW_ID = re.compile(r"(?:[0-9]+|none)\Z")
 CI_RUN_STATES = frozenset({"CI_RUN_MISSING", "CI_RUN_QUEUED", "CI_RUN_IN_PROGRESS"})
 MAIN_RERUN_SETTLED = frozenset({"RERUN_NOT_RED", "RERUN_LIMIT_REACHED"})
@@ -121,7 +121,7 @@ def _run(value: Any) -> bool:
     return pair and (value[0] is not None or value[1] is None)
 
 
-_MEMBER = _object({"pr": _number, "head": _sha, "base": _sha, "claim": _matches(_DIGEST),
+_MEMBER = _object({"pr": _number, "head": _sha, "base": _sha, "claim": _matches(DIGEST),
                    "review": _matches(_REVIEW_ID)})
 
 
@@ -144,7 +144,7 @@ _PARKED = _object(
     {"reason": _one_of(PARK_REASONS), "head": _sha, "run": _run,
      "review": _array(_or_none(_number), _or_none(_one_of(
          frozenset({"REQUEST_CHANGES", "human_changes_requested", "none"}))))},
-    {"base": _sha, "since": _time, "claim_sha": _or_none(_matches(_DIGEST)), "code": _code})
+    {"base": _sha, "since": _time, "claim_sha": _or_none(_matches(DIGEST)), "code": _code})
 _ROW = _object(
     {"active": _or_none(_ACTIVE), "parked": _by_number(_PARKED)},
     {"published": _by_number(_array(_sha, lambda value: isinstance(value, str))),
