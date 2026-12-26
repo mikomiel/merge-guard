@@ -177,6 +177,15 @@ def validate(state: Any, repositories: Iterable[str]) -> dict[str, Any]:
     raise QueueStateError("AUTOMERGE_STATE_INVALID")
 
 
+def encoded_state(state: Any, repositories: Iterable[str]) -> bytes:
+    """The bytes of ``state`` as a store writes them, or raise when it must not be written."""
+    validate(state, repositories)
+    payload = json.dumps(state, separators=(",", ":"), sort_keys=True).encode()
+    if len(payload) > MAX_BYTES:
+        raise QueueStateError("AUTOMERGE_STATE_FULL")
+    return payload
+
+
 def empty_state() -> dict[str, Any]:
     return {"version": VERSION, "repositories": {}, "cursor": 0}
 
@@ -312,11 +321,7 @@ class QueueStore:
 
     def save(self, state: dict[str, Any]) -> None:
         """Validate and write the whole state. Call it inside ``locked``."""
-        validate(state, self.repositories)
-        payload = json.dumps(state, separators=(",", ":"), sort_keys=True).encode()
-        if len(payload) > MAX_BYTES:
-            raise QueueStateError("AUTOMERGE_STATE_FULL")
-        write_private(self.path, payload)
+        write_private(self.path, encoded_state(state, self.repositories))
 
     def read(self) -> dict[str, Any]:
         try:

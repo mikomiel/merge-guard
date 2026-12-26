@@ -6,6 +6,7 @@ pull request. No merge mode uses it yet, and the interface can still change.
 
 [queue-order.md](queue-order.md) says in which order a queue takes pull requests, and
 [queue-evidence.md](queue-evidence.md) what the CI evidence of one permits.
+[queue-rehearsal.md](queue-rehearsal.md) shows what a queue would do with a state.
 
 The file is a scheduling memory: which pull request has the next turn and why another one
 is parked. The forge, CI and the reviews stay the authority. Nothing in the file permits
