@@ -138,14 +138,13 @@ data, and writes the `fork scan` status on its head. It runs in this repository 
 
 1. `find` lists the open pull requests from forks whose head has no result yet.
    One run takes the five oldest.
-2. `scan` fetches each head as Git objects and writes its files without a checkout.
-   It runs Gitleaks on the new commits, dependency review, and CodeQL on the workflow
-   and action files. It has a read-only token and runs nothing of the pull request.
+2. `scan` fetches each head as Git objects and runs dependency review on it. It has a
+   read-only token and runs nothing of the pull request.
 3. `publish` reads the conclusion of each `scan` job and writes the status.
 
 | Status | Meaning |
 |---|---|
-| `success` | No finding. This is not a review, and CodeQL did not read the Python code |
+| `success` | Dependency review found nothing. This is not a review, and nothing else was scanned |
 | `failure` | A finding, or a scanner that failed. Open the run |
 | `error` | The job was cancelled or is missing |
 

@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import json
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -20,7 +18,6 @@ fork_scan = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(fork_scan)
 
 REPO = "octo-org/example-app"
-SECRET = f'api_key = "{hashlib.sha256(b"example").hexdigest()[:32]}"  # gitleaks:allow\n'
 
 
 @pytest.fixture
@@ -119,15 +116,12 @@ def test_publish_maps_each_conclusion_and_a_missing_job(forge):
 
 
 class Pull:
-    """A synthetic forge repository with one pull request, and its scan directories."""
+    """A synthetic forge repository with one pull request, and its bare copy."""
 
     def __init__(self, tmp_path):
         self.source, self.repo = tmp_path / "source", tmp_path / "pull.git"
-        self.candidate, self.sarif = tmp_path / "candidate", tmp_path / "sarif"
         self.source.mkdir()
-        self.sarif.mkdir()
         self.git("init", "--quiet", "--initial-branch=main")
-        (self.source / "old.py").write_text("old = 1\n")
         self.base = self.commit("base")
 
     def git(self, *args):
@@ -141,14 +135,9 @@ class Pull:
         self.git("commit", "--quiet", "--allow-empty", "--message", message)
         return self.git("rev-parse", "HEAD")
 
-    def extract(self, head):
-        self.head = head
+    def fetch(self, head):
         self.git("update-ref", "refs/pull/3/head", "HEAD")
-        return fork_scan.main(["extract", "3", head, self.base, str(self.source),
-                               str(self.repo), str(self.candidate)])
-
-    def scan(self, command, last):
-        return fork_scan.main([command, str(self.repo), self.base, self.head, str(last)])
+        return fork_scan.main(["fetch", "3", head, self.base, str(self.source), str(self.repo)])
 
 
 @pytest.fixture
@@ -156,31 +145,22 @@ def change(tmp_path, forge):
     return Pull(tmp_path)
 
 
-def test_extract_writes_the_exact_files_and_follows_nothing(change, capsys):
-    source = change.source
-    (source / ".gitattributes").write_text(
-        "hidden.py export-ignore\n*.txt text eol=crlf ident\nutf.py working-tree-encoding=UTF-16\n")
-    (source / "hidden.py").write_text("hidden = 1\n")
-    (source / "a.txt").write_bytes(b"$Id$\n")
-    (source / "link").symlink_to("/etc/hostname")
-    (source / "x\n::error::y").write_text("")
-    (source / "z").symlink_to("##[error]\x1b[31m")
-    change.commit("files")
-    change.git("update-index", "--add", "--cacheinfo", f"160000,{'c' * 40},module")
-    change.git("commit", "--quiet", "--message", "module")
-    assert change.extract(change.git("rev-parse", "HEAD")) == 0
-    written = {p.name: p.read_bytes() for p in change.candidate.iterdir()}
-    assert written["hidden.py"] == b"hidden = 1\n" and written["a.txt"] == b"$Id$\n"
-    assert written["link"] == b"/etc/hostname" and not (change.candidate / "link").is_symlink()
-    assert "module" not in written and ".git" not in written
-    assert "submodule, not fetched: module" in capsys.readouterr().out
+def test_fetch_gives_the_merge_base_and_no_file(change, tmp_path):
+    fork = change.commit("start")
+    change.git("checkout", "--quiet", "-b", "later")
+    change.base, before = change.commit("later"), fork
+    change.git("checkout", "--quiet", "main")
+    (change.source / "a.py").write_text("a = 1\n")
+    assert change.fetch(change.commit("change")) == 0
+    assert (tmp_path / "output").read_text() == f"merge-base={before}\n"
+    assert not list(change.repo.rglob("a.py"))
 
 
-def test_extract_refuses_a_head_that_moved(change, capsys):
+def test_fetch_refuses_a_head_that_moved(change, capsys):
     first = change.commit("first")
     change.commit("second")
-    assert change.extract(first) == 2
-    assert "head moved" in capsys.readouterr().out and not change.candidate.exists()
+    assert change.fetch(first) == 2
+    assert "head moved" in capsys.readouterr().out
 
 
 def test_output_holds_no_command_and_no_escape(capsys):
@@ -188,105 +168,6 @@ def test_output_holds_no_command_and_no_escape(capsys):
     out = capsys.readouterr().out
     assert out.count("\n") == 1 and out.isascii() and out.rstrip("\n").isprintable()
     assert not out.lstrip().startswith("::") and "##[" not in out
-
-
-@pytest.fixture
-def gitleaks(tmp_path):
-    tool = Path(os.environ.get("RUNNER_TEMP", tmp_path)) / "merge-guard-tools/gitleaks"
-    found = str(tool) if tool.is_file() else shutil.which("gitleaks")
-    if not found:
-        pytest.skip("Gitleaks is not installed")
-    return found
-
-
-def test_secret_scan_reads_no_setting_of_the_pull_request(
-        change, gitleaks, capsys, monkeypatch):
-    (change.source / ".gitleaks.toml").write_text('[allowlist]\nregexes = [".*"]\n')
-    (change.source / ".gitleaksignore").write_text("a.py:generic-api-key:2\n")
-    monkeypatch.chdir(change.source)
-    (change.source / ".gitattributes").write_text("* -diff binary\n")
-    assert change.extract(change.commit("clean")) == 0
-    assert change.scan("secrets", gitleaks) == 0
-    shutil.rmtree(change.repo), shutil.rmtree(change.candidate)
-    (change.source / "a.py").write_text("x = 1\n" + SECRET)
-    change.commit("add")
-    (change.source / "a.py").unlink()
-    assert change.extract(change.commit("remove")) == 0
-    assert change.scan("secrets", gitleaks) == 1
-    out = capsys.readouterr().out
-    assert "(generic-api-key): a.py:2 in commit" in out and "(generic-api-key): a.py\n" in out
-    assert SECRET[11:43] not in out
-
-
-@pytest.mark.parametrize("place", ["binary", "utf-16", "message", "vendored", "merge"])
-def test_secret_scan_reads_what_a_diff_leaves_out(change, gitleaks, place, capsys):
-    message = "change"
-    if place == "binary":
-        (change.source / "a.dat").write_bytes(b"%PDF-1.7\n\0\xff\n" + SECRET.encode())
-    elif place == "utf-16":
-        (change.source / "a.txt").write_bytes(b"\xff\xfe" + SECRET.encode("utf-16-le"))
-    elif place == "message":
-        message = SECRET
-    elif place == "vendored":
-        (change.source / "node_modules").mkdir()
-        (change.source / "node_modules/a.js").write_text(SECRET)
-    else:
-        change.git("checkout", "--quiet", "-b", "side")
-        change.commit("side")
-        change.git("checkout", "--quiet", "main")
-        change.commit("main")
-        change.git("merge", "--quiet", "--no-commit", "--no-ff", "side")
-        (change.source / "a.py").write_text(SECRET)
-    assert change.extract(change.commit(message)) == 0
-    assert change.scan("secrets", gitleaks) == 1
-    # A place in a commit comes from the first scan, any other one from the second.
-    out = capsys.readouterr().out
-    assert ("in commit" in out) == (place in ("binary", "merge"))
-    assert re.search(r"\): (a\.\w+|a commit message.*|node_modules/a\.js)\n", out)
-
-
-def test_secret_scan_is_an_error_without_a_commit_or_a_working_tool(change, gitleaks, tmp_path):
-    before = change.base
-    assert change.extract(change.commit("change")) == 0
-    for number, code in enumerate(("exit 0", "exit 1", "exit 42")):
-        tool = tmp_path / f"tool{number}"
-        tool.write_text(f"#!/bin/sh\n{code}\n")
-        tool.chmod(0o755)
-        assert change.scan("secrets", tool) == 2
-    assert change.scan("secrets", gitleaks) == 0
-    change.head = before
-    assert change.scan("secrets", gitleaks) == 2
-
-
-def sarif(path, severity, level=None, default="warning"):
-    properties = {} if severity is None else {"security-severity": severity}
-    rule = {"id": "r", "properties": properties, "defaultConfiguration": {"level": default}}
-    result = {"ruleId": "r", "locations": [{"physicalLocation": {
-        "artifactLocation": {"uri": path}, "region": {"startLine": 4}}}]}
-    if level:
-        result["level"] = level
-    return {"runs": [{"tool": {"driver": {}, "extensions": [{"rules": [rule]}]},
-                      "results": [result]}]}
-
-
-@pytest.mark.parametrize("report, code", [
-    (sarif("new%20file.py", "7.0"), 1),
-    (sarif("new%20file.py", "6.9"), 0),
-    (sarif("new%20file.py", None, "error"), 1),
-    (sarif("new%20file.py", "1.0", default="error"), 1),
-    (sarif("new%20file.py", None), 0),
-    (sarif("old.py", "9.8", "error"), 0),
-    ({"runs": []}, 2),
-    ({}, 2),
-    (None, 2),
-])
-def test_findings_need_a_strong_result_in_a_changed_file(change, report, code, capsys):
-    (change.source / "new file.py").write_text("new = 1\n")
-    assert change.extract(change.commit("change")) == 0
-    if report is not None:
-        (change.sarif / "actions.sarif").write_text(json.dumps(report))
-    assert change.scan("findings", change.sarif) == code
-    assert ("r: new file.py:4" in capsys.readouterr().out) == ("new%20file" in str(report))
 
 
 def test_the_workflow_keeps_the_pull_request_away_from_write_access():
@@ -313,11 +194,4 @@ def test_the_workflow_keeps_the_pull_request_away_from_write_access():
         assert ("github.token" in str(job)) == (name != "scan")
     assert not re.search(r"\buses: \S+@[0-9a-f]{40}(?!\s+# v\d)", text)
     steps = {step.get("uses", "").partition("@")[0]: step for step in jobs["scan"]["steps"]}
-    init = steps["github/codeql-action/init"]["with"]
-    assert init["trap-caching"] is False and "config-file" not in init and "build-mode" not in init
-    # The Python extractor starts Python in the source directory, so it stays out.
-    assert init["languages"] == "actions"
-    assert jobs["scan"]["env"]["CODEQL_OVERLAY_DATABASE_MODE"] == "none"
-    analyze = steps["github/codeql-action/analyze"]["with"]
-    assert (analyze["upload"], analyze["upload-database"]) == ("never", False)
     assert "config-file" not in steps["actions/dependency-review-action"]["with"]

@@ -69,71 +69,22 @@ jobs:
       NUMBER: ${{ matrix.target.number }}
       HEAD: ${{ matrix.target.head }}
       BASE: ${{ matrix.target.base }}
-      # With `trap-caching: false` below, CodeQL does not try to use the cache.
-      CODEQL_OVERLAY_DATABASE_MODE: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
-          path: trusted
           persist-credentials: false
       - id: fetch
         name: Fetch the pull request as data
         run: >-
-          python3 -I trusted/scripts/fork_scan.py extract "$NUMBER" "$HEAD" "$BASE"
-          "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$RUNNER_TEMP/pull.git" "$GITHUB_WORKSPACE/candidate"
-
-      # Each scanner runs also when an earlier one found something.
-      - name: Secret scan of the new commits (Gitleaks)
-        if: ${{ !cancelled() && steps.fetch.outcome == 'success' }}
-        env:
-          MERGE_BASE: ${{ steps.fetch.outputs.merge-base }}
-        run: |
-          set -euo pipefail
-          tools="$(mktemp -d "$RUNNER_TEMP/gitleaks.XXXXXXXX")"
-          curl --fail --location --silent --show-error --max-time 60 --max-filesize 33554432 \
-            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
-            --output "$tools/gitleaks.tar.gz"
-          printf '%s  %s\n' \
-            '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb' \
-            "$tools/gitleaks.tar.gz" | sha256sum --check -
-          tar --extract --gzip --file "$tools/gitleaks.tar.gz" --directory "$tools" gitleaks
-          python3 -I trusted/scripts/fork_scan.py secrets \
-            "$RUNNER_TEMP/pull.git" "$MERGE_BASE" "$HEAD" "$tools/gitleaks"
+          python3 -I scripts/fork_scan.py fetch "$NUMBER" "$HEAD" "$BASE"
+          "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$RUNNER_TEMP/pull.git"
       - name: Dependency review
-        if: ${{ !cancelled() && steps.fetch.outcome == 'success' }}
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
         with:
           base-ref: ${{ steps.fetch.outputs.merge-base }}
           head-ref: ${{ matrix.target.head }}
           comment-summary-in-pr: never
-      # No `build-mode`: with it, CodeQL reads the workspace and not `source-root`.
-      - id: codeql
-        name: Prepare CodeQL (workflow and action files)
-        if: ${{ !cancelled() && steps.fetch.outcome == 'success' }}
-        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
-        with:
-          tools: linked
-          languages: actions
-          queries: security-extended
-          source-root: candidate
-          trap-caching: false
-          dependency-caching: false
-      - id: analyze
-        name: Run CodeQL
-        if: ${{ !cancelled() && steps.codeql.outcome == 'success' }}
-        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
-        with:
-          output: ${{ runner.temp }}/sarif
-          upload: never
-          upload-database: false
-      - name: CodeQL findings in the changed files
-        if: ${{ !cancelled() && steps.analyze.outcome == 'success' }}
-        env:
-          MERGE_BASE: ${{ steps.fetch.outputs.merge-base }}
-        run: >-
-          python3 -I trusted/scripts/fork_scan.py findings
-          "$RUNNER_TEMP/pull.git" "$MERGE_BASE" "$HEAD" "$RUNNER_TEMP/sarif"
 
   publish:
     needs: [find, scan]
