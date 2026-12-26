@@ -308,7 +308,8 @@ def write_files(repo: Path, head: str, candidate: Path) -> None:
         if kind != "blob":
             show(f"submodule, not fetched: {path}")
             continue
-        if "tsconfig" in path.rpartition("/")[2].casefold():
+        name = path.rpartition("/")[2].casefold()
+        if "tsconfig" in name and name.endswith(".json"):
             show(f"TypeScript configuration, left out: {path}")
             continue
         if mode == "120000":
@@ -328,7 +329,8 @@ def findings(repo: Path, base: str, head: str, sarif: Path, language: str) -> in
     root = "" if language == "actions" else "candidate/"
 
     def source(item: dict[str, Any]) -> str:
-        path = unquote(item["physicalLocation"]["artifactLocation"]["uri"])
+        path = unquote(item["physicalLocation"]["artifactLocation"]["uri"],
+                       errors="surrogateescape")
         if not path.startswith(root):
             raise ScanError(f"CodeQL names a file outside the pull request: {path}")
         return path.removeprefix(root)
@@ -349,7 +351,8 @@ def findings(repo: Path, base: str, head: str, sarif: Path, language: str) -> in
             for note in (note for invocation in run.get("invocations", [])
                          for note in invocation.get("toolExecutionNotifications", [])):
                 kind = note["descriptor"]["id"]
-                if "/baseline/" not in kind:
+                # Others, such as `cli/expected-extracted-files/python`, name every file.
+                if "/diagnostics/" in kind:
                     done = kind.endswith("/successfully-extracted-files")
                     (read if done else problems).update(map(source, note.get("locations", [])))
             for result in run["results"]:

@@ -204,7 +204,8 @@ def test_files_are_exact_and_no_link_is_followed(change, capsys):
 
 
 @pytest.mark.parametrize("name, languages", [
-    ("a.md", "actions"), ("a.PY", "actions python"), ("a.mts", "actions javascript")])
+    ("a.md", "actions"), ("a.PY", "actions python"), ("a.mts", "actions javascript"),
+    ("tsconfig_reader.py", "actions python")])
 def test_files_names_the_languages_and_leaves_tsconfig_out(change, forge, name, languages):
     (change.source / name).write_text("")
     (change.source / "tsconfig.build.json").write_text("{}")
@@ -308,12 +309,14 @@ def sarif(path, severity, level=None, default="warning"):
     (sarif("new%20file.py", "1.0", default="error"), 1),
     (sarif("new%20file.py", None), 0),
     (sarif("old.py", "9.8", "error"), 0),
+    (sarif("%FF.py", "9.8"), 1),
     ({"runs": []}, 2),
     ({}, 2),
     (None, 2),
 ])
 def test_findings_need_a_strong_result_in_a_changed_file(change, report, code, capsys):
     (change.source / "new file.py").write_text("new = 1\n")
+    (change.source / os.fsdecode(b"\xff.py")).write_text("")
     assert change.files() == 0
     if report is not None:
         (change.sarif / "actions.sarif").write_text(json.dumps(report))
@@ -327,13 +330,14 @@ def test_findings_name_the_changed_code_that_codeql_did_not_read(change, capsys)
     assert change.files() == 0
     report = sarif("candidate/read.py", "9.8")
     report["runs"][0]["invocations"] = [{"toolExecutionNotifications": [
-        {"descriptor": {"id": f"py/{kind}"}, "locations": [
+        {"descriptor": {"id": kind}, "locations": [
             {"physicalLocation": {"artifactLocation": {"uri": f"candidate/{name}.py"}}}]}
-        for kind, name in (("diagnostics/successfully-extracted-files", "read"),
-                           ("diagnostics/successfully-extracted-files", "partly"),
-                           ("diagnostics/syntax-error", "partly"),
-                           ("baseline/expected-extracted-files", "read"),
-                           ("baseline/expected-extracted-files", "unread"))]}]
+        for kind, name in (("py/diagnostics/successfully-extracted-files", "read"),
+                           ("py/diagnostics/successfully-extracted-files", "partly"),
+                           ("py/diagnostics/syntax-error", "partly"),
+                           ("py/baseline/expected-extracted-files", "read"),
+                           ("cli/expected-extracted-files/python", "read"),
+                           ("cli/expected-extracted-files/python", "unread"))]}]
     (change.sarif / "python.sarif").write_text(json.dumps(report))
     assert change.scan("findings", change.sarif, "python") == 1
     out = capsys.readouterr().out
