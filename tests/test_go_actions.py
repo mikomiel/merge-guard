@@ -157,10 +157,24 @@ def test_a_modified_checkout_and_an_output_inside_it_are_refused(tmp_path):
         _release(repository, tmp_path / "out", "main.version")
 
 
-def test_a_module_with_only_a_notice_is_refused(tmp_path):
-    (tmp_path / "NOTICE").write_text("notice\n", encoding="utf-8")
+def test_a_notice_or_a_go_file_is_not_a_licence(tmp_path):
+    for name in ("NOTICE", "license.go"):
+        (tmp_path / name).write_text("text\n", encoding="utf-8")
     with pytest.raises(release_go.Refused, match="license_missing: example.invalid/m"):
         release_go.license_files("example.invalid/m", tmp_path)
+    for name in ("LICENSE-MIT", "Licence.txt"):
+        (tmp_path / name).write_text("text\n", encoding="utf-8")
+    found = release_go.license_files("example.invalid/m", tmp_path)
+    assert set(found) == {"NOTICE", "LICENSE-MIT", "Licence.txt"}
+
+
+def test_a_program_with_the_name_of_the_licence_directory_is_refused(tmp_path):
+    files = {"./cmd/licenses/main.go": MAIN}
+    repository = _repository(tmp_path / "repository", files=files)
+    with pytest.raises(release_go.Refused, match="package_invalid: licenses"):
+        release_go.release(
+            str(repository), "1.2.3", "./cmd/licenses", "linux/amd64", str(tmp_path / "out"), "")
+    assert not (tmp_path / "out").exists()
 
 
 def test_a_missing_go_and_shell_text_are_refused(tmp_path, monkeypatch):
@@ -187,7 +201,13 @@ def test_go_check_passes_with_a_cross_build_and_fuzzing_and_refuses_an_unknown_f
         pytest.skip("`go test -race` needs a C compiler")
     fuzz = 'package main\n\nimport "testing"\n\nfunc FuzzA(f *testing.F) {\n' \
         "\tf.Fuzz(func(*testing.T, int) {})\n}\n"
-    source = _repository(tmp_path, files={"./main_test.go": fuzz})
+    # In workspace mode the program would not compile: this copy of the module has no Name.
+    workspace = {
+        "go.work": "go 1.24\n\nuse (\n\t.\n\t./other\n)\n",
+        "other/go.mod": "module example.invalid/dep\n\ngo 1.24\n",
+        "other/dep.go": "package dep\n",
+    }
+    source = _repository(tmp_path, files={"./main_test.go": fuzz, **workspace})
     go_check.check(str(source), "windows/amd64", "120s", ". FuzzA", "1s")
     with pytest.raises(go_check.Refused, match="fuzz_missing"):
         go_check.check(str(source), "", "120s", ". FuzzB", "1s")

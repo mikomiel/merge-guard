@@ -79,7 +79,8 @@ gh attestation verify my_tool-1.2.3-py3-none-any.whl --repo owner/name
 ## Go programs
 
 `actions/go-check` and `actions/release-go` need `go` on the runner: run `actions/setup-go`
-first. They do not install Go, attest, upload or publish. The `go` job of
+first, with Go 1.24 or later. They do not install Go, attest, upload or publish. They ignore
+a `go.work` file, so both see the dependencies of `go.mod`. The `go` job of
 [`examples/release.yml`](../examples/release.yml) shows both:
 
 ```yaml
@@ -113,7 +114,18 @@ first. They do not install Go, attest, upload or publish. The `go` job of
           if-no-files-found: error
 ```
 
-Name the job in `needs` of `finalize`.
+The `verify` job must give its version to this job:
+
+```yaml
+  verify:
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+    steps:
+      - id: verify
+        uses: mikomiel/merge-guard/actions/release-verify@<commit SHA>
+```
+
+Name the `go` job in `needs` of `finalize`.
 
 ### `release-go`
 
@@ -130,7 +142,8 @@ For each package and target, `output` gets `<name>_<version>_<os>_<arch>/` and t
 tree as `.tar.gz`. It holds the program and `licenses/`: the `LICENSE` of the repository,
 and the licence and notice files of the Go library (`licenses/go/`) and of each linked
 module (`licenses/<module path>/`). `<name>` is the last part of the import path, as with
-`go install`. The same commit and Go version give the same bytes.
+`go install`. The same commit gives the same bytes with the same Go, Python and zlib, as on
+one runner image.
 
 Without `version-variable`, each program must record `v<version>` of an unmodified
 checkout. A tag `vX.Y.Z` does not version a module in a subdirectory, so name a variable

@@ -25,8 +25,11 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
     steps:
-      - uses: mikomiel/merge-guard/actions/release-verify@0000000000000000000000000000000000000000
+      - id: verify
+        uses: mikomiel/merge-guard/actions/release-verify@0000000000000000000000000000000000000000
 
   python:
     needs: verify

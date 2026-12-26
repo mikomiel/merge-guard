@@ -37,7 +37,9 @@ def check(working_directory: str, targets: str, timeout: str, fuzz: str, fuzz_ti
     source = Path(working_directory or ".")
     if not source.is_dir():
         raise Refused(f"working_directory_missing: {working_directory}")
-    env = os.environ | {"GOFLAGS": "-mod=readonly", "GOTOOLCHAIN": "local"}
+    # As in release-go: a go.work file would check other dependencies than the release has.
+    fixed = {"GOFLAGS": "-mod=readonly", "GOTOOLCHAIN": "local", "GOWORK": "off"}
+    env = os.environ | fixed
 
     def run(*command: str, capture: bool = False, **extra: str) -> str:
         print("+", *command, *(f"({key}={value})" for key, value in extra.items()), flush=True)

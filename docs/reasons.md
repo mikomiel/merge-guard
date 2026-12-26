@@ -279,9 +279,9 @@ correct the cause and run the job again. See [Go programs](release-actions.md#go
 | `working_directory_missing` | `working-directory` is not a directory | Correct the input |
 | `output_inside_checkout`, `output_exists` | `output` is in the checkout, or holds a result already | Name an empty directory outside the checkout |
 | `command_failed`, `check_failed` | A command failed. Its output is above the line | Fix what it reports |
-| `package_invalid` | A package is not a main package, or two have the same name | Correct `packages` |
+| `package_invalid` | A package is not a main package, two have the same name, or one is named `licenses` | Correct `packages` |
 | `version_unproven` | The program does not record the version of an unmodified checkout | Fetch the tags, keep the checkout clean, or name a `version-variable` |
 | `version_variable_unknown` | The linker did not set the variable | Name a string variable that the program uses |
-| `license_missing` | A module or the repository has no `LICENSE` or `COPYING` | Add the file, or remove the dependency |
+| `license_missing` | A module or the repository has no `LICENSE` or `COPYING` file | Add the file, or remove the dependency |
 | `unformatted` | `gofmt` would change the named files | Run `gofmt -w` on them |
 | `fuzz_missing` | The package has no fuzz test with that name | Correct `fuzz` |

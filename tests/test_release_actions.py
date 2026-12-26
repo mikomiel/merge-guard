@@ -89,6 +89,13 @@ def test_the_example_uses_each_action_and_publishes_only_after_what_can_fail():
         "pypi": ["python", "go", "image"],
         "finalize": ["verify", "python", "go", "image", "pypi"],
     }
+    # An output that a job does not declare expands to nothing. Follow it to the action.
+    text = EXAMPLE.read_text(encoding="utf-8")
+    read = set(re.findall(r"needs\.(\w+)\.outputs\.(\w+)", text))
+    assert read == {("verify", "version")}
+    assert jobs["verify"]["outputs"] == {"version": "${{ steps.verify.outputs.version }}"}
+    assert [step["id"] for step in jobs["verify"]["steps"]] == ["verify"]
+    assert "version" in _yaml(ACTIONS / "release-verify" / "action.yml")["outputs"]
     # PyPI trusts this job, so it runs no script and holds no other grant.
     assert jobs["pypi"]["permissions"] == {"id-token": "write"}
     assert jobs["pypi"]["environment"] == "pypi"

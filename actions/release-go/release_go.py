@@ -18,7 +18,7 @@ import sys
 import tarfile
 import tempfile
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", re.ASCII)
 PACKAGE = re.compile(r"\.(/[A-Za-z0-9_][A-Za-z0-9._-]*)*", re.ASCII)
@@ -26,7 +26,8 @@ TARGET = re.compile(r"[a-z0-9]+/[a-z0-9]+", re.ASCII)
 # An import path, or `main`, and the name of the variable.
 VARIABLE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._~/-]*\.[A-Za-z_]\w*", re.ASCII)
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
-LICENSE_PREFIXES = ("LICENSE", "COPYING", "NOTICE", "PATENTS")
+# `LICENSE`, `LICENSE.txt` or `LICENSE-MIT`, but not the Go source `license.go`.
+LEGAL = re.compile(r"(LICEN[CS]ES?|COPYING|NOTICES?|PATENTS)([-._].*)?(?<!\.GO)", re.ASCII)
 MODULES = "{{with .Module}}{{if not .Main}}{{.Path}}\t{{.Dir}}{{end}}{{end}}"
 
 
@@ -71,9 +72,9 @@ def license_files(module: str, directory: Path) -> dict[str, bytes]:
     found = {
         path.name: path.read_bytes()
         for path in sorted(directory.iterdir())
-        if path.name.upper().startswith(LICENSE_PREFIXES) and path.is_file()
+        if LEGAL.fullmatch(path.name.upper()) and path.is_file()
     }
-    if not any(name.upper().startswith(("LICENSE", "COPYING")) for name in found):
+    if not any(name.upper().startswith(("LICEN", "COPYING")) for name in found):
         raise Refused(f"license_missing: {module} has no LICENSE or COPYING file")
     return found
 
@@ -141,6 +142,8 @@ def build(
             )
     binary = name + (".exe" if goos == "windows" else "")
     files = {binary: program.read_bytes(), **_licenses(source, package, root, env)}
+    if any(str(parent) in files for path in files for parent in PurePosixPath(path).parents):
+        raise Refused(f"package_invalid: {name} has the name of a directory in its archive")
     return Build(name, goos, goarch, binary, files)
 
 
@@ -175,7 +178,7 @@ def write(built: Build, version: str, output: Path, epoch: int) -> None:
                 tar.addfile(info, io.BytesIO(content))
             target.chmod(info.mode)
     with archive.open("wb") as handle, gzip.GzipFile(
-        filename="", mode="wb", fileobj=handle, mtime=epoch
+        filename="", mode="wb", compresslevel=9, fileobj=handle, mtime=epoch
     ) as compressed:
         compressed.write(buffer.getvalue())
     print(archive.name)
