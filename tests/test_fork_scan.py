@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -18,6 +20,7 @@ fork_scan = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(fork_scan)
 
 REPO = "octo-org/example-app"
+SECRET = f'api_key = "{hashlib.sha256(b"example").hexdigest()[:32]}"  # gitleaks:allow\n'
 
 
 @pytest.fixture
@@ -136,8 +139,12 @@ class Pull:
         return self.git("rev-parse", "HEAD")
 
     def fetch(self, head):
+        self.head = head
         self.git("update-ref", "refs/pull/3/head", "HEAD")
         return fork_scan.main(["fetch", "3", head, self.base, str(self.source), str(self.repo)])
+
+    def secrets(self, gitleaks):
+        return fork_scan.main(["secrets", str(self.repo), self.base, self.head, str(gitleaks)])
 
 
 @pytest.fixture
@@ -168,6 +175,74 @@ def test_output_holds_no_command_and_no_escape(capsys):
     out = capsys.readouterr().out
     assert out.count("\n") == 1 and out.isascii() and out.rstrip("\n").isprintable()
     assert not out.lstrip().startswith("::") and "##[" not in out
+
+
+@pytest.fixture
+def gitleaks(tmp_path):
+    tool = Path(os.environ.get("RUNNER_TEMP", tmp_path)) / "merge-guard-tools/gitleaks"
+    found = str(tool) if tool.is_file() else shutil.which("gitleaks")
+    if not found:
+        pytest.skip("Gitleaks is not installed")
+    return found
+
+
+def test_secret_scan_reads_no_setting_of_the_pull_request(
+        change, gitleaks, capsys, monkeypatch):
+    (change.source / ".gitleaks.toml").write_text('[allowlist]\nregexes = [".*"]\n')
+    (change.source / ".gitleaksignore").write_text("a.py:generic-api-key:2\n")
+    monkeypatch.chdir(change.source)
+    (change.source / ".gitattributes").write_text("* -diff binary\n")
+    assert change.fetch(change.commit("clean")) == 0
+    assert change.secrets(gitleaks) == 0
+    shutil.rmtree(change.repo)
+    (change.source / "a.py").write_text("x = 1\n" + SECRET)
+    change.commit("add")
+    (change.source / "a.py").unlink()
+    assert change.fetch(change.commit("remove")) == 0
+    assert change.secrets(gitleaks) == 1
+    out = capsys.readouterr().out
+    assert "(generic-api-key): a.py:2 in commit" in out and "(generic-api-key): a.py\n" in out
+    assert SECRET[11:43] not in out
+
+
+@pytest.mark.parametrize("place", ["binary", "utf-16", "message", "vendored", "merge"])
+def test_secret_scan_reads_what_a_diff_leaves_out(change, gitleaks, place, capsys):
+    message = "change"
+    if place == "binary":
+        (change.source / "a.dat").write_bytes(b"%PDF-1.7\n\0\xff\n" + SECRET.encode())
+    elif place == "utf-16":
+        (change.source / "a.txt").write_bytes(b"\xff\xfe" + SECRET.encode("utf-16-le"))
+    elif place == "message":
+        message = SECRET
+    elif place == "vendored":
+        (change.source / "node_modules").mkdir()
+        (change.source / "node_modules/a.js").write_text(SECRET)
+    else:
+        change.git("checkout", "--quiet", "-b", "side")
+        change.commit("side")
+        change.git("checkout", "--quiet", "main")
+        change.commit("main")
+        change.git("merge", "--quiet", "--no-commit", "--no-ff", "side")
+        (change.source / "a.py").write_text(SECRET)
+    assert change.fetch(change.commit(message)) == 0
+    assert change.secrets(gitleaks) == 1
+    # A place in a commit comes from the first scan, any other one from the second.
+    out = capsys.readouterr().out
+    assert ("in commit" in out) == (place in ("binary", "merge"))
+    assert re.search(r"\): (a\.\w+|a commit message.*|node_modules/a\.js)\n", out)
+
+
+def test_secret_scan_is_an_error_without_a_commit_or_a_working_tool(change, gitleaks, tmp_path):
+    before = change.base
+    assert change.fetch(change.commit("change")) == 0
+    for number, code in enumerate(("exit 0", "exit 1", "exit 42")):
+        tool = tmp_path / f"tool{number}"
+        tool.write_text(f"#!/bin/sh\n{code}\n")
+        tool.chmod(0o755)
+        assert change.secrets(tool) == 2
+    assert change.secrets(gitleaks) == 0
+    change.head = before
+    assert change.secrets(gitleaks) == 2
 
 
 def test_the_workflow_keeps_the_pull_request_away_from_write_access():
