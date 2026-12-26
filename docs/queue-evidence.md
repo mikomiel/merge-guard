@@ -31,6 +31,7 @@ or an object where a text is expected can raise `TypeError`.
 
 The functions test `blocking_reason` for these codes: `CI_BASE_STALE`, `PR_BASE_STALE`,
 `PR_BASE_UNVERIFIED`, `PR_REVIEW_CHANGES_REQUESTED` and `CI_PROFILE_INSUFFICIENT`.
+[Queue parks](queue-parks.md#more-keys-of-the-answer) also tests for `CI_RUN_MISSING`.
 
 ## Functions
 
