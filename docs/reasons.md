@@ -261,7 +261,7 @@ draft, except for `not_immutable`. See [release actions](release-actions.md).
 | `tag_missing`, `tags_unreadable` | The tag or the list of tags cannot be read | Check that the tag exists, then run the failed jobs again |
 | `tag_annotated`, `tag_not_on_main`, `version_mismatch` | The tag is annotated, is not on `main` or does not match the version files | Fix on `main` and release the next version. Never move a tag |
 | `commit_mismatch`, `tag_moved` | The tag does not name the commit of this run | Find out why the tag moved. Release the next version |
-| `github_failed` | A GitHub API call failed. The line has the answer | Fix that cause, then run the failed jobs again |
+| `github_failed` | A GitHub API call failed, got no answer in time, or got an answer that cannot be read. The line has the cause | Fix that cause, then run the failed jobs again |
 | `files_invalid` | The `files` input is not `true` or `false` | Write `"true"` or `"false"` in the calling workflow |
 | `file_unusable`, `files_missing` | The build jobs gave no files, a `SHA256SUMS` of their own, or a file with an unsafe name | Correct the build job |
 | `file_duplicate` | Two `release-*` artifacts hold a file with the same name | Give each file its own name in the build jobs, then release the next version |

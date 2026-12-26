@@ -8,13 +8,13 @@ exactly the files of this run. A second run changes nothing and only checks it.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import re
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -28,6 +28,10 @@ WHEEL = re.compile(r"([^-]+)-([^-]+)(?:-[^-]+)?(?:-[^-]+){3}\.whl")
 SDIST = re.compile(r"(.+)-([^-]+)\.tar\.gz")
 ATTEMPTS = 12
 PAUSE_SECONDS = 10
+API_SECONDS = 60
+# A large file on a slow line needs more time than any other call.
+UPLOAD_SECONDS = 600
+PYPI_BYTES = 4 * 1024 * 1024
 
 
 class Refused(Exception):
@@ -35,10 +39,18 @@ class Refused(Exception):
 
 
 def _api(*args: str) -> Any:
-    result = subprocess.run(["gh", "api", *args], capture_output=True, text=True, check=False)
-    if result.returncode != 0:
-        raise Refused(f"github_failed: {args[-1]}: {result.stderr.strip()}")
-    return json.loads(result.stdout) if result.stdout.strip() else None
+    command = ["gh", "api", "--hostname", "github.com", *args]
+    limit = UPLOAD_SECONDS if "--input" in args else API_SECONDS
+    try:
+        result = subprocess.run(
+            command, capture_output=True, text=True, check=False, timeout=limit)
+        if result.returncode != 0:
+            raise Refused(f"github_failed: {args[-1]}: {result.stderr.strip()}")
+        return json.loads(result.stdout) if result.stdout.strip() else None
+    except subprocess.TimeoutExpired as error:
+        raise Refused(f"github_failed: {args[-1]}: no answer in {limit} seconds") from error
+    except (OSError, ValueError, RecursionError) as error:
+        raise Refused(f"github_failed: {args[-1]}: {error}") from error
 
 
 def _wait(read: Callable[[], Any], ready: Callable[[Any], bool]) -> Any:
@@ -76,7 +88,8 @@ def digests(directory: Path) -> dict[str, str]:
     for path in sorted(directory.iterdir()):
         if path.is_symlink() or not path.is_file() or not FILE_NAME.fullmatch(path.name):
             raise Refused(f"file_unusable: {path.name} is not a plain file with a portable name")
-        found[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        with path.open("rb") as handle:
+            found[path.name] = hashlib.file_digest(handle, "sha256").hexdigest()
     return found
 
 
@@ -110,12 +123,17 @@ def check_pypi(project: str, version: str, files: dict[str, str]) -> None:
 
     def read() -> dict[str, str]:
         url = f"https://pypi.org/pypi/{project}/{version}/json"
+        # An answer that cannot be read counts as no file, so the next attempt reads again.
         try:
             with urllib.request.urlopen(url, timeout=30) as response:
-                served = json.load(response)["urls"]
-        except (urllib.error.URLError, TimeoutError, ValueError):
+                body = response.read(PYPI_BYTES + 1)
+            if len(body) > PYPI_BYTES:
+                return {}
+            served = json.loads(body)["urls"]
+            return {item["filename"]: item["digests"]["sha256"] for item in served}
+        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError,
+                RecursionError):
             return {}
-        return {item["filename"]: item["digests"]["sha256"] for item in served}
 
     if _wait(read, lambda served: served == built) != built:
         raise Refused(f"pypi_mismatch: PyPI does not serve the files of {project} {version}")
@@ -171,10 +189,18 @@ class Release:
         # The edit names the tag, because the API drops the tag of a draft otherwise.
         # `legacy` lets GitHub keep the highest version as the latest release. The
         # default would give that place to a repeated run of an older release.
-        _api(
-            "--method", "PATCH", "-f", f"tag_name={self.tag}", "-F", "draft=false",
-            "-f", "make_latest=legacy", self.path,
-        )
+        try:
+            _api(
+                "--method", "PATCH", "-f", f"tag_name={self.tag}", "-F", "draft=false",
+                "-f", "make_latest=legacy", self.path,
+            )
+        except Refused as refusal:
+            if not isinstance(refusal.__cause__, subprocess.TimeoutExpired):
+                raise
+            raise Refused(
+                f"github_failed: the result of publishing {self.tag} is unknown. GitHub gave no "
+                "answer in time. Run the failed jobs again: the new run checks the release"
+            ) from refusal
 
 
 def finalize(repository: str, tag: str, sha: str, directory: Path | None, pypi: str) -> None:
