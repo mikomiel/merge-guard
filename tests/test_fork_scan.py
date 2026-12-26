@@ -103,9 +103,10 @@ def test_find_refuses_a_list_that_it_cannot_read_completely(forge, monkeypatch, 
         forge.targets()
 
 
-def test_publish_maps_each_conclusion_and_a_missing_job(forge):
+@pytest.mark.parametrize("caller", ["", "fork scan / "])
+def test_publish_maps_each_conclusion_and_a_missing_job(forge, caller):
     conclusions = {1: "success", 2: "failure", 3: "cancelled", 4: None, 6: "success", 7: "failure"}
-    jobs = [{"name": name.format(number), "conclusion": value}
+    jobs = [{"name": caller + name.format(number), "conclusion": value}
             for number, value in conclusions.items()
             for name in ("scan #{}", "codeql #{} actions", "codeql #{} python",
                          "codeql #{} javascript")]
@@ -350,7 +351,10 @@ def test_findings_name_the_changed_code_that_codeql_did_not_read(change, capsys)
 def test_the_workflow_keeps_the_pull_request_away_from_write_access():
     text = (ROOT / ".github/workflows/fork-scan.yml").read_text(encoding="utf-8")
     document = yaml.safe_load(text)
-    assert set(document[True]) == {"schedule", "workflow_dispatch", "workflow_run"}
+    assert set(document[True]) == {
+        "schedule", "workflow_call", "workflow_dispatch", "workflow_run"}
+    assert (document[True]["workflow_call"]["inputs"]
+            == document[True]["workflow_dispatch"]["inputs"])
     assert document["permissions"] == {} and "secrets." not in text
     assert document["cache-mode"] == "none"
     jobs = document["jobs"]
@@ -373,8 +377,10 @@ def test_the_workflow_keeps_the_pull_request_away_from_write_access():
             if "uses" in step:
                 assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", step["uses"])
             if step.get("uses", "").startswith("actions/checkout@"):
-                assert step["with"]["persist-credentials"] is False
-                assert step["with"]["ref"] == "${{ github.event.repository.default_branch }}"
+                # The scripts come from the commit of the workflow, also for a caller.
+                assert step["with"] == {
+                    "repository": "${{ job.workflow_repository }}",
+                    "ref": "${{ job.workflow_sha }}", "persist-credentials": False}
         assert ("github.token" in str(job)) == (name not in ("scan", "codeql"))
     assert not re.search(r"\buses: \S+@[0-9a-f]{40}(?!\s+# v\d)", text)
     steps = {step.get("uses", "").partition("@")[0]: step for step in
@@ -389,3 +395,19 @@ def test_the_workflow_keeps_the_pull_request_away_from_write_access():
     analyze = steps["github/codeql-action/analyze"]["with"]
     assert (analyze["upload"], analyze["upload-database"]) == ("never", False)
     assert "config-file" not in steps["actions/dependency-review-action"]["with"]
+
+
+def test_the_example_gives_the_workflow_the_permissions_that_it_needs():
+    called = yaml.safe_load((ROOT / ".github/workflows/fork-scan.yml").read_text(encoding="utf-8"))
+    example = yaml.safe_load((ROOT / "examples/fork-scan.yml").read_text(encoding="utf-8"))
+    needed = {}
+    for job in called["jobs"].values():
+        for scope, access in job["permissions"].items():
+            needed[scope] = max(access, needed.get(scope, ""))  # "write" sorts after "read"
+    job, = example["jobs"].values()
+    assert job["permissions"] == needed and example["permissions"] == {}
+    assert job["cache-mode"] == "none" and "secrets" not in job
+    assert job["uses"].startswith("mikomiel/merge-guard/.github/workflows/fork-scan.yml@")
+    assert set(example[True]) == set(called[True]) - {"workflow_call"}
+    # The same group here and in the called workflow would wait for itself.
+    assert "concurrency" not in example and "concurrency" not in job

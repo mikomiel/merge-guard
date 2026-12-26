@@ -36,6 +36,7 @@ release actions, the classifier and your own code.
 
 | Update to | Policy | Review workflow | Relay | Merge workflow |
 | --- | --- | --- | --- | --- |
+| [0.20.0](#from-0190-to-0200) | - | pin only | - | pin only |
 | [0.19.0](#from-0180-to-0190) | - | pin only | - | pin only, but a person merges a pull request from a fork |
 | [0.18.0](#from-0170-to-0180) | - | pin only | - | pin only |
 | [0.17.0](#from-0160-to-0170) | - | pin only | - | pin only |
@@ -67,6 +68,16 @@ of your CI jobs.
 
 Each item below says who it concerns, how to check and what to change. Coming from an
 older release, read every section from yours to the new one.
+
+### From 0.19.0 to 0.20.0
+
+The gate decides as before.
+
+**New: your repository can call the fork scan.** It reads pull requests from forks
+before you approve their CI ([fork scan](reusable-workflows.md#fork-scan)).
+
+- Who: you get pull requests from outside contributors.
+- Change: copy the example if you want it. Nothing else changes.
 
 ### From 0.18.0 to 0.19.0
 

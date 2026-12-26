@@ -136,7 +136,8 @@ def find(requested: str) -> int:
 
 def publish(targets: str) -> int:
     run = os.environ["GITHUB_RUN_ID"]
-    jobs = {job["name"]: job["conclusion"]
+    # In a called workflow, each name starts with the name of the calling job.
+    jobs = {job["name"].rpartition(" / ")[2]: job["conclusion"]
             for job in pages(f"actions/runs/{run}/jobs?filter=latest", "jobs")}
     states: dict[str, str] = {}
     for target in map(checked, json.loads(targets)):
