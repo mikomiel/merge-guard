@@ -29,6 +29,7 @@ MAX_BYTES = 256 * 1024
 #: The lock beside the state file. Do not rename it: a second executor on the same
 #: directory must take the same lock.
 LOCK_FILE_NAME = "automerge.lock"
+STAGING_BRANCH_PREFIX = "mq/main/staging-"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 QUEUE_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
 HOLD_ID = re.compile(r"[A-Za-z0-9._:+-]{1,128}\Z")
@@ -130,7 +131,7 @@ def _members(value: Any) -> bool:
 
 
 _BATCH = _object(
-    {"pr": _number, "branch": lambda value: isinstance(value, str) and value.startswith("mq/main/staging-"),
+    {"pr": _number, "branch": lambda value: isinstance(value, str) and value.startswith(STAGING_BRANCH_PREFIX),
      "base": _sha, "head": _sha, "tree": _sha, "members": _members, "run": _run,
      "wait_since": _time, "rerun_used": lambda value: type(value) is bool},
     {"progress": _array(_one_of(CI_RUN_STATES), _time)})
@@ -291,6 +292,9 @@ class QueueStore:
     """The state of exactly ``repositories``: a row of any other one refuses the whole file."""
 
     def __init__(self, path: Path, *, repositories: Iterable[str]) -> None:
+        # The store replaces or removes files with these names.
+        if path.name == LOCK_FILE_NAME or path.name.startswith(".automerge-"):
+            raise QueueStateError("AUTOMERGE_STATE_FILE_UNSAFE")
         self.path = path
         self.repositories = frozenset(repositories)
 
@@ -370,8 +374,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--from goes with --unpark or --unpark-all, and they need it")
     if changes and args.source not in args.repository:
         parser.error("--from must be one of the --repository names")
-    store = QueueStore(args.state, repositories=args.repository)
     try:
+        store = QueueStore(args.state, repositories=args.repository)
         if changes:
             result = {"from": args.source, "unparked": _unpark(store, args.source, args.unpark)}
         else:

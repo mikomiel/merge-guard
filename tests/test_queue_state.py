@@ -154,6 +154,15 @@ def refusal(code):
 
 
 @posix
+@pytest.mark.parametrize("name", ["automerge.lock", ".automerge-queue.json"])
+def test_a_reserved_name_is_refused_and_kept(tmp_path, capsys, name):
+    path = state_file(tmp_path, json.dumps(FULL)).rename(tmp_path / name)
+    assert unpark(path, "--from", "example", "--unpark-all") == 2
+    assert json.loads(capsys.readouterr().out) == {"error": "AUTOMERGE_STATE_FILE_UNSAFE"}
+    assert json.loads(path.read_text()) == FULL
+
+
+@posix
 def test_a_saved_state_is_private_compact_and_read_back(tmp_path):
     tmp_path.chmod(0o700)
     store = qs.QueueStore(tmp_path / "queue.json", repositories={"example"})

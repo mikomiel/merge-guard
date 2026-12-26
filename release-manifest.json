@@ -59,9 +59,13 @@
       "sha256": "373dda688ff68e523c88cd9c8ba56445cf916d1b6bdfc2715135bb4bee0239fe",
       "bytes": 42384
     },
+    "merge_guard/queue_order.py": {
+      "sha256": "011f9be211ad5bec941b4c34d4eddd476a560eb389170f8c941e8817f3c60787",
+      "bytes": 14885
+    },
     "merge_guard/queue_state.py": {
-      "sha256": "232b98010e08f58ecb5f658820f6bc5fed91896c36483d5bf05f9b016d1e952b",
-      "bytes": 16938
+      "sha256": "66c9aa9092c3b5eecacaae4b5c7137bc73e5792eeb33940a74a9ed898b57c71d",
+      "bytes": 17196
     },
     "merge_guard/reasons.py": {
       "sha256": "b2ddcbedacbd213f47de1c0f98b24a680d369ac09993abd603727a30f594646c",
