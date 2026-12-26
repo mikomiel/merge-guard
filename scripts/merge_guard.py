@@ -11,7 +11,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-if sys.version_info < (3, 11):
+if sys.version_info < (3, 11):  # noqa: UP036 - a person can start this with any Python
     running = f"{sys.version_info[0]}.{sys.version_info[1]}.{sys.version_info[2]}"
     sys.stderr.write(f"merge-guard requires Python 3.11 or later (running {running}).\n")
     raise SystemExit(2)

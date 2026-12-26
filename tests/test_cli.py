@@ -216,7 +216,7 @@ def test_entrypoint_exits_2_with_clear_message_before_python_3_11():
         "sys.version_info = (3, 10, 0, 'final', 0); "
         f"runpy.run_path({str(script)!r}, run_name='__main__')"
     )
-    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert proc.returncode == 2
     assert "3.11" in proc.stderr
     assert "3.10.0" in proc.stderr
