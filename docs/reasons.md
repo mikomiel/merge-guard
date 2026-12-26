@@ -83,7 +83,7 @@ These appear as a decision, a refusal with exit 1, or inside
 | Code | Cause | Next action |
 | --- | --- | --- |
 | `github_transport_unavailable`, `forgejo_transport_unavailable` | The request did not run or got no answer: `gh` is missing, a timeout, or on Forgejo a network error | Run again. Check the network and the status of the forge |
-| `github_api_failed`, `forgejo_api_failed` | The forge answered with an error or with more than 4 MiB. On GitHub also a failed `gh` call, for example without a network | On GitHub, run `gh auth login` to check the sign in, then check the permissions of the workflow or token and the rate limit and run again. On Forgejo, check the permissions of the workflow or token and the rate limit, then run again |
+| `github_api_failed`, `forgejo_api_failed` | The forge answered with an error or with more than 4 MiB. On GitHub also a failed `gh` call, for example without a network | On GitHub, outside a workflow: check the login with `gh auth status`, then run `gh auth login` or set `GH_TOKEN`. In a workflow, and on Forgejo: check the permissions of the token. Check the rate limit too, then run again |
 | `forge_read_time_exhausted` | Not read, because earlier reads of this run used up the time to wait for an answer | Run again when the forge answers |
 | `github_response_unreadable`, `forgejo_response_unreadable` | The answer cannot be read as JSON. On GitHub it must also be UTF-8 | Run again |
 | `github_check_runs_total_changed`, `github_check_runs_incomplete`, `forgejo_page_total_changed`, `forgejo_page_item_repeated`, `forgejo_pagination_incomplete` | A list changed, or was not complete, while the gate read it | Run again when the checks are quiet |

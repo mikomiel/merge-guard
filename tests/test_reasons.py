@@ -10,6 +10,8 @@ import ast
 import re
 from pathlib import Path
 
+from merge_guard import reasons
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = [
     *sorted((ROOT / "merge_guard").glob("*.py")),
@@ -128,13 +130,9 @@ def _table_codes() -> set[str]:
 
 
 def test_github_api_failed_names_gh_auth_login() -> None:
-    row = next(
-        line
-        for line in (ROOT / "docs" / "reasons.md").read_text().splitlines()
-        if "`github_api_failed`" in line
-    )
-    assert "`gh auth login`" in row
-    assert "On Forgejo" in row
+    text = reasons.describe([{"code": "github_api_failed"}])[0]["next_action"]
+    assert "`gh auth login`" in text
+    assert "on Forgejo" in text
 
 
 def test_every_refusal_code_has_a_row():
