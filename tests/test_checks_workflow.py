@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,3 +46,11 @@ def test_the_docs_limit_a_dispatch_to_the_checks_it_produces():
     assert "restores only the required checks that the dispatched workflow produces" in text
     assert "dependency-review" in text
     assert "reopening or pushing" in text
+
+
+@pytest.mark.parametrize("name", ["checks", "forgejo"])
+def test_only_a_newer_commit_of_the_same_pull_request_cancels_a_run(name):
+    path = ROOT / ".github" / "workflows" / f"{name}.yml"
+    assert yaml.safe_load(path.read_text(encoding="utf-8"))["concurrency"] == {
+        "group": "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}",
+        "cancel-in-progress": True}
