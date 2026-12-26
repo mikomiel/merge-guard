@@ -1,8 +1,9 @@
 # Copy to `.github/workflows/release.yml` and keep the jobs that your product needs:
-# `python` and `pypi` for a package, `image` for a service. `verify` and `finalize`
-# stay. When you remove a job, remove it from every `needs` too, and remove
-# `pypi-project` together with `pypi`. With `image` alone, set `files: "false"`. Replace
-# the placeholder values: the 40-hex SHA of a merge-guard release, `owner` and `my-tool`.
+# `python` and `pypi` for a package, `go` for Go programs, `image` for a service.
+# `verify` and `finalize` stay. When you remove a job, remove it from every `needs`
+# too, and remove `pypi-project` together with `pypi`. With `image` alone, set
+# `files: "false"`. Replace the placeholder values: the 40-hex SHA of a merge-guard
+# release, `owner` and `my-tool`.
 # docs/release-actions.md has the setup and the recovery.
 name: release
 
@@ -38,6 +39,38 @@ jobs:
         with:
           command: my-tool --help
 
+  go:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          # Go reads the version of a module from the tag.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: mikomiel/merge-guard/actions/go-check@0000000000000000000000000000000000000000
+      - uses: mikomiel/merge-guard/actions/release-go@0000000000000000000000000000000000000000
+        with:
+          version: ${{ needs.verify.outputs.version }}
+          packages: ./cmd/my-tool
+          targets: |
+            linux/amd64
+            windows/amd64
+          output: ${{ runner.temp }}/release-go
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-go
+          path: ${{ runner.temp }}/release-go/*.tar.gz
+          if-no-files-found: error
+
   image:
     needs: verify
     runs-on: ubuntu-24.04
@@ -56,7 +89,7 @@ jobs:
   # action. It runs no code of the repository. An upload cannot be taken back, so it
   # waits for everything that can fail.
   pypi:
-    needs: [python, image]
+    needs: [python, go, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: pypi
@@ -73,7 +106,7 @@ jobs:
           skip-existing: true
 
   finalize:
-    needs: [verify, python, image, pypi]
+    needs: [verify, python, go, image, pypi]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

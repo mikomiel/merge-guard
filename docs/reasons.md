@@ -266,3 +266,22 @@ draft, except for `not_immutable`. See [release actions](release-actions.md).
 | `not_immutable` | The release is public but can still change | Turn on immutable releases before the next release |
 | `release_python_refused` | The build did not give one wheel and one sdist | Correct the package build |
 | `release_image_refused` | The image could not be checked or tagged. The line says why | Follow that line, then run the failed jobs again |
+
+## Go actions
+
+The line starts with `release_go_refused:` or `go_check_refused:`. Nothing is published:
+correct the cause and run the job again. See [Go programs](release-actions.md#go-programs).
+
+| Code | Cause | Next action |
+| --- | --- | --- |
+| `go_missing` | `go` is not on `PATH` | Run `actions/setup-go` before the action |
+| `version_invalid`, `packages_invalid`, `targets_invalid`, `version_variable_invalid`, `duration_invalid`, `fuzz_invalid` | An input does not have its form | Correct the input |
+| `working_directory_missing` | `working-directory` is not a directory | Correct the input |
+| `output_inside_checkout`, `output_exists` | `output` is in the checkout, or holds a result already | Name an empty directory outside the checkout |
+| `command_failed`, `check_failed` | A command failed. Its output is above the line | Fix what it reports |
+| `package_invalid` | A package is not a main package, or two have the same name | Correct `packages` |
+| `version_unproven` | The program does not record the version of an unmodified checkout | Fetch the tags, keep the checkout clean, or name a `version-variable` |
+| `version_variable_unknown` | The linker did not set the variable | Name a string variable that the program uses |
+| `license_missing` | A module or the repository has no `LICENSE` or `COPYING` | Add the file, or remove the dependency |
+| `unformatted` | `gofmt` would change the named files | Run `gofmt -w` on them |
+| `fuzz_missing` | The package has no fuzz test with that name | Correct `fuzz` |

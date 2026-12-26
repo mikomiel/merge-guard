@@ -1,7 +1,8 @@
 # Release actions
 
 Four composite actions publish a release in the same way for a Python package, a
-container image, a set of files or an action. One person merges the release pull
+container image, a set of files or an action. Two more actions [check and build Go
+programs](#go-programs). One person merges the release pull
 request, and nothing else is needed: the tag starts the workflow, and the GitHub
 Release becomes visible only when every other channel already works.
 
@@ -9,6 +10,7 @@ Release becomes visible only when every other channel already works.
 |---|---|---|
 | `actions/release-verify` | Checks the tag and gives its `version` | A tag that is not on `main`, does not match the version files, or moved |
 | `actions/release-python` | Builds and uploads the wheel and the sdist, then installs the wheel in a clean environment and runs its command | A build that does not install or start |
+| `actions/release-go` | Builds static Go programs and archives each with the licences of what it links | A version that it cannot prove, a module without a licence, or an output inside the checkout |
 | `actions/release-image` | Builds amd64 and arm64 with an SBOM and an attestation, then tags the image | An image that has no attestation or that nobody can pull without an account |
 | `actions/release-finalize` | Replaces the files of the draft with the files of this run and `SHA256SUMS`, attests them and publishes the release | Two files with one name, a moved tag, files that differ from PyPI, or a published release with other files |
 
@@ -73,6 +75,83 @@ To verify the files of a release:
 sha256sum --check --ignore-missing SHA256SUMS
 gh attestation verify my_tool-1.2.3-py3-none-any.whl --repo owner/name
 ```
+
+## Go programs
+
+`actions/go-check` and `actions/release-go` need `go` on the runner: run `actions/setup-go`
+first. They do not install Go, attest, upload or publish. The `go` job of
+[`examples/release.yml`](../examples/release.yml) shows both:
+
+```yaml
+  go:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0  # Go reads the version from the tag
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: mikomiel/merge-guard/actions/release-go@<commit SHA>
+        with:
+          version: ${{ needs.verify.outputs.version }}
+          packages: ./cmd/my-tool
+          targets: |
+            linux/amd64
+            windows/amd64
+          output: ${{ runner.temp }}/release-go
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-go
+          path: ${{ runner.temp }}/release-go/*.tar.gz
+          if-no-files-found: error
+```
+
+Name the job in `needs` of `finalize`.
+
+### `release-go`
+
+| Input | Meaning |
+|---|---|
+| `version` | Required. `X.Y.Z` without `v` |
+| `packages` | Required. Main packages, one per line: `.` or `./cmd/tool` |
+| `targets` | Required. `GOOS/GOARCH`, one per line |
+| `output` | Required. A directory outside the checkout |
+| `working-directory` | The module, default `.` |
+| `version-variable` | The string variable that gets the version, for example `main.version` |
+
+For each package and target, `output` gets `<name>_<version>_<os>_<arch>/` and the same
+tree as `.tar.gz`. It holds the program and `licenses/`: the `LICENSE` of the repository,
+and the licence and notice files of the Go library (`licenses/go/`) and of each linked
+module (`licenses/<module path>/`). `<name>` is the last part of the import path, as with
+`go install`. The same commit and Go version give the same bytes.
+
+Without `version-variable`, each program must record `v<version>` of an unmodified
+checkout. A tag `vX.Y.Z` does not version a module in a subdirectory, so name a variable
+there. The action then checks, without running the program, that the linker set the
+variable. A variable with a computed initial value, or one that the program assigns while
+it runs, is not detected. Use a target that `go tool nm` can read; it cannot read
+WebAssembly.
+
+### `go-check`
+
+It runs `go mod tidy -diff`, `go mod verify`, `gofmt`, `go vet`, `go test -race -shuffle=on`,
+then `go vet` and `go build` for each target, then the fuzz tests. It stops at the first
+failure with `go_check_refused:`.
+
+| Input | Meaning |
+|---|---|
+| `working-directory` | The module, default `.` |
+| `targets` | Cross-build targets, `GOOS/GOARCH`, one per line |
+| `test-timeout` | Default `120s` |
+| `fuzz` | Lines of `<package> <FuzzName>` |
+| `fuzz-time` | Time for each line of `fuzz`, default `10s` |
 
 ## Images
 

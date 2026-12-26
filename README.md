@@ -115,7 +115,8 @@ your repository.
   [CI evidence](docs/ci-evidence.md), [commit proofs](docs/git-proof.md),
   [merge executors](docs/executor-operations.md),
   [reusable workflows](docs/reusable-workflows.md),
-  [release actions](docs/release-actions.md).
+  [release actions](docs/release-actions.md), with
+  [Go checks and builds](docs/release-actions.md#go-programs).
 - Contribute: [CONTRIBUTING.md](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md),
   [maintaining and releases](docs/maintaining.md), [direction](docs/direction.md).
 

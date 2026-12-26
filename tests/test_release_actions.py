@@ -84,9 +84,10 @@ def test_the_example_uses_each_action_and_publishes_only_after_what_can_fail():
     assert {name: job.get("needs") for name, job in jobs.items()} == {
         "verify": None,
         "python": "verify",
+        "go": "verify",
         "image": "verify",
-        "pypi": ["python", "image"],
-        "finalize": ["verify", "python", "image", "pypi"],
+        "pypi": ["python", "go", "image"],
+        "finalize": ["verify", "python", "go", "image", "pypi"],
     }
     # PyPI trusts this job, so it runs no script and holds no other grant.
     assert jobs["pypi"]["permissions"] == {"id-token": "write"}
