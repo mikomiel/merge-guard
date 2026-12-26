@@ -105,8 +105,11 @@ def test_find_refuses_a_list_that_it_cannot_read_completely(forge, monkeypatch, 
 
 def test_publish_maps_each_conclusion_and_a_missing_job(forge):
     conclusions = {1: "success", 2: "failure", 3: "cancelled", 4: None, 6: "success", 7: "failure"}
-    forge.jobs = {"total_count": 6, "jobs": [
-        {"name": f"scan #{number}", "conclusion": value} for number, value in conclusions.items()]}
+    jobs = [{"name": name.format(number), "conclusion": value}
+            for number, value in conclusions.items()
+            for name in ("scan #{}", "codeql #{} actions", "codeql #{} python",
+                         "codeql #{} javascript")]
+    forge.jobs = {"total_count": len(jobs), "jobs": jobs}
     targets = [{"number": n, "head": f"{min(n, 6):040x}", "base": "b" * 40} for n in range(1, 8)]
     assert fork_scan.main(["publish", json.dumps(targets)]) == 0
     assert [forge.sent[f"{n:040x}"]["state"] for n in range(1, 7)] == [
@@ -114,7 +117,12 @@ def test_publish_maps_each_conclusion_and_a_missing_job(forge):
     assert forge.sent[f"{1:040x}"] | {"description": ""} == {
         "state": "success", "context": "fork scan", "description": "",
         "target_url": f"https://github.com/{REPO}/actions/runs/7"}
-    forge.jobs["total_count"], forge.sent = 9, {}
+    for value, state in (("failure", "failure"), ("cancelled", "error"), (None, "error")):
+        jobs[2]["conclusion"] = value
+        assert fork_scan.main(["publish", json.dumps(targets[:1])]) == 0
+        assert forge.sent[f"{1:040x}"]["state"] == state
+    assert all(len(text) <= 140 for text in fork_scan.DESCRIPTIONS.values())  # GitHub's limit
+    forge.jobs["total_count"], forge.sent = 99, {}
     assert fork_scan.main(["publish", json.dumps(targets)]) == 2 and not forge.sent
 
 
@@ -123,8 +131,11 @@ class Pull:
 
     def __init__(self, tmp_path):
         self.source, self.repo = tmp_path / "source", tmp_path / "pull.git"
+        self.candidate, self.sarif = tmp_path / "pull/candidate", tmp_path / "sarif"
         self.source.mkdir()
+        self.sarif.mkdir()
         self.git("init", "--quiet", "--initial-branch=main")
+        (self.source / "old.py").write_text("old = 1\n")
         self.base = self.commit("base")
 
     def git(self, *args):
@@ -143,8 +154,12 @@ class Pull:
         self.git("update-ref", "refs/pull/3/head", "HEAD")
         return fork_scan.main(["fetch", "3", head, self.base, str(self.source), str(self.repo)])
 
-    def secrets(self, gitleaks):
-        return fork_scan.main(["secrets", str(self.repo), self.base, self.head, str(gitleaks)])
+    def scan(self, command, *last):
+        return fork_scan.main([command, str(self.repo), self.base, self.head, *map(str, last)])
+
+    def files(self):
+        assert self.fetch(self.commit("change")) == 0
+        return self.scan("files", self.candidate)
 
 
 @pytest.fixture
@@ -170,6 +185,36 @@ def test_fetch_refuses_a_head_that_moved(change, capsys):
     assert "head moved" in capsys.readouterr().out
 
 
+def test_files_are_exact_and_no_link_is_followed(change, capsys):
+    source = change.source
+    (source / ".gitattributes").write_text("hidden.py export-ignore\n*.txt text eol=crlf ident\n")
+    (source / "hidden.py").write_text("hidden = 1\n")
+    (source / "a.txt").write_bytes(b"$Id$\n")
+    (source / "link").symlink_to("/etc/hostname")
+    change.commit("files")
+    change.git("update-index", "--add", "--cacheinfo", f"160000,{'c' * 40},module")
+    change.git("commit", "--quiet", "--message", "module")
+    assert change.fetch(change.git("rev-parse", "HEAD")) == 0
+    assert change.scan("files", change.candidate) == 0
+    written = {p.name: p.read_bytes() for p in change.candidate.iterdir()}
+    assert written["hidden.py"] == b"hidden = 1\n" and written["a.txt"] == b"$Id$\n"
+    assert written["link"] == b"/etc/hostname" and not (change.candidate / "link").is_symlink()
+    assert "module" not in written and ".git" not in written
+    assert "submodule, not fetched: module" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name, languages", [
+    ("a.md", "actions"), ("a.PY", "actions python"), ("a.mts", "actions javascript")])
+def test_files_names_the_languages_and_leaves_tsconfig_out(change, forge, name, languages):
+    (change.source / name).write_text("")
+    (change.source / "tsconfig.build.json").write_text("{}")
+    (change.source / "old.py").unlink()
+    assert change.files() == 0
+    assert {path.name for path in change.candidate.iterdir()} == {name}
+    output = Path(os.environ["GITHUB_OUTPUT"]).read_text()
+    assert f"languages={languages}\n" in output
+
+
 def test_output_holds_no_command_and_no_escape(capsys):
     fork_scan.show("::error::a\n::error::b\r\x1b[31m ##[add-mask]c \u202e")
     out = capsys.readouterr().out
@@ -193,13 +238,13 @@ def test_secret_scan_reads_no_setting_of_the_pull_request(
     monkeypatch.chdir(change.source)
     (change.source / ".gitattributes").write_text("* -diff binary\n")
     assert change.fetch(change.commit("clean")) == 0
-    assert change.secrets(gitleaks) == 0
+    assert change.scan("secrets", gitleaks) == 0
     shutil.rmtree(change.repo)
     (change.source / "a.py").write_text("x = 1\n" + SECRET)
     change.commit("add")
     (change.source / "a.py").unlink()
     assert change.fetch(change.commit("remove")) == 0
-    assert change.secrets(gitleaks) == 1
+    assert change.scan("secrets", gitleaks) == 1
     out = capsys.readouterr().out
     assert "(generic-api-key): a.py:2 in commit" in out and "(generic-api-key): a.py\n" in out
     assert SECRET[11:43] not in out
@@ -225,7 +270,7 @@ def test_secret_scan_reads_what_a_diff_leaves_out(change, gitleaks, place, capsy
         change.git("merge", "--quiet", "--no-commit", "--no-ff", "side")
         (change.source / "a.py").write_text(SECRET)
     assert change.fetch(change.commit(message)) == 0
-    assert change.secrets(gitleaks) == 1
+    assert change.scan("secrets", gitleaks) == 1
     # A place in a commit comes from the first scan, any other one from the second.
     out = capsys.readouterr().out
     assert ("in commit" in out) == (place in ("binary", "merge"))
@@ -239,10 +284,63 @@ def test_secret_scan_is_an_error_without_a_commit_or_a_working_tool(change, gitl
         tool = tmp_path / f"tool{number}"
         tool.write_text(f"#!/bin/sh\n{code}\n")
         tool.chmod(0o755)
-        assert change.secrets(tool) == 2
-    assert change.secrets(gitleaks) == 0
+        assert change.scan("secrets", tool) == 2
+    assert change.scan("secrets", gitleaks) == 0
     change.head = before
-    assert change.secrets(gitleaks) == 2
+    assert change.scan("secrets", gitleaks) == 2
+
+
+def sarif(path, severity, level=None, default="warning"):
+    properties = {} if severity is None else {"security-severity": severity}
+    rule = {"id": "r", "properties": properties, "defaultConfiguration": {"level": default}}
+    result = {"ruleId": "r", "locations": [{"physicalLocation": {
+        "artifactLocation": {"uri": path}, "region": {"startLine": 4}}}]}
+    if level:
+        result["level"] = level
+    return {"runs": [{"tool": {"driver": {}, "extensions": [{"rules": [rule]}]},
+                      "results": [result]}]}
+
+
+@pytest.mark.parametrize("report, code", [
+    (sarif("new%20file.py", "7.0"), 1),
+    (sarif("new%20file.py", "6.9"), 0),
+    (sarif("new%20file.py", None, "error"), 1),
+    (sarif("new%20file.py", "1.0", default="error"), 1),
+    (sarif("new%20file.py", None), 0),
+    (sarif("old.py", "9.8", "error"), 0),
+    ({"runs": []}, 2),
+    ({}, 2),
+    (None, 2),
+])
+def test_findings_need_a_strong_result_in_a_changed_file(change, report, code, capsys):
+    (change.source / "new file.py").write_text("new = 1\n")
+    assert change.files() == 0
+    if report is not None:
+        (change.sarif / "actions.sarif").write_text(json.dumps(report))
+    assert change.scan("findings", change.sarif, "actions") == code
+    assert ("r: new file.py:4" in capsys.readouterr().out) == ("new%20file" in str(report))
+
+
+def test_findings_name_the_changed_code_that_codeql_did_not_read(change, capsys):
+    for name in ("read.py", "partly.py", "unread.py", "other.txt"):
+        (change.source / name).write_text("")
+    assert change.files() == 0
+    report = sarif("candidate/read.py", "9.8")
+    report["runs"][0]["invocations"] = [{"toolExecutionNotifications": [
+        {"descriptor": {"id": f"py/{kind}"}, "locations": [
+            {"physicalLocation": {"artifactLocation": {"uri": f"candidate/{name}.py"}}}]}
+        for kind, name in (("diagnostics/successfully-extracted-files", "read"),
+                           ("diagnostics/successfully-extracted-files", "partly"),
+                           ("diagnostics/syntax-error", "partly"),
+                           ("baseline/expected-extracted-files", "read"),
+                           ("baseline/expected-extracted-files", "unread"))]}]
+    (change.sarif / "python.sarif").write_text(json.dumps(report))
+    assert change.scan("findings", change.sarif, "python") == 1
+    out = capsys.readouterr().out
+    assert "r: read.py:4" in out and "did not read 2 of 3 changed python file(s)" in out
+    assert "completely: partly.py" in out and "completely: unread.py" in out
+    (change.sarif / "python.sarif").write_text(json.dumps(sarif("read.py", "9.8")))
+    assert change.scan("findings", change.sarif, "python") == 2
 
 
 def test_the_workflow_keeps_the_pull_request_away_from_write_access():
@@ -254,9 +352,12 @@ def test_the_workflow_keeps_the_pull_request_away_from_write_access():
     jobs = document["jobs"]
     assert {name: job["permissions"] for name, job in jobs.items()} == {
         "find": {"contents": "read", "pull-requests": "read", "statuses": "read"},
-        "scan": {"contents": "read"},
+        "scan": {"contents": "read"}, "codeql": {"contents": "read"},
         "publish": {"contents": "read", "actions": "read", "statuses": "write"}}
     assert jobs["scan"]["name"] == "scan #${{ matrix.target.number }}"
+    assert jobs["codeql"]["name"] == "codeql #${{ matrix.target.number }} ${{ matrix.language }}"
+    assert jobs["codeql"]["strategy"]["matrix"]["language"] == ["actions", *fork_scan.CODE]
+    assert jobs["publish"]["needs"] == ["find", "scan", "codeql"]
     assert jobs["find"]["if"] == (
         "github.event_name != 'workflow_dispatch' "
         "|| github.ref == format('refs/heads/{0}', github.event.repository.default_branch)")
@@ -270,7 +371,17 @@ def test_the_workflow_keeps_the_pull_request_away_from_write_access():
             if step.get("uses", "").startswith("actions/checkout@"):
                 assert step["with"]["persist-credentials"] is False
                 assert step["with"]["ref"] == "${{ github.event.repository.default_branch }}"
-        assert ("github.token" in str(job)) == (name != "scan")
+        assert ("github.token" in str(job)) == (name not in ("scan", "codeql"))
     assert not re.search(r"\buses: \S+@[0-9a-f]{40}(?!\s+# v\d)", text)
-    steps = {step.get("uses", "").partition("@")[0]: step for step in jobs["scan"]["steps"]}
+    steps = {step.get("uses", "").partition("@")[0]: step for step in
+             jobs["scan"]["steps"] + jobs["codeql"]["steps"]}
+    init = steps["github/codeql-action/init"]["with"]
+    assert init["trap-caching"] is False and "config-file" not in init and "build-mode" not in init
+    # The Python extractor starts Python in the source directory: only `pull` is safe.
+    assert init["source-root"] == "${{ matrix.language == 'actions' && 'pull/candidate' || 'pull' }}"
+    files = next(step for step in jobs["codeql"]["steps"] if step.get("id") == "files")
+    assert files["run"].endswith('"$GITHUB_WORKSPACE/pull/candidate"')
+    assert jobs["codeql"]["env"]["CODEQL_OVERLAY_DATABASE_MODE"] == "none"
+    analyze = steps["github/codeql-action/analyze"]["with"]
+    assert (analyze["upload"], analyze["upload-database"]) == ("never", False)
     assert "config-file" not in steps["actions/dependency-review-action"]["with"]
