@@ -497,12 +497,24 @@ Problem in required_checks: setup_check_not_required (review)
    Cause: Not there
    Next: Add it
 
-Not checked, strict: github_api_failed (HTTP 403)
-   Token needs: Contents: read, Administration: read
-
-Not checked, protection: github_api_failed (HTTP 403)
+Not checked, strict, protection: github_api_failed (HTTP 403)
    Token needs: Contents: read, Administration: read
 """, "")
+
+
+def test_the_text_groups_checks_that_could_not_run_for_the_same_reason(doctor):
+    changes = dict.fromkeys(GOOD, 401)
+    code, out, err = doctor(changes, "--text")
+    assert (code, err) == (cli.EXIT_OK, "")
+    assert out.splitlines()[0] == f"Problems: 0. Not checked: {len(ALL_CHECKS)}. OK: none."
+    assert out.count("   Cause:") == 1
+    assert out.count("   Next:") == 1
+    assert f"Not checked, {', '.join(ALL_CHECKS)}: github_api_failed (HTTP 401)" in out
+    assert "   Token needs: Metadata: read, Contents: write, Contents: read, Administration: read, " \
+           "Administration: write, Actions: read" in out
+    json_code, json_out, json_err = doctor(changes)
+    assert (json_code, json_err) == (cli.EXIT_OK, "")
+    assert [item["check"] for item in json.loads(json_out)["result"]["checks"]] == ALL_CHECKS
 
 
 @pytest.mark.parametrize(("flags", "forge", "code"), [
