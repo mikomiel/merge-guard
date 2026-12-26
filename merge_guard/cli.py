@@ -65,7 +65,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def read_policy(path: str) -> mg.Policy:
-    data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    data = tomllib.loads(Path(path).read_text(encoding="utf-8-sig"))
     return mg.load_policy(data)
 
 
