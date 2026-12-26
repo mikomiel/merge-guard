@@ -525,19 +525,6 @@
     {
       "request": {
         "method": "GET",
-        "path": "/repos/example/widgets/actions/runs?head_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&limit=50&page=1"
-      },
-      "response": {
-        "status": 200,
-        "body": {
-          "total_count": 0,
-          "workflow_runs": []
-        }
-      }
-    },
-    {
-      "request": {
-        "method": "GET",
         "path": "/user"
       },
       "response": {

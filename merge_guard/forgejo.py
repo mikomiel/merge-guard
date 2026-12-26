@@ -196,6 +196,8 @@ class Forgejo:
         self._opener = opener or urllib.request.build_opener(*handlers)
         self._page_size: int | None = None
         self._identity: int | None = None
+        #: The head and jobs that ``check_runs`` read, for one ``statuses`` call.
+        self._saved_jobs: tuple[str, list[tuple[dict[str, Any], dict[str, Any]]]] | None = None
 
     @classmethod
     def from_environment(cls, policy: mg.Policy, apply: bool = False) -> Forgejo:
@@ -496,9 +498,14 @@ class Forgejo:
         otherwise its conclusion is the first in ``WORST_FIRST`` that one of
         them has. A failed job therefore keeps the check red, and a job that
         was skipped in one run does not fail a check that another run passed.
+
+        Every call reads the jobs again and saves them for the next ``statuses``.
         """
+        self._saved_jobs = None
+        read = self._jobs(sha)
+        self._saved_jobs = (sha, read)
         named: dict[str, list[dict[str, Any]]] = {}
-        for _run, job in self._jobs(sha):
+        for _run, job in read:
             named.setdefault(job["name"], []).append(job)
         result = []
         for name, jobs in named.items():
@@ -529,11 +536,16 @@ class Forgejo:
         deleted, so a status with no creator is left out only when its context
         ends as the copy of a job of this commit does: ``/ <job> (<event>)``.
         Every other status stays, so a red one still blocks the merge.
+
+        The jobs that the last ``check_runs`` saved for this commit are used
+        once. Every call drops them, also a call that fails or needs no jobs.
         """
+        saved, self._saved_jobs = self._saved_jobs, None
         items = self._statuses(sha)
         copies: tuple[str, ...] = ()
         if any(item["creator"] is None for item in items):
-            copies = tuple(f" / {job['name']} ({event})" for run, job in self._jobs(sha)
+            read = saved[1] if saved is not None and saved[0] == sha else self._jobs(sha)
+            copies = tuple(f" / {job['name']} ({event})" for run, job in read
                            if (event := _status_event(run)) is not None)
         return [{"id": item.get("id"), "context": item.get("context"), "state": item["status"],
                  "description": item.get("description"), "creator": self._creator(item["creator"])}

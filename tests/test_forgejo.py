@@ -528,6 +528,74 @@ def test_only_a_creatorless_copy_of_a_job_of_the_head_is_left_out_of_the_statuse
         (1, {"login": mg.GATE_PUBLISHER[0], "type": mg.GATE_PUBLISHER[1]})]
 
 
+def jobs_read(state):
+    """One read of the jobs of HEAD: the run list and the jobs of its one run."""
+    return [runs_page(1, [run(31)], 1), jobs_of(31, [job(301, 31, "checks", state)])]
+
+
+def statuses_read():
+    """One read of the statuses of HEAD: the copy of the job and another red status."""
+    listed = [status(2, "CI / checks (pull_request)", "failure"), status(1, "other", "failure")]
+    return page(f"/repos/example/widgets/statuses/{HEAD}?sort=leastindex", 1, listed, 2)
+
+
+def recorded(*exchanges):
+    served = Exchanges([settings(), *exchanges])
+    return forgejo.Forgejo(policy(), FORGEJO_URL, FORGEJO_TOKEN,
+                           opener=ForgejoOpener(served)), served
+
+
+def test_check_runs_and_statuses_of_one_head_read_its_jobs_once():
+    api, served = recorded(*jobs_read("success"), statuses_read(), *jobs_read("failure"))
+    assert [check["conclusion"] for check in api.check_runs(HEAD)] == ["success"]
+    assert [item["context"] for item in api.statuses(HEAD)] == ["other"]
+    assert len(served.pending) == 2  # the jobs were read once for the pair
+    assert [check["conclusion"] for check in api.check_runs(HEAD)] == ["failure"]
+    assert served.pending == []
+
+
+def test_statuses_reads_the_jobs_on_its_own_and_saves_none():
+    api, served = recorded(statuses_read(), *jobs_read("success"),
+                           statuses_read(), *jobs_read("success"))
+    for _ in range(2):
+        assert [item["context"] for item in api.statuses(HEAD)] == ["other"]
+    assert served.pending == []
+
+
+def test_a_failed_statuses_read_drops_the_saved_jobs():
+    failed = statuses_read()
+    failed["response"] = {"status": 500}
+    api, served = recorded(*jobs_read("success"), failed, statuses_read(), *jobs_read("success"))
+    api.check_runs(HEAD)
+    with pytest.raises(ApiError, match="forgejo_api_failed"):
+        api.statuses(HEAD)
+    api.statuses(HEAD)
+    assert served.pending == []
+
+
+def test_a_failed_check_runs_leaves_no_saved_jobs():
+    unusable = jobs_of(31, [job(301, 31, "checks", "paused")])
+    api, served = recorded(*jobs_read("success"), runs_page(1, [run(31)], 1), unusable,
+                           statuses_read(), *jobs_read("success"))
+    api.check_runs(HEAD)
+    with pytest.raises(ApiError, match="forgejo_job_unusable"):
+        api.check_runs(HEAD)
+    api.statuses(HEAD)
+    assert served.pending == []
+
+
+def test_saved_jobs_are_not_used_for_another_head():
+    other = "b" * 40
+    listed = page(f"/repos/example/widgets/statuses/{other}?sort=leastindex", 1,
+                  [status(1, "CI / checks (pull_request)", "failure")], 1)
+    none_there = runs_page(1, [], 0)
+    none_there["request"]["path"] = none_there["request"]["path"].replace(HEAD, other)
+    api, served = recorded(*jobs_read("success"), listed, none_there)
+    api.check_runs(HEAD)
+    assert [item["context"] for item in api.statuses(other)] == ["CI / checks (pull_request)"]
+    assert served.pending == []
+
+
 def test_the_github_adapter_writes_and_confirms_a_comment():
     api = github.GitHub(policy("github"), apply=True)
     calls = []
