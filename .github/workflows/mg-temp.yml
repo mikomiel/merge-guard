@@ -1,6 +1,8 @@
 name: mg-temp
 on:
   workflow_dispatch:
+  push:
+    branches: [fix-readable-cli-help-202]
 permissions:
   contents: write
 jobs:
