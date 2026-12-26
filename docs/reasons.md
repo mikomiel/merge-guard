@@ -66,6 +66,7 @@ A status `success` is not in this table.
 | `untrusted_review_status` | Decision | The newest gate status was not written by GitHub Actions, or on Forgejo by the account of the token | Run the review workflow again. Find out what else writes that status |
 | `additional_status_not_green` | Decision | Another commit status is not `success` | Wait for that system, or fix the failure |
 | `configured_reviewer_required_for_automerge` | Decision | Only a maintainer approved. An unattended merge needs the configured reviewer | Request that reviewer's approval, or a person merges |
+| `pull_request_from_fork` | Decision | The head branch is not in the gated repository, for example in a fork. A deleted fork, or an answer that does not name the repository, counts too | A person reviews and merges. This is the rule, not a fault |
 | `sensitive_paths` | Decision | A changed path, old or new, is not in `[paths].ordinary` | A person reviews and merges. This is the rule, not a fault |
 | `pull_text_unusable` | Decision | The forge gave no title, or a description that is not text, so the gate cannot write the text of the [squash commit](cli.md#the-squash-commit) or the [merge commit](cli.md#the-merge-commit) | Run again. If it repeats, correct the title, or a person merges |
 | `head_is_behind_base` | Decision | The head does not contain the base commit | Update the branch from the base branch |
@@ -168,7 +169,7 @@ cannot be read or is not TOML gives the error text in place of the codes
 
 | Code | Cause | Next action |
 | --- | --- | --- |
-| `setup_reviewer_mismatch` | `reviewer_id` belongs to an account with another login or type, so no approval of the reviewer counts | Correct `reviewer_id`, `reviewer_login` and `reviewer_type`. See [how to find the ID](../README.md#2-fill-the-policy) |
+| `setup_reviewer_mismatch` | `reviewer_id` belongs to an account with another login or type, so no approval of the reviewer counts | Correct `reviewer_id`, `reviewer_login` and `reviewer_type`. See [how to find the ID](setup.md#2-fill-the-policy) |
 | `setup_repository_mismatch` | GitHub calls the repository by another name, for example in other letter case or after a rename. The gate compares exactly, so each write is refused | Set `name` in `[repository]` to the name that `names` shows |
 | `setup_squash_not_allowed` | The repository does not allow squash merging, the method in the policy | Turn on "Allow squash merging" in the repository settings, or set [`merge_method = "merge"`](cli.md#the-merge-commit) |
 | `setup_ruleset_blocks_squash` | A ruleset for the base branch does not allow squash merging, the method in the policy. `names` holds the number of the ruleset | Open `https://github.com/<owner>/<repo>/rules/<number>`, and add "Squash" to the allowed merge methods of the rule "Require a pull request before merging", or set [`merge_method = "merge"`](cli.md#the-merge-commit). Change a ruleset of an organization or an enterprise in the settings there |
@@ -176,7 +177,7 @@ cannot be read or is not TOML gives the error text in place of the codes
 | `setup_ruleset_blocks_merge_commit` | A ruleset for the base branch does not allow a merge commit, the method in the policy. `names` holds the number of the ruleset | Open `https://github.com/<owner>/<repo>/rules/<number>`, and add "Merge" to the allowed merge methods of the rule "Require a pull request before merging", or set `merge_method = "squash"`. Change a ruleset of an organization or an enterprise in the settings there |
 | `setup_linear_history_required` | The base branch requires a linear history, so GitHub refuses the merge commit that the policy asks for. `names` holds the number of the ruleset, or the branch for the classic protection | Turn off "Require linear history" in that ruleset or protection rule, or set `merge_method = "squash"` |
 | `setup_base_not_default` | `base_branch` is not the default branch, and GitHub starts the gate workflows only from the default branch | Correct `base_branch`, or change the default branch |
-| `setup_base_not_protected` | The base branch has no protection, so each write of the gate is refused | [Protect the branch](../README.md#4-merge-the-files-then-protect-the-branch) |
+| `setup_base_not_protected` | The base branch has no protection, so each write of the gate is refused | [Protect the branch](setup.md#4-merge-the-files-then-protect-the-branch) |
 | `setup_check_not_required` | The branch protection does not require these checks, so a person can merge without them | Check that each of them that `required_checks` names is exactly the name of a CI job. If not, correct `required_checks`. Then add them to the required status checks of the branch |
 | `setup_check_source_not_actions` | The branch protection takes these checks from any source, or from an app that is not GitHub Actions | Select GitHub Actions as the source of each |
 | `setup_not_strict` | GitHub can merge a branch that is behind its base, so the checks did not run on the merged code | Turn on "Require branches to be up to date before merging" |
@@ -265,3 +266,22 @@ draft, except for `not_immutable`. See [release actions](release-actions.md).
 | `not_immutable` | The release is public but can still change | Turn on immutable releases before the next release |
 | `release_python_refused` | The build did not give one wheel and one sdist | Correct the package build |
 | `release_image_refused` | The image could not be checked or tagged. The line says why | Follow that line, then run the failed jobs again |
+
+## Go actions
+
+The line starts with `release_go_refused:` or `go_check_refused:`. Nothing is published:
+correct the cause and run the job again. See [Go programs](release-actions.md#go-programs).
+
+| Code | Cause | Next action |
+| --- | --- | --- |
+| `go_missing` | `go` is not on `PATH` | Run `actions/setup-go` before the action |
+| `version_invalid`, `packages_invalid`, `targets_invalid`, `version_variable_invalid`, `duration_invalid`, `fuzz_invalid` | An input does not have its form | Correct the input |
+| `working_directory_missing` | `working-directory` is not a directory | Correct the input |
+| `output_inside_checkout`, `output_exists` | `output` is in the checkout, or holds a result already | Name an empty directory outside the checkout |
+| `command_failed`, `check_failed` | A command failed. Its output is above the line | Fix what it reports |
+| `package_invalid` | A package is not a main package, two have the same name, or one is named `licenses` | Correct `packages` |
+| `version_unproven` | The program does not record the version of an unmodified checkout | Fetch the tags, keep the checkout clean, or name a `version-variable` |
+| `version_variable_unknown` | The linker did not set the variable | Name a string variable that the program uses |
+| `license_missing` | A module or the repository has no `LICENSE` or `COPYING` file | Add the file, or remove the dependency |
+| `unformatted` | `gofmt` would change the named files | Run `gofmt -w` on them |
+| `fuzz_missing` | The package has no fuzz test with that name | Correct `fuzz` |

@@ -1,0 +1,35 @@
+name: go-check
+description: Check a Go module - tidy, verify, gofmt, vet, race tests, cross-builds and short fuzzing.
+inputs:
+  working-directory:
+    description: The directory of the Go module.
+    required: false
+    default: "."
+  targets:
+    description: Cross-build targets as GOOS/GOARCH, one per line. Each gets `go vet` and `go build`.
+    required: false
+    default: ""
+  test-timeout:
+    description: The `-timeout` of `go test`, for example `120s` or `5m`.
+    required: false
+    default: "120s"
+  fuzz:
+    description: Lines of `<package> <FuzzName>`, each fuzzed for `fuzz-time`.
+    required: false
+    default: ""
+  fuzz-time:
+    description: The `-fuzztime` of each line of `fuzz`.
+    required: false
+    default: "10s"
+runs:
+  using: composite
+  steps:
+    - name: Check the Go module
+      shell: bash
+      env:
+        GO_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        GO_TARGETS: ${{ inputs.targets }}
+        GO_TEST_TIMEOUT: ${{ inputs.test-timeout }}
+        GO_FUZZ: ${{ inputs.fuzz }}
+        GO_FUZZ_TIME: ${{ inputs.fuzz-time }}
+      run: python3 -I "$GITHUB_ACTION_PATH/go_check.py"
