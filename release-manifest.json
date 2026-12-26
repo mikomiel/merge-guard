@@ -8,7 +8,7 @@
   ],
   "files": {
     "merge_guard/__init__.py": {
-      "sha256": "e006a140cedbd1423a8cd21cc9bef7b4611127c6111310f72ba59064ba25d85b",
+      "sha256": "ec8bbf0814fe647328e28d7b68de66e5501bf2a5abc814ce2ac33503d67457c3",
       "bytes": 499
     },
     "merge_guard/batch.py": {
@@ -32,8 +32,8 @@
       "bytes": 40034
     },
     "merge_guard/evidence.py": {
-      "sha256": "c229b6d72f90e92859a8d568f518a468e68559014fbfa9120378521928996dca",
-      "bytes": 30761
+      "sha256": "e4a36633ad73d48111a63b6beb63639499ab64468d908e11297f5bc44693e460",
+      "bytes": 31140
     },
     "merge_guard/forge.py": {
       "sha256": "bac5d232e34d39d7be753f62ee4b3496c1b481e8d612c9162c3e50934efca5d4",
@@ -68,8 +68,8 @@
       "bytes": 21498
     },
     "scripts/merge_guard.py": {
-      "sha256": "5e5369409b73c6f0a1fb55e5d3f29d92d3d11aa370bc16c32285edd102cc054a",
-      "bytes": 581
+      "sha256": "ded6456190873217245225f2bcc4660363b85fdb193d28bf6be7d2521d23e6a1",
+      "bytes": 867
     },
     "scripts/reference-rules.toml": {
       "sha256": "8fcd397edeed86e6d822805edb316071c3ae11158e0a14c08b9374616e4ea87a",

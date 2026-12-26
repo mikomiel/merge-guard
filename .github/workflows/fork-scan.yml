@@ -1,0 +1,203 @@
+# .github/workflows/fork-scan.yml — reads pull requests from forks as data and
+# publishes the `fork scan` status. docs/trusted-relay.md "Fork scan" describes it.
+#
+# Each job runs only code of the default branch. The files of a pull request are
+# input for the scanners. The job that reads them has no write permission, and the
+# job that writes the status reads no file, log or artifact of that job.
+name: fork scan
+
+on:
+  schedule:
+    - cron: "43 * * * *"
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Number of a pull request to scan again. The others follow as usual.
+        type: string
+        default: ""
+  workflow_run:
+    workflows: ["checks"]
+    types: [completed]
+
+permissions: {}
+# No job reads or writes the Actions cache, which later runs on this branch would trust.
+cache-mode: none
+
+concurrency:
+  group: fork-scan
+  cancel-in-progress: false
+
+jobs:
+  find:
+    # The other events always run on the default branch. Without this job, no other job runs.
+    if: >-
+      github.event_name != 'workflow_dispatch'
+      || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+    outputs:
+      targets: ${{ steps.find.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - id: find
+        name: List the heads that have no result yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST: ${{ inputs.pull_request }}
+        run: python3 -I scripts/fork_scan.py find "$PULL_REQUEST"
+
+  scan:
+    needs: find
+    if: needs.find.outputs.targets != '[]'
+    # The publish job finds the result by this name.
+    name: "scan #${{ matrix.target.number }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.find.outputs.targets) }}
+    env:
+      NUMBER: ${{ matrix.target.number }}
+      HEAD: ${{ matrix.target.head }}
+      BASE: ${{ matrix.target.base }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - id: fetch
+        name: Fetch the pull request as data
+        run: >-
+          python3 -I scripts/fork_scan.py fetch "$NUMBER" "$HEAD" "$BASE"
+          "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$RUNNER_TEMP/pull.git"
+
+      # Each scanner runs also when an earlier one found something.
+      - name: Secret scan of the new commits (Gitleaks)
+        if: ${{ !cancelled() && steps.fetch.outcome == 'success' }}
+        env:
+          MERGE_BASE: ${{ steps.fetch.outputs.merge-base }}
+        run: |
+          set -euo pipefail
+          tools="$(mktemp -d "$RUNNER_TEMP/gitleaks.XXXXXXXX")"
+          curl --fail --location --silent --show-error --max-time 60 --max-filesize 33554432 \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            --output "$tools/gitleaks.tar.gz"
+          printf '%s  %s\n' \
+            '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb' \
+            "$tools/gitleaks.tar.gz" | sha256sum --check -
+          tar --extract --gzip --file "$tools/gitleaks.tar.gz" --directory "$tools" gitleaks
+          python3 -I scripts/fork_scan.py secrets \
+            "$RUNNER_TEMP/pull.git" "$MERGE_BASE" "$HEAD" "$tools/gitleaks"
+      - name: Dependency review
+        if: ${{ !cancelled() && steps.fetch.outcome == 'success' }}
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
+        with:
+          base-ref: ${{ steps.fetch.outputs.merge-base }}
+          head-ref: ${{ matrix.target.head }}
+          comment-summary-in-pr: never
+
+  codeql:
+    needs: find
+    if: needs.find.outputs.targets != '[]'
+    # The publish job finds the result by this name.
+    name: "codeql #${{ matrix.target.number }} ${{ matrix.language }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.find.outputs.targets) }}
+        language: [actions, python, javascript]
+    env:
+      NUMBER: ${{ matrix.target.number }}
+      HEAD: ${{ matrix.target.head }}
+      BASE: ${{ matrix.target.base }}
+      # With `trap-caching: false` below, CodeQL does not try to use the cache.
+      CODEQL_OVERLAY_DATABASE_MODE: none
+      # Read also what looks like a virtual environment, a build or a minified file.
+      CODEQL_EXTRACTOR_PYTHON_DISABLE_AUTOMATIC_VENV_EXCLUDE: "1"
+      CODEQL_EXTRACTOR_PYTHON_DISABLE_AUTOMATIC_PIP_BUILD_DIR_EXCLUDE: "1"
+      CODEQL_EXTRACTOR_JAVASCRIPT_ALLOW_MINIFIED_FILES: "true"
+      LGTM_INDEX_FILTERS: ${{ matrix.language == 'javascript' && 'include:**/*' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - id: fetch
+        name: Fetch the pull request as data
+        run: >-
+          python3 -I scripts/fork_scan.py fetch "$NUMBER" "$HEAD" "$BASE"
+          "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$RUNNER_TEMP/pull.git"
+      - id: files
+        name: Write its files without a checkout
+        env:
+          MERGE_BASE: ${{ steps.fetch.outputs.merge-base }}
+        run: >-
+          python3 -I scripts/fork_scan.py files
+          "$RUNNER_TEMP/pull.git" "$MERGE_BASE" "$HEAD" "$GITHUB_WORKSPACE/pull/candidate"
+      # The Python extractor starts Python in `source-root`, and Python imports from there.
+      # So `pull` holds only the directory `candidate`. The workflow files have to be at
+      # the root, and that extractor starts no Python.
+      # No `build-mode`: with it, CodeQL reads the workspace and not `source-root`.
+      # A new version needs the planted-module check again: `docs/trusted-relay.md`.
+      - id: codeql
+        name: Prepare CodeQL
+        if: ${{ contains(steps.files.outputs.languages, matrix.language) }}
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
+        with:
+          tools: linked
+          languages: ${{ matrix.language }}
+          queries: security-extended
+          source-root: ${{ matrix.language == 'actions' && 'pull/candidate' || 'pull' }}
+          trap-caching: false
+          dependency-caching: false
+      - name: Run CodeQL
+        if: ${{ steps.codeql.outcome == 'success' }}
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
+        with:
+          output: ${{ runner.temp }}/sarif
+          upload: never
+          upload-database: false
+      - name: CodeQL findings in the changed files
+        if: ${{ steps.codeql.outcome == 'success' }}
+        env:
+          MERGE_BASE: ${{ steps.fetch.outputs.merge-base }}
+          LANGUAGE: ${{ matrix.language }}
+        run: >-
+          python3 -I scripts/fork_scan.py findings
+          "$RUNNER_TEMP/pull.git" "$MERGE_BASE" "$HEAD" "$RUNNER_TEMP/sarif" "$LANGUAGE"
+
+  publish:
+    needs: [find, scan, codeql]
+    if: >-
+      always()
+      && needs.find.result == 'success' && needs.find.outputs.targets != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Write the status of each head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGETS: ${{ needs.find.outputs.targets }}
+        run: python3 -I scripts/fork_scan.py publish "$TARGETS"

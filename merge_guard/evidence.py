@@ -156,6 +156,18 @@ def run_member_rows(jobs: dict[str, Any], run_id: object) -> list[dict[str, Any]
             if isinstance(row, dict) and type(row.get("run_id")) is int and row["run_id"] == run_id]
 
 
+def _rows_of_run(jobs: dict[str, Any], run_id: object) -> list[dict[str, Any]]:
+    """The rows that do not name another run.
+
+    A row without an integer run id stays: it can belong to this run and still wait.
+    """
+    rows = jobs.get("jobs")
+    if not isinstance(rows, list):
+        return []
+    return [row for row in rows if isinstance(row, dict)
+            and (type(row.get("run_id")) is not int or row["run_id"] == run_id)]
+
+
 def _job_ran(job: dict[str, Any]) -> bool:
     conclusion = job.get("conclusion")
     return (job.get("status") == "completed" and isinstance(conclusion, str)
@@ -243,7 +255,7 @@ def _materialization_window_closed(
     listed, now = jobs.get("jobs"), _instant(observed_at)
     if not isinstance(listed, list):
         return False
-    rows = [row for row in listed if isinstance(row, dict)]
+    rows = _rows_of_run(jobs, run.get("id"))
     if not rows:
         return (run.get("status") == "completed"
                 and run.get("conclusion") in _SETTLED_RUN_CONCLUSIONS
@@ -262,8 +274,7 @@ def _blocked_aggregate_terminal(
     Forgejo can leave such a job ``blocked`` for ever after an interruption. A blocked
     job has no times, so the last change of the run dates it.
     """
-    listed = jobs.get("jobs")
-    rows = [row for row in listed if isinstance(row, dict)] if isinstance(listed, list) else []
+    rows = _rows_of_run(jobs, run.get("id"))
     blocked = [row.get("forge_status") == "blocked" and row.get("name") in list(job_profiles)
                for row in rows]
     others = [row for row, stuck in zip(rows, blocked, strict=True) if not stuck]
@@ -279,10 +290,11 @@ def _stranded_by_failed_job(run: dict[str, Any], jobs: dict[str, Any]) -> bool:
     Every job has finished or is blocked, and at least one failed. A job that waits for
     a runner can still run, so with one the answer is False.
     """
-    rows = jobs.get("jobs")
-    if (run.get("forge_status") != "blocked" or not isinstance(rows, list)
-            or not all(isinstance(row, dict) for row in rows)):
+    listed = jobs.get("jobs")
+    if (run.get("forge_status") != "blocked" or not isinstance(listed, list)
+            or not all(isinstance(row, dict) for row in listed)):
         return False
+    rows = _rows_of_run(jobs, run.get("id"))
     failed = any(row.get("status") == "completed" and isinstance(row.get("conclusion"), str)
                  and row["conclusion"] in FAILED_JOB_CONCLUSIONS for row in rows)
     return failed and all(row.get("status") == "completed" or row.get("forge_status") == "blocked"
@@ -294,8 +306,8 @@ def _missing_profile(
     required_profile: str, observed_at: str, job_profiles: dict[str, str],
 ) -> dict[str, Any]:
     """The answer for a run whose identity job did not run: late, stuck or absent."""
-    candidates = [row for row in jobs["jobs"]
-                  if isinstance(row, dict) and row.get("name") in list(job_profiles)
+    candidates = [row for row in _rows_of_run(jobs, run.get("id"))
+                  if row.get("name") in list(job_profiles)
                   and _satisfies(required_profile, job_profiles[row["name"]], job_profiles)]
     waiting = not candidates or any(row.get("status") != "completed" for row in identity)
     if waiting and (_stranded_by_failed_job(run, jobs)
@@ -419,7 +431,7 @@ def _runs_of(
     if not isinstance(workflow_runs, list):
         return []
     return [run for run in workflow_runs
-            if isinstance(run, dict) and isinstance(run.get("id"), int) and matches(run)]
+            if isinstance(run, dict) and type(run.get("id")) is int and matches(run)]
 
 
 def select_newest_run(
@@ -450,7 +462,7 @@ def newer_run_in_flight(
     run is not hidden by the weaker success before it. No other run replaces anything.
     """
     selected_id = selected.get("id") if isinstance(selected, dict) else None
-    if not isinstance(selected_id, int):
+    if type(selected_id) is not int:
         return None
     newer = [run for run in _runs_of(workflow_runs, head_sha, event, path, pull_request)
              if run["id"] > selected_id]
@@ -472,7 +484,7 @@ def selection_metadata(
     runs = _runs_of(workflow_runs, head_sha, event, path, pull_request)
     chosen = run.get("id") if isinstance(run, dict) else None
     found = {"candidate_run_ids": sorted(entry["id"] for entry in runs),
-             "selected_run_id": chosen if isinstance(chosen, int) else None}
+             "selected_run_id": chosen if type(chosen) is int else None}
     settled = select_newest_run([entry for entry in runs if _is_settled(entry)])
     if settled is not None:
         found |= {"terminal_candidate_run_id": settled["id"],
