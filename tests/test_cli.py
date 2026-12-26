@@ -88,14 +88,17 @@ def test_review_without_apply_is_a_dry_run(monkeypatch, policy_file, capsys):
 
 
 def test_apply_outside_a_trusted_context_is_refused(monkeypatch, policy_file, capsys):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
     code = cli.main(["review", "--apply", "--policy", str(policy_file)])
     assert code == cli.EXIT_UNUSABLE
     out, err = capsys.readouterr()
     assert err == ("write_refused_outside_trusted_workflow\n"
+                   + "merge_guard_detail: check=repository_mismatch\n"
                    + next_line("write_refused_outside_trusted_workflow"))
     assert json.loads(out) == {"mode": "review", "apply": True, "result": None,
                                "error": "write_refused_outside_trusted_workflow",
+                               "check": "repository_mismatch",
                                **texts("write_refused_outside_trusted_workflow")}
 
 
@@ -164,6 +167,18 @@ def test_a_refusal_without_the_table_keeps_its_line_and_has_no_next_action(
                                "error": "status_is_read_only", "cause": None, "next_action": None}
 
 
+def test_apply_outside_trusted_context_reports_check_detail(monkeypatch, policy_file, capsys):
+    monkeypatch.setenv("GITHUB_ACTIONS", "false")
+    code = cli.main(["review", "--apply", "--policy", str(policy_file)])
+    out, err = capsys.readouterr()
+    assert code == cli.EXIT_UNUSABLE
+    assert err.startswith("write_refused_outside_trusted_workflow\n")
+    assert "merge_guard_detail: check=not_github_actions\n" in err
+    payload = json.loads(out)
+    assert payload["error"] == "write_refused_outside_trusted_workflow"
+    assert payload["check"] == "not_github_actions"
+
+
 @pytest.mark.parametrize("argv", [[], ["nosuch"], ["status", "--text"], ["explain"]])
 def test_wrong_arguments_print_the_usage_and_no_object(capsys, argv):
     with pytest.raises(SystemExit) as raised:
@@ -204,6 +219,31 @@ def test_an_unreadable_policy_encoding_is_refused(tmp_path, capsys):
     code = cli.main(["status", "--policy", str(path)])
     assert code == cli.EXIT_UNUSABLE
     assert "policy_not_utf8" in capsys.readouterr().err
+
+
+def test_policy_with_utf8_bom_loads_identically(tmp_path):
+    plain = tmp_path / "plain.toml"
+    bom = tmp_path / "bom.toml"
+    plain.write_bytes(POLICY.encode("utf-8"))
+    bom.write_bytes(b"\xef\xbb\xbf" + POLICY.encode("utf-8"))
+    assert cli.read_policy(str(bom)) == cli.read_policy(str(plain))
+
+
+def test_entrypoint_exits_2_with_clear_message_before_python_3_11():
+    import subprocess
+    import sys
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "merge_guard.py"
+    code = (
+        "import runpy, sys; "
+        "sys.version_info = (3, 10, 0, 'final', 0); "
+        f"runpy.run_path({str(script)!r}, run_name='__main__')"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert proc.returncode == 2
+    assert "3.11" in proc.stderr
+    assert "3.10.0" in proc.stderr
+    assert "Traceback" not in proc.stderr
 
 
 def test_a_negative_review_verdict_still_exits_zero(monkeypatch, policy_file, capsys):

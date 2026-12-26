@@ -4,6 +4,16 @@ This page records where merge-guard is going and what it deliberately does not
 do. It gives no dates. The contract that exists today is [cli.md](cli.md); nothing
 here changes it.
 
+## Roadmap at a glance
+
+- **Now**: move the merge executor here in small steps.
+- **Next**: a later release removes the key `carry_unchanged_diff`.
+- **Later**: the queue and merging of the executor. Whether to merge a batch of pull
+  requests in one step is not decided.
+- **Not planned**: a hosted service, a merge train, an agent-initiated merge operation,
+  a third-party HTTP client in the gate, and a registry release before the command-line
+  contract settles.
+
 ## Users
 
 - Developers who let AI coding agents open pull requests on GitHub and want a
@@ -41,8 +51,11 @@ here changes it.
 - **The merge executor**: all of it moves here in small steps. The rules for
   [CI evidence](ci-evidence.md), the [proofs from the commits](git-proof.md) and the
   [interface to the gate that does the work](executor-operations.md) are here as a
-  library, and no command uses them yet. The queue and merging come last, after their
-  source is stable ([#99](https://github.com/mikomiel/merge-guard/issues/99)).
+  library, and no command uses them yet. So is [the format of the queue state](queue-state.md),
+  with its lock, its write and one command that shows it or unparks a pull request. The queue
+  and merging come last, after their source is stable ([#99](https://github.com/mikomiel/merge-guard/issues/99)).
+  [The order of the queue](queue-order.md), [its reading of the CI evidence](queue-evidence.md) and
+  [the rules of a park](queue-parks.md) are here too, each with a read-only command.
 - **Landing a batch**: whether a later mode merges several pull requests in one step
   is not decided. A trial comes first, and only when the preview shows that batches
   save enough ([#102](https://github.com/mikomiel/merge-guard/issues/102)).

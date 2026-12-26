@@ -124,10 +124,56 @@ same-repository workflow on any branch with `statuses: write` can also post as
 `github-actions[bot]`. What makes the green meaningful is that the engine
 re-derives the verdict from reviews and checks before merging, and that
 `trusted_context` pins the workflow file reference at the policy base branch.
-Grant `statuses: write` only to the gate workflows. Native
+Grant `statuses: write` only to the gate workflows and to a job like `publish`
+in [Fork scan](#fork-scan), which never reads pull request files. Native
 `reviewDecision` is not an input: it is a derived value that GitHub recalculates
 and that drops approvals on a new commit in ways the gate cannot verify from a
 snapshot. The status records what the gate saw, for the head it saw it on.
+
+## Fork scan
+
+GitHub holds the CI of a first-time contributor until a maintainer approves the
+run. `.github/workflows/fork-scan.yml` scans such a pull request before that, as
+data, and writes the `fork scan` status on its head. Another repository
+can [call it](reusable-workflows.md#fork-scan).
+
+1. `find` lists the open pull requests from forks whose head has no result yet.
+   One run takes the five oldest.
+2. `scan` fetches each head as Git objects. It runs Gitleaks on the new commits, and
+   dependency review. It has a read-only token and runs nothing of the pull request.
+3. `codeql` writes the files of each head without a checkout and runs CodeQL on them, in
+   one job for each of: workflow and action files, Python, JavaScript with TypeScript.
+   It skips Python or JavaScript without a changed file.
+4. `publish` reads the conclusions of these jobs and writes the status.
+
+| Status | Meaning |
+|---|---|
+| `success` | No strong finding. Weaker ones and unread code are possible: open the run. This is not a review |
+| `failure` | A strong finding, or a scanner that failed. Open the run |
+| `error` | The job was cancelled or is missing |
+
+A CodeQL result is strong when its level is `error` or its security severity is 7.0 or
+more, and it touches a line that the pull request changes: with its place, or with a step
+of the data flow that CodeQL shows. The run lists the weaker ones that touch such a line,
+and counts the others. A change that makes old code unsafe without touching its data flow
+is only in that count. A possible secret, and each finding that fails dependency review, is
+strong.
+
+The run also lists the changed Python and JavaScript files that CodeQL did not read
+completely: for example with a syntax error, or JavaScript over 10 MB or in a directory
+whose name starts with a dot. It does not list other unread code, such as notebooks,
+`.pyi` files and other languages.
+
+Before you change the `codeql-action` version, repeat the planted-module check: put a
+module that writes a marker for each name in `sys.stdlib_module_names` in `candidate`,
+run the CodeQL CLI on its parent, and expect no marker. With `candidate` as root, expect one.
+
+The status is information for the maintainer, not a required check. Each head is
+scanned once. To repeat a scan, start the workflow on `main` with the number of the
+pull request. A status that is not green gives `additional_status_not_green` for
+that commit. The gate refuses a pull request from a fork in any case, so nothing
+else changes. A head that a pull request of this repository also has is skipped,
+so that a scan cannot block that one.
 
 ## What an approval proves
 

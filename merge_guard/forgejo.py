@@ -329,6 +329,10 @@ class Forgejo:
         if not isinstance(data, dict):
             return data
         mergeable = data.get("mergeable")
+        # Without a head branch (flow 1, pushed to refs/for/), Forgejo names the base
+        # repository as the head's. Only flow 0 says where the head branch is.
+        flow = data.get("flow")
+        head_repo = _at(data, "head", "repo", "full_name") if type(flow) is int and flow == 0 else None
         return {
             "number": data.get("number"),
             "state": data.get("state"),
@@ -343,7 +347,7 @@ class Forgejo:
             "merge_commit_sha": data.get("merge_commit_sha"),
             "base": {"ref": _at(data, "base", "ref"), "sha": _at(data, "base", "sha"),
                      "repo": {"full_name": _at(data, "base", "repo", "full_name")}},
-            "head": {"sha": _at(data, "head", "sha")},
+            "head": {"sha": _at(data, "head", "sha"), "repo": {"full_name": head_repo}},
             "user": {"login": _at(data, "user", "login")},
         }
 

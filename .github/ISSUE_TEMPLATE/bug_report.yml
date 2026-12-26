@@ -1,52 +1,40 @@
 name: Bug report
-description: Report a defect in merge-guard or in a gate decision it makes.
+description: Something in merge-guard does not work, or a gate decision looks wrong.
 title: "[bug] "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Do not include credentials, private repository names, host names or deployment details.
-        Use synthetic values and redact logs before posting.
+        This issue is public. Use made-up names such as `octo-org/example-app`, and remove
+        credentials, host names and private addresses from logs.
+        For a vulnerability, do not use this form: report it privately.
   - type: textarea
     id: summary
     attributes:
-      label: Summary
-      description: What failed, and which decision or refusal was wrong.
+      label: What happened
+      description: What did you expect, and what happened? Add the reason code if you have one.
     validations:
       required: true
   - type: input
     id: version
     attributes:
       label: Version
-      placeholder: v0.0.2 or commit SHA
+      description: The release tag or commit SHA that you use.
     validations:
       required: true
-  - type: textarea
-    id: expected
-    attributes:
-      label: Expected behaviour
-  - type: textarea
-    id: actual
-    attributes:
-      label: Actual behaviour
   - type: textarea
     id: reproduction
     attributes:
-      label: Reproduction
-      description: The policy, the exact base and head pair, and the steps, with synthetic values.
+      label: Steps to reproduce
+      description: The commands or steps, and the policy if it matters.
     validations:
       required: true
-  - type: input
+  - type: textarea
     id: environment
     attributes:
-      label: Environment
-      description: Runner type, Python version and the merge-guard policy version.
-  - type: textarea
-    id: logs
-    attributes:
-      label: Logs
-      description: Optional. Redact before posting.
+      label: Environment and logs
+      description: Optional. Runner or operating system, Python version, log lines.
   - type: checkboxes
     id: confirm
     attributes:

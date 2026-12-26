@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import json
+import sys
 from dataclasses import replace
 
 import pytest
@@ -58,7 +60,7 @@ def test_the_reason_is_the_one_that_merge_gives(fault, stale):
 
 def test_every_blocker_is_named_once_in_the_order_of_the_decision():
     fake = Open({1: ["src/x.py"], 2: ["docs/b.md"]}, stale=[1])
-    fake.change(1, head={"sha": sha(2)}, draft=True)
+    fake.change(1, head={"sha": sha(2), "repo": {"full_name": "o/r"}}, draft=True)
     fake.files[sha(2)], fake.stale = fake.files[sha(1)], {sha(2)}
     fake.reviews = lambda number: [review("CHANGES_REQUESTED", sha(2))]
     fake.check_runs = lambda head: []
@@ -385,6 +387,36 @@ Pull request 1 at {sha(1)[:12]}: the gate would not merge it.
 """, "")
     (blocker,) = json.loads(command(fake, "--pr", "1")[1])["result"]["blockers"]
     assert blocker["checks"] == [name, "lint"]
+
+
+def test_the_text_escapes_characters_that_stdout_encoding_cannot_hold(command, monkeypatch, tmp_path):
+    monkeypatch.setattr(reasons, "DOCUMENT", tmp_path / "reasons.md")
+    fake = Open(FILES)
+    fake.check_runs = lambda head: [ran(), ran("\u2705 tests", "failure", 2), ran("lint", "failure", 3)]
+    assert command(fake, "--pr", "1", "--text") == (cli.EXIT_OK, f"""\
+Pull request 1 at {sha(1)[:12]}: the gate would not merge it.
+
+1. additional_check_not_green (failed)
+   Checks: \u2705 tests, lint
+""", "")
+    (blocker,) = json.loads(command(fake, "--pr", "1")[1])["result"]["blockers"]
+    assert blocker["checks"] == ["\u2705 tests", "lint"]
+
+    path = tmp_path / "policy.toml"
+    path.write_text(POLICY.replace("owner/repo", "o/r").replace("reviewer_id = 1", "reviewer_id = 42"))
+    monkeypatch.setattr(cli, "GitHub", lambda policy, apply: fake)
+    buf = io.BytesIO()
+    stream = io.TextIOWrapper(buf, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", stream)
+    code = cli.main(["explain", "--policy", str(path), "--pr", "1", "--text"])
+    stream.flush()
+    assert code == cli.EXIT_OK
+    assert buf.getvalue().decode("cp1252").replace("\r\n", "\n") == f"""\
+Pull request 1 at {sha(1)[:12]}: the gate would not merge it.
+
+1. additional_check_not_green (failed)
+   Checks: \\u2705 tests, lint
+"""
 
 
 def test_the_text_of_a_merged_pull_request_says_that_nothing_is_left(command):

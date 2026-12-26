@@ -16,7 +16,7 @@ its path.
    out. When no run is left, go to step 3 with None as the run.
 2. When `needs_jobs_fetch` is true for the run, read its jobs, and give both to
    `with_job_lifecycle`. It returns the run with the state that its jobs prove. Pass
-   the jobs of this run only: the time limits read every job in the answer.
+   the jobs of this run only: `with_job_lifecycle` reads every job in the answer.
 3. Give the run and its jobs to `evaluate_evidence`, with the identity to prove. It
    returns the record.
 4. When the code is `CI_PROFILE_INSUFFICIENT`, ask `newer_run_in_flight` for a newer

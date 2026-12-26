@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.20.0](https://github.com/mikomiel/merge-guard/compare/v0.19.0...v0.20.0) (2026-12-26)
+
+
+### Features
+
+* let other repositories call the fork scan ([#242](https://github.com/mikomiel/merge-guard/issues/242)) ([edf42b2](https://github.com/mikomiel/merge-guard/commit/edf42b2799017a13e1487cf38673111fe2e4891a)), refs [#237](https://github.com/mikomiel/merge-guard/issues/237)
+* review the dependencies of pull requests from forks before their CI is approved ([#238](https://github.com/mikomiel/merge-guard/issues/238)) ([1324d13](https://github.com/mikomiel/merge-guard/commit/1324d132d5f6a9f73b2929aef06bd24ee08b9e72)), refs [#237](https://github.com/mikomiel/merge-guard/issues/237)
+* run CodeQL on fork pull requests before their CI is approved ([#241](https://github.com/mikomiel/merge-guard/issues/241)) ([d4d7bbe](https://github.com/mikomiel/merge-guard/commit/d4d7bbe16657a00d33e11470753282cedf67eaf0)), refs [#237](https://github.com/mikomiel/merge-guard/issues/237)
+* scan the new commits of a fork pull request for secrets ([#240](https://github.com/mikomiel/merge-guard/issues/240)) ([055495d](https://github.com/mikomiel/merge-guard/commit/055495dd87a42bcb70810a3dabee86e81c005523)), refs [#237](https://github.com/mikomiel/merge-guard/issues/237)
+
+
+### Bug Fixes
+
+* **cli:** fail cleanly with Python 3.11+ message on older Python ([#214](https://github.com/mikomiel/merge-guard/issues/214)) ([44144c5](https://github.com/mikomiel/merge-guard/commit/44144c5d6e7e3019765eb76f86155cd6e76c0039)), refs [#201](https://github.com/mikomiel/merge-guard/issues/201)
+* **cli:** report failing trusted_context check label on --apply refusal ([#233](https://github.com/mikomiel/merge-guard/issues/233)) ([0779cd9](https://github.com/mikomiel/merge-guard/commit/0779cd9e29c686128ddae23adc0d263a4eb3aaf3)), refs [#221](https://github.com/mikomiel/merge-guard/issues/221)
+* **evidence:** reject boolean run IDs and filter foreign run_id rows ([#232](https://github.com/mikomiel/merge-guard/issues/232)) ([9f726f3](https://github.com/mikomiel/merge-guard/commit/9f726f3941cbcb5ea6b8919f768f4ec0d3f709b7))
+* judge only the CodeQL findings that touch a changed line ([#243](https://github.com/mikomiel/merge-guard/issues/243)) ([3400652](https://github.com/mikomiel/merge-guard/commit/3400652be854df7299eec13d2e941753c858d34c)), refs [#237](https://github.com/mikomiel/merge-guard/issues/237)
+
+## [0.19.0](https://github.com/mikomiel/merge-guard/compare/v0.18.0...v0.19.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* the gate no longer merges an approved pull request from a fork. A person merges it. A forge adapter of your own must return head.repo.full_name in the record of a pull request.
+
+### Features
+
+* **actions:** add go-check and release-go ([#235](https://github.com/mikomiel/merge-guard/issues/235)) ([3e031d4](https://github.com/mikomiel/merge-guard/commit/3e031d464fdf07864b9c9b696ad8a18d9330d5d3))
+* leave pull requests from forks for a person to merge ([#219](https://github.com/mikomiel/merge-guard/issues/219)) ([10c8cd4](https://github.com/mikomiel/merge-guard/commit/10c8cd49771f6257f324ecd17c0e9cec2a6981bf))
+* **operations:** define how a merge executor reaches the gate ([#199](https://github.com/mikomiel/merge-guard/issues/199)) ([7611e84](https://github.com/mikomiel/merge-guard/commit/7611e8478e712acc19ea8400b7ee8055ea0a6276))
+
+
+### Bug Fixes
+
+* **cli:** escape unencodable characters in text output ([#212](https://github.com/mikomiel/merge-guard/issues/212)) ([4c55d66](https://github.com/mikomiel/merge-guard/commit/4c55d66add915fccc5666da9d8e2eefd9f33833f)), refs [#203](https://github.com/mikomiel/merge-guard/issues/203)
+* **release:** write the manifest with LF line endings on Windows ([#236](https://github.com/mikomiel/merge-guard/issues/236)) ([91ae5bc](https://github.com/mikomiel/merge-guard/commit/91ae5bca74e476327b7390dfea1a2b07e0eb5418))
+
 ## [0.18.0](https://github.com/mikomiel/merge-guard/compare/v0.17.0...v0.18.0) (2026-12-25)
 
 
