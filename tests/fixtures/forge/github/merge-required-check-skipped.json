@@ -45,6 +45,7 @@
             "number": 7,
             "state": "open",
             "title": "docs: explain the widget limits",
+            "body": null,
             "user": {
               "login": "alice",
               "id": 501,
