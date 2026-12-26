@@ -140,13 +140,29 @@ data, and writes the `fork scan` status on its head. It runs in this repository 
    One run takes the five oldest.
 2. `scan` fetches each head as Git objects. It runs Gitleaks on the new commits, and
    dependency review. It has a read-only token and runs nothing of the pull request.
-3. `publish` reads the conclusion of each `scan` job and writes the status.
+3. `codeql` writes the files of each head without a checkout and runs CodeQL on them, in
+   one job for each of: workflow and action files, Python, JavaScript with TypeScript.
+   It skips Python or JavaScript without a changed file.
+4. `publish` reads the conclusions of these jobs and writes the status.
 
 | Status | Meaning |
 |---|---|
-| `success` | Neither scanner found anything. This is not a review, and nothing else was scanned |
-| `failure` | A finding, or a scanner that failed. Open the run |
+| `success` | No strong finding. Weaker ones and unread code are possible: open the run. This is not a review |
+| `failure` | A strong finding, or a scanner that failed. Open the run |
 | `error` | The job was cancelled or is missing |
+
+A CodeQL result is strong when its level is `error` or its security severity is 7.0 or
+more, in a file that the pull request changes. The run lists the weaker ones in these
+files. A possible secret, and each finding that fails dependency review, is strong.
+
+The run also lists the changed Python and JavaScript files that CodeQL did not read
+completely: for example with a syntax error, or JavaScript over 10 MB or in a directory
+whose name starts with a dot. It does not list other unread code, such as notebooks,
+`.pyi` files and other languages.
+
+Before you change the `codeql-action` version, repeat the planted-module check: put a
+module that writes a marker for each name in `sys.stdlib_module_names` in `candidate`,
+run the CodeQL CLI on its parent, and expect no marker. With `candidate` as root, expect one.
 
 The status is information for the maintainer, not a required check. Each head is
 scanned once. To repeat a scan, start the workflow on `main` with the number of the
