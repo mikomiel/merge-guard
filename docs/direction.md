@@ -52,8 +52,8 @@ here changes it.
   [CI evidence](ci-evidence.md), the [proofs from the commits](git-proof.md) and the
   [interface to the gate that does the work](executor-operations.md) are here as a
   library, and no command uses them yet. So is [the format of the queue state](queue-state.md),
-  with one read-only command that shows it. The queue and merging come last, after their
-  source is stable ([#99](https://github.com/mikomiel/merge-guard/issues/99)).
+  with its lock, its write and one command that shows it or unparks a pull request. The queue
+  and merging come last, after their source is stable ([#99](https://github.com/mikomiel/merge-guard/issues/99)).
 - **Landing a batch**: whether a later mode merges several pull requests in one step
   is not decided. A trial comes first, and only when the preview shows that batches
   save enough ([#102](https://github.com/mikomiel/merge-guard/issues/102)).
