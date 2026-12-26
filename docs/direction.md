@@ -51,7 +51,8 @@ here changes it.
 - **The merge executor**: all of it moves here in small steps. The rules for
   [CI evidence](ci-evidence.md), the [proofs from the commits](git-proof.md) and the
   [interface to the gate that does the work](executor-operations.md) are here as a
-  library, and no command uses them yet. The queue and merging come last, after their
+  library, and no command uses them yet. So is [the format of the queue state](queue-state.md),
+  with one read-only command that shows it. The queue and merging come last, after their
   source is stable ([#99](https://github.com/mikomiel/merge-guard/issues/99)).
 - **Landing a batch**: whether a later mode merges several pull requests in one step
   is not decided. A trial comes first, and only when the preview shows that batches
