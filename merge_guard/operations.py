@@ -3,8 +3,8 @@
 :class:`GateOperations` is what an adapter offers. :class:`CheckedOperations` wraps
 one adapter, checks what goes into it and what comes back, and adds nothing else.
 It reads no forge and does not check the authority to write: the adapter does.
-``docs/executor-operations.md`` has the contract. No command uses an adapter yet. The
-queue commands read a stored answer with :func:`read_answer`.
+``docs/executor-operations.md`` has the contract. Only the queue rehearsal uses an
+adapter, with recorded answers. The queue commands read a stored answer with :func:`read_answer`.
 """
 
 from __future__ import annotations
@@ -23,6 +23,18 @@ Record = Mapping[str, Any]
 MAX_ANSWER_BYTES = 4 * 1024 * 1024
 
 _REPOSITORY = re.compile(r"[a-z0-9]+(?:(?:-+|[.])[a-z0-9]+)*")
+
+
+class OperationRefused(Exception):
+    """An adapter can raise this in place of an answer. The operation has the outcome ``code``.
+
+    ``claim_error`` says why the claim of the pull request is not valid, when that is the cause.
+    """
+
+    def __init__(self, code: str, *, claim_error: str | None = None) -> None:
+        super().__init__(code)
+        self.code = code
+        self.claim_error = claim_error
 
 
 class AnswerUnusable(Exception):

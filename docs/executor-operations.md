@@ -1,9 +1,9 @@
 # Operations of the merge executor
 
 `merge_guard/operations.py` defines how a merge executor reaches the gate that does the
-work. It is a library. No command uses an adapter yet: the queue commands only read a stored
-answer with its `read_answer`. The interface can still change, and later releases can add
-members.
+work. It is a library. Only the [rehearsal](queue-rehearsal.md) uses an adapter, with recorded
+answers. The other queue commands read a stored answer with its `read_answer`. The interface can
+still change, and later releases can add members.
 
 You write an adapter with the members of `GateOperations` and wrap it in
 `CheckedOperations`. The wrapper checks the input, passes the arguments on in the same
@@ -19,7 +19,7 @@ order, and checks the answer. It does not check the authority to write: the adap
 | `merge(repository, pull_request, expected_head, expected_base)` | Merge only at this head and base, or refuse | None defined |
 | `refresh(repository, pull_request, expected_head, expected_base)` | Update the branch only from this head and base, or refuse | On success, `head_sha` |
 | `mark_candidate(repository, pull_request, candidate)` | Set or clear the candidate mark | None defined |
-| `queue_status(repository, descriptions, published)` | Publish the descriptions, which map a pull request number to `(head, description)` | On success, `published` |
+| `queue_status(repository, descriptions, published)` | Publish the descriptions, which map a pull request number to `(description, head)`. The head is `None` for a text that is bound to no head | On success, `published` |
 
 In the answer of `queue_status`, `published` maps the pull request number as a string to a
 `[head, description]` pair, or to `None` for a write that is not proven. An absent key
@@ -44,6 +44,7 @@ Several threads can call the operations.
 | --- | --- |
 | `operations_incomplete`, `operations_input_unusable` | The adapter was not called |
 | `operations_answer_unusable`, or any exception of the adapter | The outcome is unknown. Read again before a second write |
+| `OperationRefused(code, claim_error=None)` | The adapter raises it in place of an answer. The operation has the outcome `code`, as the [result record](queue-rehearsal.md#result-records-and-stop-codes) shows it. `claim_error` names an invalid claim |
 
 [reasons.md](reasons.md#merge-executor-operations) has the cause of each code.
 
