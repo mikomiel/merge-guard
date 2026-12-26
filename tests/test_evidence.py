@@ -726,3 +726,28 @@ def test_the_page_names_each_reason_that_only_a_review_answer_has():
     own = [(state, reason) for state, reasons in evidence.CI_ANSWER_REASONS.items()
            for reason in reasons - evidence.CI_REASON_CODES]
     assert sorted((state.strip(" `"), reason.strip(" `")) for state, reason in rows) == sorted(own)
+
+
+def test_a_boolean_is_not_a_run_id():
+    assert evidence.select_newest_run([listed(True), listed(False)], HEAD) is None
+    assert evidence.newer_run_in_flight([listed(3, **MOVES)], {"id": True}, HEAD) is None
+    seen = evidence.selection_metadata([listed(True), listed(3)], HEAD, {"id": True})
+    assert (seen["candidate_run_ids"], seen["selected_run_id"]) == ([3], None)
+
+
+def test_a_job_of_another_run_does_not_end_the_wait():
+    other = job(run_id=42)
+    assert judge(run(updated_at=NOW), jobs(other))["reason_code"] == "CI_PROFILE_PENDING"
+
+
+def test_a_failed_job_of_another_run_does_not_fail_a_blocked_run():
+    blocked = run(**BLOCKED)
+    answer = jobs(job("lint", conclusion="failure", run_id=42), job(**BLOCKED))
+    assert evidence.with_job_lifecycle(blocked, answer) == blocked
+
+
+def test_a_job_without_a_run_id_still_counts():
+    blocked = run(**BLOCKED)
+    waits = job("lint", status="queued", conclusion=None, run_id=None)
+    answer = jobs(job("build", conclusion="failure"), job(**BLOCKED), waits)
+    assert evidence.with_job_lifecycle(blocked, answer) == blocked
