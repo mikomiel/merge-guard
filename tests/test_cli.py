@@ -221,6 +221,14 @@ def test_an_unreadable_policy_encoding_is_refused(tmp_path, capsys):
     assert "policy_not_utf8" in capsys.readouterr().err
 
 
+def test_policy_with_utf8_bom_loads_identically(tmp_path):
+    plain = tmp_path / "plain.toml"
+    bom = tmp_path / "bom.toml"
+    plain.write_bytes(POLICY.encode("utf-8"))
+    bom.write_bytes(b"\xef\xbb\xbf" + POLICY.encode("utf-8"))
+    assert cli.read_policy(str(bom)) == cli.read_policy(str(plain))
+
+
 def test_entrypoint_exits_2_with_clear_message_before_python_3_11():
     import subprocess
     import sys
