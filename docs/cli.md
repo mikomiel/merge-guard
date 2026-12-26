@@ -477,6 +477,10 @@ would remain after a base update. These reasons keep a ready one out:
 `--apply` publish and merge paths run only from the workflow file named in the
 policy, on the default branch, with `GITHUB_REF`, `GITHUB_REF_PROTECTED`,
 `GITHUB_REPOSITORY`, `GITHUB_EVENT_NAME` and `GITHUB_WORKFLOW_REF` agreeing.
+When a write is refused with `write_refused_outside_trusted_workflow`,
+`merge_guard_detail: check=<label>` (and `"check": "<label>"` in JSON output) names the
+first check that failed (`not_github_actions`, `repository_mismatch`, `event_not_allowed`,
+`ref_mismatch`, `ref_not_protected`, or `workflow_ref_mismatch`).
 See `docs/trusted-relay.md` for how the workflow is reached and
 `docs/troubleshooting.md` for the blocked-head recovery.
 

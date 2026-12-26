@@ -834,19 +834,30 @@ def run_explain(api: Forge, policy: mg.Policy, number: int) -> dict[str, Any]:
     return result
 
 
-def trusted_context(policy: mg.Policy, mode: str) -> bool:
-    """Writes only from the pinned default-branch workflow file."""
+def trusted_context_problem(policy: mg.Policy, mode: str) -> str | None:
+    """Return the fixed name of the first failing trusted-context check, or None."""
     workflow = policy.review_workflow if mode == "review" else policy.merge_workflow
     events = ({"workflow_run", "schedule", "pull_request_target"} if mode == "review"
               else {"workflow_run", "schedule"})
     if mode == "merge" and policy.request_sender_id is not None:
         events = {"repository_dispatch"}
-    return (
-        os.environ.get("GITHUB_ACTIONS") == "true"
-        and os.environ.get("GITHUB_REPOSITORY") == policy.repository
-        and os.environ.get("GITHUB_EVENT_NAME") in events
-        and os.environ.get("GITHUB_REF") == f"refs/heads/{policy.base_branch}"
-        and os.environ.get("GITHUB_REF_PROTECTED") == "true"
-        and os.environ.get("GITHUB_WORKFLOW_REF") ==
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return "not_github_actions"
+    if os.environ.get("GITHUB_REPOSITORY") != policy.repository:
+        return "repository_mismatch"
+    if os.environ.get("GITHUB_EVENT_NAME") not in events:
+        return "event_not_allowed"
+    if os.environ.get("GITHUB_REF") != f"refs/heads/{policy.base_branch}":
+        return "ref_mismatch"
+    if os.environ.get("GITHUB_REF_PROTECTED") != "true":
+        return "ref_not_protected"
+    if os.environ.get("GITHUB_WORKFLOW_REF") != (
         f"{policy.repository}/.github/workflows/{workflow}@refs/heads/{policy.base_branch}"
-    )
+    ):
+        return "workflow_ref_mismatch"
+    return None
+
+
+def trusted_context(policy: mg.Policy, mode: str) -> bool:
+    """Writes only from the pinned default-branch workflow file."""
+    return trusted_context_problem(policy, mode) is None
