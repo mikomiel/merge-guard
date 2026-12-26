@@ -55,18 +55,27 @@ status for each head, and `merge-guard merge` lands one eligible pull request pe
 after re-reading the head, the required checks and the approval at that exact head. The
 reviewer identity is the one named in `.github/merge-guard.toml`; a login rename does
 not substitute for it, and an approval from before the latest commit does not count.
-The review is started from the maintainer's side. An AI reviewer app does it, and the
-maintainer, or an agent session that works for the maintainer, reads the change.
+The review is started from the maintainer's side. An AI reviewer app or the maintainer
+reviews it. The maintainer, or an agent session that works for the maintainer, reads the
+change.
 
 An allowlist in that file decides which paths may land through the gate. `README.md`,
 `CHANGELOG.md` and `docs/**` are ordinary; `scripts/`, `tests/`, `.github/`,
 `action.yml`, `requirements-dev.txt`, `pyproject.toml`, `merge_guard/` and
 `release-manifest.json` are outside it. A change outside the allowlist, such as one to
 the gate's own code or workflow or to the published closure, is merged after the review
-by the maintainer, or by an agent session to which the maintainer has delegated that
-task. A contributor does not merge their own pull request. Agent sessions work through the
-maintainer's GitHub account, so on GitHub the author and the person who merged are often
-the same account. The independent part is the review, which another identity gives.
+by the maintainer, or by an agent session that the maintainer told directly to do it. Only
+the maintainer merges a change from outside the project. A contributor does not merge
+their own pull request. Agent sessions work through the maintainer's GitHub account, so
+on GitHub the author and the person who merged are often the same account. The
+independent part is the review, which another identity gives.
+
+The gate never merges a pull request from a fork, also when it changes only documents:
+the maintainer merges it. An approval by the maintainer must end with the line
+`Reviewed-Head: <head SHA>`. For a first-time contributor GitHub also holds the
+`review relay` run that this approval starts, and the status stays `pending`. Then open
+the finished `review relay` run of the last push and choose "Re-run all jobs". It starts
+the review workflow, which publishes the status.
 
 ## Releases
 

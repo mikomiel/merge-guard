@@ -29,7 +29,7 @@ carry_unchanged_diff = false
 require_reviewed_head = true
 
 [paths]
-# An allowlist. Anything not matched is human-only: `scripts/`, `tests/`,
+# An allowlist. The gate never merges anything else: `scripts/`, `tests/`,
 # `.github/`, `action.yml` and `requirements-dev.txt` are all deliberately
 # outside it.
 ordinary = [

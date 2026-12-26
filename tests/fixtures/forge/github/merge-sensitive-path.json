@@ -81,6 +81,7 @@
           "number": 7,
           "state": "open",
           "title": "docs: explain the widget limits",
+          "body": null,
           "user": {
             "login": "alice",
             "id": 501,
@@ -90,7 +91,10 @@
           "head": {
             "label": "example:docs-widget-limits",
             "ref": "docs-widget-limits",
-            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "repo": {
+              "full_name": "example/widgets"
+            }
           },
           "base": {
             "label": "example:main",
@@ -170,6 +174,7 @@
           "number": 7,
           "state": "open",
           "title": "docs: explain the widget limits",
+          "body": null,
           "user": {
             "login": "alice",
             "id": 501,
@@ -179,7 +184,10 @@
           "head": {
             "label": "example:docs-widget-limits",
             "ref": "docs-widget-limits",
-            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "repo": {
+              "full_name": "example/widgets"
+            }
           },
           "base": {
             "label": "example:main",

@@ -798,6 +798,10 @@ def merge_blockers(pr: Any, reviews: Any, runs: Any, statuses: Any, comparison: 
         pr, reviews, comparison, maintainers, policy, base_changed_at))
     # Nothing is left of them here when a blocked head already named them.
     yield from checks
+    # A deleted or unnamed head repository counts as another repository.
+    repo = pr["head"].get("repo")
+    if not isinstance(repo, dict) or repo.get("full_name") != policy.repository:
+        yield "pull_request_from_fork"
     yield from _until_unusable(_path_blockers(pr, comparison, policy))
     try:
         squash_message(pr)
