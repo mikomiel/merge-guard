@@ -35,7 +35,8 @@ A lower rank comes first.
 With several priority labels the lowest priority counts. The label `queue/high` counts only
 when its newest event is an add by the operator; the case of the login does not matter.
 Otherwise the pull request is normal, and it is listed as unverified (no usable event) or
-untrusted (another account).
+untrusted (another account). A pull request that has `queue/normal` or `queue/low` too is
+in neither list, because `queue/high` does not count there.
 
 ## Holds
 
@@ -82,4 +83,5 @@ still in the list, with its mark. It reads the state without a lock and writes n
 The exit code is 0. On a refusal it is 2, the output is `{"error": CODE}` and standard
 error has `merge_guard_refused: CODE`. The codes are those of the
 [queue state](queue-state.md#error-codes) and `queue_listing_unusable`
-([reasons.md](reasons.md#merge-executor-operations)).
+([reasons.md](reasons.md#merge-executor-operations)). A wrong argument also gives 2, with a
+usage message and no JSON.
