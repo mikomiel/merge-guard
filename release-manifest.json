@@ -16,8 +16,8 @@
       "bytes": 7519
     },
     "merge_guard/cli.py": {
-      "sha256": "c43648311b3d40b76a16172cdfd97281a18c8fab090690d5bca80df3d9430c44",
-      "bytes": 9387
+      "sha256": "30720919e02f137b5d98c8dd0304b6681b3ec1941cec6742bff486c608d9bb81",
+      "bytes": 9867
     },
     "merge_guard/dispatch.py": {
       "sha256": "83083e560d03aceb395745f4d8ffdf2a228cc48aaf4eb94bef50f6c4d8909c47",
