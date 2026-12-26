@@ -395,6 +395,20 @@ def test_shared_script_checks_identifiers_in_names_and_tags(repo):
     assert result.returncode == 1 and "container-number" in result.stdout
 
 
+def test_shared_script_reads_the_history_once(repo):
+    root, git, env = repo
+    tool = gitleaks(root.parent)
+    shutil.copytree(SCRIPTS, root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+    git("add", ".")
+    git("commit", "--quiet", "-m", "clean fixture")
+    trace = root.parent / "trace"
+
+    subprocess.run(["bash", "scripts/scan_public_content.sh", tool], cwd=root, env=env | {"GIT_TRACE": str(trace)},
+                   check=True, capture_output=True)
+
+    assert trace.read_text(encoding="utf-8").count("built-in: git cat-file") == 1
+
+
 def test_only_supported_lines_unique_to_regular_go_sum_blobs_can_be_filtered(repo):
     tmp_path, git, _ = repo
     program = RUN.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]

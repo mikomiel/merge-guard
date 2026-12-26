@@ -16,7 +16,9 @@ trap 'rm -rf "$tools"' EXIT
 mkdir "$tools/empty"
 printf '[extend]\nuseDefault = true\n' > "$tools/default.toml"
 
-blobs() { bash scripts/git_history_blobs.sh; }
+# Read the history once. Both blob scans use the same file.
+bash scripts/git_history_blobs.sh > "$tools/blobs"
+blobs() { cat "$tools/blobs"; }
 metadata() {
   git -c core.quotePath=false log HEAD --format='%an %ae %cn %ce%n%B' --name-only --no-renames --diff-merges=first-parent
   git for-each-ref refs/tags --format='%(refname:short) %(taggername) %(taggeremail)%0a%(contents)'
