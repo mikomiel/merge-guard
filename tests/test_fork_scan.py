@@ -1,0 +1,201 @@
+"""Pull requests from forks are data: `scripts/fork_scan.py` and its workflow."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("fork_scan", ROOT / "scripts" / "fork_scan.py")
+fork_scan = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(fork_scan)
+
+REPO = "octo-org/example-app"
+
+
+@pytest.fixture
+def forge(monkeypatch, tmp_path):
+    """A fake API: `answers` holds the lists, `sent` the statuses that were written."""
+
+    class Forge:
+        def __init__(self):
+            self.pulls, self.statuses, self.jobs, self.sent = [], {}, {}, {}
+
+        def api(self, path, body=None):
+            if body is not None:
+                self.sent[path.removeprefix("statuses/")] = body
+                return {}
+            page = int(path.rpartition("page=")[2])
+            if path.startswith("pulls?"):
+                return self.pulls[100 * (page - 1):100 * page]
+            if path.startswith("actions/runs/7/jobs?"):
+                return self.jobs
+            found = self.statuses.get(path.split("/")[1], [])
+            return {"statuses": found, "total_count": len(found)}
+
+    fake = Forge()
+    monkeypatch.setattr(fork_scan, "api", fake.api)
+    for name, value in {"GITHUB_REPOSITORY": REPO, "GITHUB_RUN_ID": "7",
+                        "GITHUB_SERVER_URL": "https://github.com",
+                        "GITHUB_OUTPUT": str(tmp_path / "output")}.items():
+        monkeypatch.setenv(name, value)
+    fake.targets = lambda: json.loads((tmp_path / "output").read_text().partition("=")[2])
+    return fake
+
+
+def pull(number, repo="someone/example-app", head=None):
+    return {"number": number, "base": {"sha": "b" * 40},
+            "head": {"sha": head or f"{number:040x}", "repo": repo and {"full_name": repo}}}
+
+
+def status(state, context="fork scan"):
+    return {"context": context, "state": state}
+
+
+def test_find_lists_the_forks_without_a_final_status(forge):
+    forge.pulls = [pull(1, REPO), pull(2), pull(3, None), pull(4), pull(5), pull(6),
+                   pull(7, head=f"{1:040x}")]
+    forge.statuses = {f"{4:040x}": [status("success", "review"), status("failure")],
+                      f"{5:040x}": [status("pending")], f"{6:040x}": [status("success", "review")]}
+    assert fork_scan.main(["find", ""]) == 0
+    assert forge.targets() == [{"number": n, "head": f"{n:040x}", "base": "b" * 40}
+                               for n in (2, 3, 5, 6)]
+
+
+def test_find_scans_a_requested_number_again_and_first(forge):
+    forge.pulls = [pull(1, REPO), pull(2), pull(4)]
+    forge.statuses = {f"{4:040x}": [status("failure")]}
+    assert fork_scan.main(["find", "4"]) == 0
+    assert [target["number"] for target in forge.targets()] == [4, 2]
+    for refused in ("1", "9", "4; id", "-1"):
+        assert fork_scan.main(["find", refused]) == 2
+
+
+def test_find_takes_the_oldest_and_counts_the_rest(forge, capsys):
+    forge.pulls = [pull(number) for number in range(1, 105)]
+    assert fork_scan.main(["find", ""]) == 0
+    assert [target["number"] for target in forge.targets()] == [1, 2, 3, 4, 5]
+    assert "99 left" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("pulls", [
+    [pull(number) for number in range(1, 1001)],  # No page shows the end.
+    [pull(1), {"number": 2}],
+    [pull(1), pull(2, head="main")],
+    {"message": "error"},
+])
+def test_find_refuses_a_list_that_it_cannot_read_completely(forge, monkeypatch, pulls):
+    forge.pulls = pulls
+    if isinstance(pulls, dict):
+        monkeypatch.setattr(fork_scan, "api", lambda path: pulls)
+    assert fork_scan.main(["find", ""]) == 2
+    with pytest.raises(FileNotFoundError):
+        forge.targets()
+
+
+def test_publish_maps_each_conclusion_and_a_missing_job(forge):
+    conclusions = {1: "success", 2: "failure", 3: "cancelled", 4: None, 6: "success", 7: "failure"}
+    forge.jobs = {"total_count": 6, "jobs": [
+        {"name": f"scan #{number}", "conclusion": value} for number, value in conclusions.items()]}
+    targets = [{"number": n, "head": f"{min(n, 6):040x}", "base": "b" * 40} for n in range(1, 8)]
+    assert fork_scan.main(["publish", json.dumps(targets)]) == 0
+    assert [forge.sent[f"{n:040x}"]["state"] for n in range(1, 7)] == [
+        "success", "failure", "error", "error", "error", "failure"]
+    assert forge.sent[f"{1:040x}"] | {"description": ""} == {
+        "state": "success", "context": "fork scan", "description": "",
+        "target_url": f"https://github.com/{REPO}/actions/runs/7"}
+    forge.jobs["total_count"], forge.sent = 9, {}
+    assert fork_scan.main(["publish", json.dumps(targets)]) == 2 and not forge.sent
+
+
+class Pull:
+    """A synthetic forge repository with one pull request, and its bare copy."""
+
+    def __init__(self, tmp_path):
+        self.source, self.repo = tmp_path / "source", tmp_path / "pull.git"
+        self.source.mkdir()
+        self.git("init", "--quiet", "--initial-branch=main")
+        self.base = self.commit("base")
+
+    def git(self, *args):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        return subprocess.run(
+            ["git", "-c", "user.name=a", "-c", "user.email=a@example.com", *args], check=True,
+            cwd=self.source, env=env, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, message):
+        self.git("add", "--all", "--force")
+        self.git("commit", "--quiet", "--allow-empty", "--message", message)
+        return self.git("rev-parse", "HEAD")
+
+    def fetch(self, head):
+        self.git("update-ref", "refs/pull/3/head", "HEAD")
+        return fork_scan.main(["fetch", "3", head, self.base, str(self.source), str(self.repo)])
+
+
+@pytest.fixture
+def change(tmp_path, forge):
+    return Pull(tmp_path)
+
+
+def test_fetch_gives_the_merge_base_and_no_file(change, tmp_path):
+    fork = change.commit("start")
+    change.git("checkout", "--quiet", "-b", "later")
+    change.base, before = change.commit("later"), fork
+    change.git("checkout", "--quiet", "main")
+    (change.source / "a.py").write_text("a = 1\n")
+    assert change.fetch(change.commit("change")) == 0
+    assert (tmp_path / "output").read_text() == f"merge-base={before}\n"
+    assert not list(change.repo.rglob("a.py"))
+
+
+def test_fetch_refuses_a_head_that_moved(change, capsys):
+    first = change.commit("first")
+    change.commit("second")
+    assert change.fetch(first) == 2
+    assert "head moved" in capsys.readouterr().out
+
+
+def test_output_holds_no_command_and_no_escape(capsys):
+    fork_scan.show("::error::a\n::error::b\r\x1b[31m ##[add-mask]c \u202e")
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and out.isascii() and out.rstrip("\n").isprintable()
+    assert not out.lstrip().startswith("::") and "##[" not in out
+
+
+def test_the_workflow_keeps_the_pull_request_away_from_write_access():
+    text = (ROOT / ".github/workflows/fork-scan.yml").read_text(encoding="utf-8")
+    document = yaml.safe_load(text)
+    assert set(document[True]) == {"schedule", "workflow_dispatch", "workflow_run"}
+    assert document["permissions"] == {} and "secrets." not in text
+    assert document["cache-mode"] == "none"
+    jobs = document["jobs"]
+    assert {name: job["permissions"] for name, job in jobs.items()} == {
+        "find": {"contents": "read", "pull-requests": "read", "statuses": "read"},
+        "scan": {"contents": "read"},
+        "publish": {"contents": "read", "actions": "read", "statuses": "write"}}
+    assert jobs["scan"]["name"] == "scan #${{ matrix.target.number }}"
+    assert jobs["find"]["if"] == (
+        "github.event_name != 'workflow_dispatch' "
+        "|| github.ref == format('refs/heads/{0}', github.event.repository.default_branch)")
+    assert "needs.find.result == 'success'" in jobs["publish"]["if"]
+    for name, job in jobs.items():
+        assert name == "find" or "find" in job["needs"]
+        for step in job["steps"]:
+            assert "${{" not in step.get("run", "") and "continue-on-error" not in step
+            if "uses" in step:
+                assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", step["uses"])
+            if step.get("uses", "").startswith("actions/checkout@"):
+                assert step["with"]["persist-credentials"] is False
+                assert step["with"]["ref"] == "${{ github.event.repository.default_branch }}"
+        assert ("github.token" in str(job)) == (name != "scan")
+    assert not re.search(r"\buses: \S+@[0-9a-f]{40}(?!\s+# v\d)", text)
+    steps = {step.get("uses", "").partition("@")[0]: step for step in jobs["scan"]["steps"]}
+    assert "config-file" not in steps["actions/dependency-review-action"]["with"]
