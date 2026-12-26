@@ -541,3 +541,10 @@ def test_a_head_in_the_repository_is_eligible():
 def test_a_fork_without_an_approval_reads_the_review_reason_first():
     fork = pull(head={"sha": HEAD, "repo": {"full_name": "someone/r"}})
     assert decide(pr=fork, reviews=[]) == (False, "current_head_approval_required")
+
+
+def test_explicit_requests_load_for_a_base_branch_that_is_not_main():
+    policy = make_policy(repository={"forge": "github", "base_branch": "master"},
+                         review={"request_sender_id": 71, "require_reviewed_head": True,
+                                 "carry_unchanged_diff": False})
+    assert (policy.base_branch, policy.request_sender_id) == ("master", 71)

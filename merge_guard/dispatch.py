@@ -40,13 +40,13 @@ class Request:
     def confirm(self, api: Forge, policy: mg.Policy) -> None:
         pr = api.pull(self.number)
         if (not self.matches(pr, policy) or pr.get("mergeable") is not True
-                or pr.get("mergeable_state") != "clean" or api.branch_head("main") != self.base):
+                or pr.get("mergeable_state") != "clean" or api.branch_head(policy.base_branch) != self.base):
             raise ApiError("request_target_changed")
         self.fresh()
 
 
 def _first_run(api: Forge, policy: mg.Policy, base: str, title: str) -> datetime:
-    """Prove a contiguous prefix back to run one or the previous main tip.
+    """Prove a contiguous prefix back to run one or the previous base tip.
 
     Do not filter the listing: a missing run number could hide a prior refusal.
     Only the first delivery may act, regardless of workflow execution order.
@@ -61,7 +61,7 @@ def _first_run(api: Forge, policy: mg.Policy, base: str, title: str) -> datetime
         if (not isinstance(run, dict) or type(run.get("run_number")) is not int
                 or run["run_number"] < 1 or (expected is not None and run["run_number"] != expected)
                 or run.get("path") != f".github/workflows/{policy.merge_workflow}"
-                or run.get("event") != "repository_dispatch" or run.get("head_branch") != "main"
+                or run.get("event") != "repository_dispatch" or run.get("head_branch") != policy.base_branch
                 or not mg.valid_sha(run.get("head_sha")) or not isinstance(run.get("display_title"), str)
                 or not run["display_title"] or type(run.get("id")) is not int):
             raise ApiError("request_history_unproven")
@@ -102,7 +102,7 @@ def receive(api: Forge, policy: mg.Policy) -> Request:
     if (not isinstance(event, dict) or event.get("action") != "merge-request-v1"
             or not _bot(event.get("sender"), sender) or not isinstance(event.get("repository"), dict)
             or event["repository"].get("full_name") != policy.repository
-            or event["repository"].get("default_branch") != "main"):
+            or event["repository"].get("default_branch") != policy.base_branch):
         raise ApiError("request_source_refused")
     body = event.get("client_payload")
     if (not isinstance(body, dict)
