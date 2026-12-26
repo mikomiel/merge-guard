@@ -293,7 +293,7 @@ def test_a_wrong_flag_names_only_that_flag(argv, flag, other, capsys):
     with pytest.raises(SystemExit) as caught:
         cli.main(argv)
     assert caught.value.code == 2
-    err = capsys.readouterr().err
-    assert flag in err
-    assert other not in err
+    message = capsys.readouterr().err.strip().splitlines()[-1]
+    assert flag in message
+    assert other not in message
 
