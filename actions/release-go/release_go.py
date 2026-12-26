@@ -26,8 +26,12 @@ TARGET = re.compile(r"[a-z0-9]+/[a-z0-9]+", re.ASCII)
 # An import path, or `main`, and the name of the variable.
 VARIABLE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._~/-]*\.[A-Za-z_]\w*", re.ASCII)
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
-# `LICENSE`, `LICENSE.txt` or `LICENSE-MIT`, but not the Go source `license.go`.
-LEGAL = re.compile(r"(LICEN[CS]ES?|COPYING|NOTICES?|PATENTS)([-._].*)?(?<!\.GO)", re.ASCII)
+# `LICENSE`, `LICENSE-APACHE-2.0`, `LICENSE.txt` or `COPYING.LESSER`, but not `license.go`.
+LEGAL = re.compile(
+    r"(LICEN[CS]ES?|COPYING|NOTICES?|PATENTS)([-_][A-Z0-9_+-]+(\.\d+)*)?"
+    r"(\.(TXT|MD|MARKDOWN|RST|ADOC|HTML|LESSER|LGPL|GPL|MIT|BSD|ISC|APACHE|MPL))?",
+    re.ASCII,
+)
 MODULES = "{{with .Module}}{{if not .Main}}{{.Path}}\t{{.Dir}}{{end}}{{end}}"
 
 

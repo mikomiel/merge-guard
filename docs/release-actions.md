@@ -141,7 +141,9 @@ Name the `go` job in `needs` of `finalize`.
 For each package and target, `output` gets `<name>_<version>_<os>_<arch>/` and the same
 tree as `.tar.gz`. It holds the program and `licenses/`: the `LICENSE` of the repository,
 and the licence and notice files of the Go library (`licenses/go/`) and of each linked
-module (`licenses/<module path>/`). `<name>` is the last part of the import path, as with
+module (`licenses/<module path>/`). A licence file has a usual name, such as `LICENSE`,
+`LICENSE-MIT`, `LICENCE.txt` or `COPYING.LESSER`; a source file such as `license.go` does not
+count. `<name>` is the last part of the import path, as with
 `go install`. The same commit gives the same bytes with the same Go, Python and zlib, as on
 one runner image.
 

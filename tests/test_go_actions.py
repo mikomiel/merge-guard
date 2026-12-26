@@ -157,15 +157,16 @@ def test_a_modified_checkout_and_an_output_inside_it_are_refused(tmp_path):
         _release(repository, tmp_path / "out", "main.version")
 
 
-def test_a_notice_or_a_go_file_is_not_a_licence(tmp_path):
-    for name in ("NOTICE", "license.go"):
+def test_a_notice_or_a_source_file_is_not_a_licence(tmp_path):
+    for name in ("NOTICE", "license.go", "license.h", "license-check.py", "licensed"):
         (tmp_path / name).write_text("text\n", encoding="utf-8")
     with pytest.raises(release_go.Refused, match="license_missing: example.invalid/m"):
         release_go.license_files("example.invalid/m", tmp_path)
-    for name in ("LICENSE-MIT", "Licence.txt"):
+    accepted = {"LICENSE", "Licence.txt", "LICENSE-APACHE-2.0", "license_mit.md", "COPYING.LESSER"}
+    for name in accepted:
         (tmp_path / name).write_text("text\n", encoding="utf-8")
     found = release_go.license_files("example.invalid/m", tmp_path)
-    assert set(found) == {"NOTICE", "LICENSE-MIT", "Licence.txt"}
+    assert set(found) == {"NOTICE", *accepted}
 
 
 def test_a_program_with_the_name_of_the_licence_directory_is_refused(tmp_path):
