@@ -82,7 +82,9 @@ def test_status_refuses_apply(policy_file, capsys):
 def test_review_without_apply_is_a_dry_run(monkeypatch, policy_file, capsys):
     record = Recorded()
     monkeypatch.setattr(cli, "GitHub", record.factory)
-    monkeypatch.setattr(cli, "run_review", lambda api, policy, apply, head: {"heads": {}})
+    monkeypatch.setattr(
+        cli, "run_review", lambda api, policy, apply, head: {"heads": {}}
+    )
     assert cli.main(["review", "--policy", str(policy_file)]) == cli.EXIT_OK
     assert record.apply is False
 
@@ -93,13 +95,19 @@ def test_apply_outside_a_trusted_context_is_refused(monkeypatch, policy_file, ca
     code = cli.main(["review", "--apply", "--policy", str(policy_file)])
     assert code == cli.EXIT_UNUSABLE
     out, err = capsys.readouterr()
-    assert err == ("write_refused_outside_trusted_workflow\n"
-                   + "merge_guard_detail: check=repository_mismatch\n"
-                   + next_line("write_refused_outside_trusted_workflow"))
-    assert json.loads(out) == {"mode": "review", "apply": True, "result": None,
-                               "error": "write_refused_outside_trusted_workflow",
-                               "check": "repository_mismatch",
-                               **texts("write_refused_outside_trusted_workflow")}
+    assert err == (
+        "write_refused_outside_trusted_workflow\n"
+        + "merge_guard_detail: check=repository_mismatch\n"
+        + next_line("write_refused_outside_trusted_workflow")
+    )
+    assert json.loads(out) == {
+        "mode": "review",
+        "apply": True,
+        "result": None,
+        "error": "write_refused_outside_trusted_workflow",
+        "check": "repository_mismatch",
+        **texts("write_refused_outside_trusted_workflow"),
+    }
 
 
 def test_an_operational_failure_exits_1(monkeypatch, policy_file, capsys):
@@ -121,14 +129,24 @@ def test_an_unknown_policy_field_is_refused(tmp_path, capsys):
     assert "policy_unknown_field" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(("content", "flags", "error"), [
-    (None, [], "[Errno 2] No such file or directory: '{path}'"),
-    (b"\xff", [], "policy_not_utf8"),
-    (b"version = 1", [], "policy_unknown_field: version"),
-    (POLICY.replace('forge = "github"', "").encode(), [], "policy_forge_missing"),
-    (POLICY.replace('"github"', '"forgejo"').encode(), ["--apply"], "forgejo_write_unsupported"),
-    (POLICY.replace('"github"', '"forgejo"').encode(), [], "forgejo_url_missing")])
-def test_each_unusable_input_is_an_object_and_a_line(monkeypatch, tmp_path, capsys, content, flags, error):
+@pytest.mark.parametrize(
+    ("content", "flags", "error"),
+    [
+        (None, [], "[Errno 2] No such file or directory: '{path}'"),
+        (b"\xff", [], "policy_not_utf8"),
+        (b"version = 1", [], "policy_unknown_field: version"),
+        (POLICY.replace('forge = "github"', "").encode(), [], "policy_forge_missing"),
+        (
+            POLICY.replace('"github"', '"forgejo"').encode(),
+            ["--apply"],
+            "forgejo_write_unsupported",
+        ),
+        (POLICY.replace('"github"', '"forgejo"').encode(), [], "forgejo_url_missing"),
+    ],
+)
+def test_each_unusable_input_is_an_object_and_a_line(
+    monkeypatch, tmp_path, capsys, content, flags, error
+):
     for name in ("FORGEJO_URL", "FORGEJO_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     path = tmp_path / "policy.toml"
@@ -141,8 +159,14 @@ def test_each_unusable_input_is_an_object_and_a_line(monkeypatch, tmp_path, caps
     assert cli.main(["merge", "--policy", str(path), *flags]) == cli.EXIT_UNUSABLE
     out, err = capsys.readouterr()
     assert err == f"merge_guard_refused: {error}\n{detail}{next_line(lookup)}"
-    assert json.loads(out) == {"mode": "merge", "apply": bool(flags), "result": None, "error": error,
-                               **texts(lookup), **about}
+    assert json.loads(out) == {
+        "mode": "merge",
+        "apply": bool(flags),
+        "result": None,
+        "error": error,
+        **texts(lookup),
+        **about,
+    }
 
 
 def test_a_toml_error_names_the_file_and_the_next_action(tmp_path, capsys):
@@ -151,23 +175,42 @@ def test_a_toml_error_names_the_file_and_the_next_action(tmp_path, capsys):
     assert cli.main(["status", "--policy", str(path)]) == cli.EXIT_UNUSABLE
     out, err = capsys.readouterr()
     refusal = json.loads(out)
-    assert refusal["error"].startswith("Expected ']'") and refusal["policy"] == str(path)
-    assert "not valid TOML" in refusal["cause"] and "Correct that line" in refusal["next_action"]
-    assert err == (f"merge_guard_refused: {refusal['error']}\nmerge_guard_detail: policy={path}\n"
-                   f"merge_guard_next: {refusal['next_action']}\n")
+    assert refusal["error"].startswith("Expected ']'") and refusal["policy"] == str(
+        path
+    )
+    assert (
+        "not valid TOML" in refusal["cause"]
+        and "Correct that line" in refusal["next_action"]
+    )
+    assert err == (
+        f"merge_guard_refused: {refusal['error']}\nmerge_guard_detail: policy={path}\n"
+        f"merge_guard_next: {refusal['next_action']}\n"
+    )
 
 
 def test_a_refusal_without_the_table_keeps_its_line_and_has_no_next_action(
-        monkeypatch, tmp_path, policy_file, capsys):
+    monkeypatch, tmp_path, policy_file, capsys
+):
     monkeypatch.setattr(reasons, "DOCUMENT", tmp_path / "missing.md")
-    assert cli.main(["status", "--apply", "--policy", str(policy_file)]) == cli.EXIT_UNUSABLE
+    assert (
+        cli.main(["status", "--apply", "--policy", str(policy_file)])
+        == cli.EXIT_UNUSABLE
+    )
     out, err = capsys.readouterr()
     assert err == "merge_guard_refused: status_is_read_only\n"
-    assert json.loads(out) == {"mode": "status", "apply": True, "result": None,
-                               "error": "status_is_read_only", "cause": None, "next_action": None}
+    assert json.loads(out) == {
+        "mode": "status",
+        "apply": True,
+        "result": None,
+        "error": "status_is_read_only",
+        "cause": None,
+        "next_action": None,
+    }
 
 
-def test_apply_outside_trusted_context_reports_check_detail(monkeypatch, policy_file, capsys):
+def test_apply_outside_trusted_context_reports_check_detail(
+    monkeypatch, policy_file, capsys
+):
     monkeypatch.setenv("GITHUB_ACTIONS", "false")
     code = cli.main(["review", "--apply", "--policy", str(policy_file)])
     out, err = capsys.readouterr()
@@ -190,7 +233,9 @@ def test_wrong_arguments_print_the_usage_and_no_object(capsys, argv):
 
 def test_json_flag_changes_nothing(monkeypatch, policy_file, capsys):
     monkeypatch.setattr(cli, "GitHub", Recorded().factory)
-    monkeypatch.setattr(cli, "run_review", lambda api, policy, apply, head: {"heads": {}})
+    monkeypatch.setattr(
+        cli, "run_review", lambda api, policy, apply, head: {"heads": {}}
+    )
     assert cli.main(["status", "--policy", str(policy_file)]) == cli.EXIT_OK
     plain = capsys.readouterr().out
     assert cli.main(["status", "--json", "--policy", str(policy_file)]) == cli.EXIT_OK
@@ -208,7 +253,11 @@ def test_the_action_entry_point_still_runs():
     root = Path(__file__).resolve().parents[1]
     done = subprocess.run(
         [sys.executable, str(root / "scripts" / "merge_guard.py"), "--version"],
-        capture_output=True, text=True, cwd=root, check=False)
+        capture_output=True,
+        text=True,
+        cwd=root,
+        check=False,
+    )
     assert done.returncode == 0, done.stderr
     assert done.stdout.startswith("merge-guard ")
 
@@ -231,7 +280,9 @@ def test_entrypoint_exits_2_with_clear_message_before_python_3_11():
         "sys.version_info = (3, 10, 0, 'final', 0); "
         f"runpy.run_path({str(script)!r}, run_name='__main__')"
     )
-    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    proc = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
     assert proc.returncode == 2
     assert "3.11" in proc.stderr
     assert "3.10.0" in proc.stderr
@@ -242,29 +293,50 @@ def test_a_negative_review_verdict_still_exits_zero(monkeypatch, policy_file, ca
     head = "a" * 40
     monkeypatch.setattr(cli, "GitHub", Recorded().factory)
     monkeypatch.setattr(
-        cli, "run_review",
-        lambda api, policy, apply, event_head: {"heads": {head: ["pending", "current_head_approval_required"]}})
+        cli,
+        "run_review",
+        lambda api, policy, apply, event_head: {
+            "heads": {head: ["pending", "current_head_approval_required"]}
+        },
+    )
     assert cli.main(["status", "--policy", str(policy_file)]) == cli.EXIT_OK
     assert json.loads(capsys.readouterr().out) == {
-        "mode": "status", "apply": False,
-        "result": {"heads": {head: ["pending", "current_head_approval_required"]}}}
+        "mode": "status",
+        "apply": False,
+        "result": {"heads": {head: ["pending", "current_head_approval_required"]}},
+    }
 
 
 def test_the_merge_envelope_lists_decisions(monkeypatch, policy_file, capsys):
-    decision = {"number": 7, "head": "b" * 40, "eligible": False,
-                "merged": False, "reason": "shared_head"}
+    decision = {
+        "number": 7,
+        "head": "b" * 40,
+        "eligible": False,
+        "merged": False,
+        "reason": "shared_head",
+    }
     monkeypatch.setattr(cli, "GitHub", Recorded().factory)
     monkeypatch.setattr(cli, "run_merge", lambda api, policy, apply: [decision])
     assert cli.main(["merge", "--policy", str(policy_file)]) == cli.EXIT_OK
     assert json.loads(capsys.readouterr().out) == {
-        "mode": "merge", "apply": False, "result": [decision]}
+        "mode": "merge",
+        "apply": False,
+        "result": [decision],
+    }
 
 
-def test_the_action_combinations_reach_the_trusted_context_check(monkeypatch, policy_file, capsys):
+def test_the_action_combinations_reach_the_trusted_context_check(
+    monkeypatch, policy_file, capsys
+):
     # The action always passes --apply. review and merge must therefore be
     # accepted by the parser and refused by the trust check, not by argparse.
-    for name in ("GITHUB_REPOSITORY", "GITHUB_REF", "GITHUB_REF_PROTECTED",
-                 "GITHUB_EVENT_NAME", "GITHUB_WORKFLOW_REF"):
+    for name in (
+        "GITHUB_REPOSITORY",
+        "GITHUB_REF",
+        "GITHUB_REF_PROTECTED",
+        "GITHUB_EVENT_NAME",
+        "GITHUB_WORKFLOW_REF",
+    ):
         monkeypatch.delenv(name, raising=False)
     for mode in ("review", "merge"):
         code = cli.main([mode, "--apply", "--policy", str(policy_file)])
@@ -274,3 +346,28 @@ def test_the_action_combinations_reach_the_trusted_context_check(monkeypatch, po
     code = cli.main(["status", "--apply", "--policy", str(policy_file)])
     assert code == cli.EXIT_UNUSABLE
     assert "status_is_read_only" in capsys.readouterr().err
+
+
+def test_help_describes_every_mode():
+    text = cli.parser().format_help()
+    assert "``" not in text
+    for mode in cli.MODES:
+        assert mode + ": " in text
+    assert "docs/cli.md" in text
+    assert ".github/merge-guard.toml" in text
+
+
+@pytest.mark.parametrize(
+    ("argv", "flag", "other"),
+    [
+        (["status", "--pr", "7"], "--pr", "--text"),
+        (["status", "--text"], "--text", "--pr"),
+    ],
+)
+def test_a_wrong_flag_names_only_that_flag(argv, flag, other, capsys):
+    with pytest.raises(SystemExit) as caught:
+        cli.main(argv)
+    assert caught.value.code == 2
+    message = capsys.readouterr().err.strip().splitlines()[-1]
+    assert flag in message
+    assert other not in message

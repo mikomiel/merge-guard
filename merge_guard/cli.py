@@ -33,8 +33,12 @@ from .github import GitHub
 
 MODES = ("status", "review", "merge", "batch", "explain", "doctor")
 #: The modes that never write, and how each one refuses ``--apply``.
-READ_ONLY = {"status": "status_is_read_only", "batch": "batch_is_read_only",
-             "explain": "explain_is_read_only", "doctor": "doctor_is_read_only"}
+READ_ONLY = {
+    "status": "status_is_read_only",
+    "batch": "batch_is_read_only",
+    "explain": "explain_is_read_only",
+    "doctor": "doctor_is_read_only",
+}
 
 #: The run completed. It does NOT mean the verdict was positive: the verdict is
 #: in the JSON ``result`` and in the forge status. Never gate on this code.
@@ -46,21 +50,68 @@ EXIT_UNUSABLE = 2
 
 
 def parser() -> argparse.ArgumentParser:
-    result = argparse.ArgumentParser(prog="merge-guard", description=__doc__)
-    result.add_argument("mode", choices=MODES)
-    result.add_argument("--policy", default=".github/merge-guard.toml")
-    result.add_argument("--forge", choices=mg.FORGES,
-                        help="the forge, when the policy file does not name it")
-    result.add_argument("--apply", action="store_true",
-                        help="publish or merge; trusted default-branch workflow only")
-    result.add_argument("--json", action="store_true",
-                        help="machine output; already the default, accepted explicitly")
-    result.add_argument("--pr", type=int, metavar="N",
-                        help="explain: the number of the pull request")
-    result.add_argument("--text", action="store_true",
-                        help="explain, doctor: a short text for a person instead of JSON")
-    result.add_argument("--version", action="version",
-                        version=f"merge-guard {__version__}")
+    result = argparse.ArgumentParser(
+        prog="merge-guard",
+        description=(
+            "Check whether a pull request may merge under the policy in your "
+            "repository. It can publish the review status, merge one eligible "
+            "pull request, or explain why one is blocked. Only review and merge "
+            "write, and only with --apply from the trusted workflow."
+        ),
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    result.add_argument(
+        "mode",
+        choices=MODES,
+        help=(
+            "what to do:\n"
+            "  status: show the verdict for the current heads; writes nothing\n"
+            "  review: publish the gate status for the current heads; "
+            "writes with --apply\n"
+            "  merge: merge at most one eligible pull request, oldest first; "
+            "writes with --apply\n"
+            "  batch: show which open pull requests could land together; "
+            "writes nothing\n"
+            "  explain: say whether the gate would merge one pull request "
+            "and name its blockers; writes nothing\n"
+            "  doctor: compare the repository settings with what the gate "
+            "needs; writes nothing"
+        ),
+    )
+    result.add_argument(
+        "--policy",
+        default=".github/merge-guard.toml",
+        help=(
+            "policy file with the repository, reviewer, required checks "
+            "and path rules (default: %(default)s); see docs/cli.md"
+        ),
+    )
+    result.add_argument(
+        "--forge",
+        choices=mg.FORGES,
+        help="the forge, when the policy file does not name it",
+    )
+    result.add_argument(
+        "--apply",
+        action="store_true",
+        help="publish or merge; trusted default-branch workflow only",
+    )
+    result.add_argument(
+        "--json",
+        action="store_true",
+        help="machine output; already the default, accepted explicitly",
+    )
+    result.add_argument(
+        "--pr", type=int, metavar="N", help="explain: the number of the pull request"
+    )
+    result.add_argument(
+        "--text",
+        action="store_true",
+        help="explain, doctor: a short text for a person instead of JSON",
+    )
+    result.add_argument(
+        "--version", action="version", version=f"merge-guard {__version__}"
+    )
     return result
 
 
@@ -81,12 +132,22 @@ def checkup(result: dict[str, Any]) -> str:
     lines = [f"{counts} OK: {', '.join(passed) or 'none'}."]
     for item in result["checks"]:
         if item["state"] == "problem":
-            lines += ["", f"Problem in {item['check']}: {item['code']} ({', '.join(item['names'])})"]
+            lines += [
+                "",
+                f"Problem in {item['check']}: {item['code']} ({', '.join(item['names'])})",
+            ]
             lines += _texts(item)
         elif item["state"] == "not_checked":
-            about = [f"HTTP {item['http_status']}"] if "http_status" in item else item.get("names")
-            lines += ["", f"Not checked, {item['check']}: {item['code']}"
-                          + (f" ({', '.join(about)})" if about else "")]
+            about = (
+                [f"HTTP {item['http_status']}"]
+                if "http_status" in item
+                else item.get("names")
+            )
+            lines += [
+                "",
+                f"Not checked, {item['check']}: {item['code']}"
+                + (f" ({', '.join(about)})" if about else ""),
+            ]
             lines += [f"   Token needs: {item['needs']}"] if item["needs"] else []
             lines += _texts(item)
     return "\n".join(lines)
@@ -134,14 +195,26 @@ def main(argv: list[str] | None = None) -> int:
 
     def envelope(result: Any, **extra: Any) -> str:
         if args.text:
-            text = (checkup(result) if args.mode == "doctor"
-                    else explanation(result, extra.get("error")))
+            text = (
+                checkup(result)
+                if args.mode == "doctor"
+                else explanation(result, extra.get("error"))
+            )
             return _encodable(text, sys.stdout)
-        return json.dumps({"mode": args.mode, "apply": args.apply, "result": result, **extra},
-                          sort_keys=True)
+        return json.dumps(
+            {"mode": args.mode, "apply": args.apply, "result": result, **extra},
+            sort_keys=True,
+        )
 
-    def refuse(error: object, code: int = EXIT_UNUSABLE, *, prefix: str = "merge_guard_refused: ",
-               result: Any = None, reason: str | None = None, **detail: Any) -> int:
+    def refuse(
+        error: object,
+        code: int = EXIT_UNUSABLE,
+        *,
+        prefix: str = "merge_guard_refused: ",
+        result: Any = None,
+        reason: str | None = None,
+        **detail: Any,
+    ) -> int:
         """Print the refusal for a program and for a person. Text needs a result.
 
         ``reason`` is the code to look up when ``error`` holds the text of the system.
@@ -152,8 +225,11 @@ def main(argv: list[str] | None = None) -> int:
             print(envelope(result, error=str(error), **texts, **detail))
         print(f"{prefix}{error}", file=sys.stderr)
         if detail:
-            print("merge_guard_detail:", *(f"{name}={value}" for name, value
-                                           in detail.items()), file=sys.stderr)
+            print(
+                "merge_guard_detail:",
+                *(f"{name}={value}" for name, value in detail.items()),
+                file=sys.stderr,
+            )
         if texts["next_action"]:
             print(f"merge_guard_next: {texts['next_action']}", file=sys.stderr)
         return code
@@ -163,8 +239,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.mode == "explain":
         if args.pr is None or args.pr < 1:
             known.error("explain needs --pr with the number of a pull request")
-    elif args.pr is not None or (args.text and args.mode != "doctor"):
-        known.error("--pr belongs to explain, and --text to explain and doctor")
+    elif args.pr is not None:
+        known.error("--pr belongs to explain")
+    elif args.text and args.mode != "doctor":
+        known.error("--text belongs to explain and doctor")
     try:
         policy = read_policy(args.policy)
     except UnicodeDecodeError:
@@ -187,11 +265,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.mode == "doctor" and policy.forge != "github":
         return refuse("doctor_forge_unsupported")
     if args.apply and not trusted_context(policy, args.mode):
-        return refuse("write_refused_outside_trusted_workflow", prefix="",
-                      check=trusted_context_problem(policy, args.mode))
+        return refuse(
+            "write_refused_outside_trusted_workflow",
+            prefix="",
+            check=trusted_context_problem(policy, args.mode),
+        )
     try:
-        api = (GitHub(policy, apply=args.apply) if policy.forge == "github"
-               else Forgejo.from_environment(policy, apply=args.apply))
+        api = (
+            GitHub(policy, apply=args.apply)
+            if policy.forge == "github"
+            else Forgejo.from_environment(policy, apply=args.apply)
+        )
     except mg.Unusable as exc:
         return refuse(exc)
     try:
