@@ -34,6 +34,8 @@ NOT_A_CODE = {
     "not_passed",
     # The verdict words of a CI evidence record: docs/ci-evidence.md has them.
     "no_pr", "no_run",
+    # A field and a park reason of the queue state: docs/queue-state.md has them.
+    "author_review_reruns", "renovate_consent_stale",
     # Trusted-context check labels in `merge_guard/engine.py`.
     "event_not_allowed", "not_github_actions", "ref_mismatch",
     "ref_not_protected", "repository_mismatch", "workflow_ref_mismatch",
