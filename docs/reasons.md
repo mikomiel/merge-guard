@@ -234,14 +234,16 @@ command finds a shared head and a cut-off file list earlier and reports them as
 
 ## Merge executor operations
 
-`merge_guard/operations.py` gives these as an error to its caller. No command uses it yet.
-See [the operations](executor-operations.md).
+`merge_guard/operations.py` gives the `operations_` codes as an error to its caller, and no
+command uses it yet. See [the operations](executor-operations.md). The command of
+[the queue order](queue-order.md) gives `queue_listing_unusable`.
 
 | Code | Cause | Next action |
 | --- | --- | --- |
 | `operations_incomplete` | The adapter lacks a member, or the member cannot be called. No member was called. The detail names them | Add the members to the adapter |
 | `operations_input_unusable` | A repository key, pull request number, SHA argument, switch or description list is malformed. The adapter was not called. The detail names the argument | Correct the argument |
 | `operations_answer_unusable` | The answer of the adapter has no usable `ok` or `code`. The outcome is unknown. The detail names the operation | Read the pull request again before a second write, then correct the adapter |
+| `queue_listing_unusable` | The listing cannot be read, is above 4 MiB, is not a JSON object with `ok` true or has a pull request number that is no positive integer | Get a new listing. Check the adapter |
 
 ## Release actions
 

@@ -12,7 +12,7 @@ order, and checks the answer. It does not check the authority to write: the adap
 
 | Operation | It must | Result keys beside `ok` and `code` |
 | --- | --- | --- |
-| `candidates(repository)` | List the pull requests to consider | `pull_requests` |
+| `candidates(repository)` | List the pull requests to consider | `pull_requests`, and the keys of [the queue order](queue-order.md#the-listing) |
 | `inspect(repository, pull_request)` | Read one pull request. After a write the read must be fresh | `pr_state`, `head_sha`, `base_sha` |
 | `consent_preserved(repository, pull_request, consented_head, expected_head, expected_base)` | Say whether the consent for `consented_head` still covers this head and base. It returns a `bool`, and only `True` counts | None |
 | `merge(repository, pull_request, expected_head, expected_base)` | Merge only at this head and base, or refuse | None defined |

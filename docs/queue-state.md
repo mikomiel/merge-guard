@@ -4,6 +4,8 @@
 it and writes it. It is a library with one command that shows the queue and can unpark a
 pull request. No merge mode uses it yet, and the interface can still change.
 
+[queue-order.md](queue-order.md) says in which order a queue takes pull requests.
+
 The file is a scheduling memory: which pull request has the next turn and why another one
 is parked. The forge, CI and the reviews stay the authority. Nothing in the file permits
 a merge.
