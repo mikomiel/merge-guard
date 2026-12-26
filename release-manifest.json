@@ -20,8 +20,8 @@
       "bytes": 9387
     },
     "merge_guard/dispatch.py": {
-      "sha256": "83083e560d03aceb395745f4d8ffdf2a228cc48aaf4eb94bef50f6c4d8909c47",
-      "bytes": 5647
+      "sha256": "24b26d54f8ad3dda957258494544ad658aea1f12d716bdbfdc9063b92e2b3ee8",
+      "bytes": 5683
     },
     "merge_guard/doctor.py": {
       "sha256": "860fad700b90f30a1190a4d20298f919ebc9cae1027c213ab4b6b592eee5bece",
@@ -56,8 +56,8 @@
       "bytes": 7055
     },
     "merge_guard/policy.py": {
-      "sha256": "373dda688ff68e523c88cd9c8ba56445cf916d1b6bdfc2715135bb4bee0239fe",
-      "bytes": 42384
+      "sha256": "914459c6da6da83ae2f500e66b8125b452ee54e2c4cd86220b1729ed215a77af",
+      "bytes": 42359
     },
     "merge_guard/queue_evidence.py": {
       "sha256": "dde2b73d92918b5864722a390b09965d644e873070de258b6f109841f37615cd",
