@@ -237,6 +237,6 @@ def test_a_forge_conflict_ends_on_the_same_head_only_with_its_recorded_code(resu
 
 
 def test_a_valid_claim_ends_the_park_of_a_claim_whatever_else_blocks():
-    claim = {"claim_error": None, "claim_sha": DIGEST}
+    claim = {"ok": True, "claim_error": None, "claim_sha": DIGEST}
     for blocker in ({}, {"pr_state": "draft"}, {"mergeable": False}):
         assert qp.releases_early(record("claim_unavailable"), answer(**claim, **blocker))
