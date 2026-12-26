@@ -131,7 +131,7 @@ def test_the_summary_of_a_merge_run_has_a_row_for_each_pull_request(tmp_path):
     assert ("| #6 | not merged | `current_head_approval_required` "
             "| Request a review of this head from the configured reviewer.") in text
     assert "| #7 | not merged | `mergeability_not_clean` (not_computed) | Resolve conflicts" in text
-    assert "| #8 | not merged | `github_api_failed` (http_error, HTTP 403) | Check the perm" in text
+    assert "| #8 | not merged | `github_api_failed` (http_error, HTTP 403) | On GitHub, outside a workflow" in text
     assert text.endswith("| #9 | merged | `eligible` | - |\n")
 
 
@@ -176,7 +176,7 @@ def test_the_summary_of_a_review_run_has_a_row_for_each_head(tmp_path):
 def test_the_summary_shows_the_error_of_the_run_and_keeps_the_decisions(tmp_path):
     text = _summary(tmp_path, _merge({"number": 3, "merged": False, "reason": "shared_head"},
                                      error="github_api_failed", error_class="timeout"))
-    assert "The run failed: `github_api_failed` (timeout). Next action: Check the perm" in text
+    assert "The run failed: `github_api_failed` (timeout). Next action: On GitHub, outside a workflow" in text
     assert "| #3 | not merged | `shared_head` |" in text
     refusal = {"mode": "review", "apply": True, "result": None, "error": "[Errno 2] no: 'a.toml'"}
     assert _summary(tmp_path, refusal) == (
