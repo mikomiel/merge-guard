@@ -76,6 +76,19 @@ git commit -m "chore: refresh the release manifest" release-manifest.json
 Do this again after each later change to those files. A new file in `merge_guard/`
 needs a new entry: ask in the issue first.
 
+Another pull request can land first and change the same lines. If GitHub then shows a
+conflict in this file, take the version from `main` and refresh it:
+
+```sh
+git fetch upstream; git merge upstream/main
+git checkout --theirs release-manifest.json
+git commit -a --no-edit
+python3 scripts/release_manifest.py write
+git commit -m "chore: refresh the release manifest" release-manifest.json
+```
+
+A conflict in another file needs your own edit before the first `git commit`.
+
 ## Open the pull request
 
 Push the branch to your fork:

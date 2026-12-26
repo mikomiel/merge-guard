@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -253,6 +254,20 @@ def test_write_refreshes_digests(tmp_path):
         "sha256": digest,
         "bytes": size,
     }
+
+
+def test_write_keeps_the_line_endings_on_windows(tmp_path, monkeypatch):
+    root = _repo(tmp_path)
+    fdopen = os.fdopen
+
+    def windows_fdopen(descriptor, mode="r", **options):
+        if "b" not in mode:
+            options.setdefault("newline", "\r\n")
+        return fdopen(descriptor, mode, **options)
+
+    monkeypatch.setattr(release_manifest.os, "fdopen", windows_fdopen)
+    assert release_manifest.write(root) == []
+    assert b"\r" not in (root / release_manifest.MANIFEST_NAME).read_bytes()
 
 
 def test_write_refuses_to_drop_a_declared_entrypoint(tmp_path):
