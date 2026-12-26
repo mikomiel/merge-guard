@@ -182,8 +182,12 @@ def test_the_workflow_keeps_the_pull_request_away_from_write_access():
         "scan": {"contents": "read"},
         "publish": {"contents": "read", "actions": "read", "statuses": "write"}}
     assert jobs["scan"]["name"] == "scan #${{ matrix.target.number }}"
+    assert jobs["find"]["if"] == (
+        "github.event_name != 'workflow_dispatch' "
+        "|| github.ref == format('refs/heads/{0}', github.event.repository.default_branch)")
+    assert "needs.find.result == 'success'" in jobs["publish"]["if"]
     for name, job in jobs.items():
-        assert "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)" in job["if"]
+        assert name == "find" or "find" in job["needs"]
         for step in job["steps"]:
             assert "${{" not in step.get("run", "") and "continue-on-error" not in step
             if "uses" in step:

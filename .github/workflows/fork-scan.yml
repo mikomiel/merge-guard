@@ -29,7 +29,10 @@ concurrency:
 
 jobs:
   find:
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    # The other events always run on the default branch. Without this job, no other job runs.
+    if: >-
+      github.event_name != 'workflow_dispatch'
+      || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -52,9 +55,7 @@ jobs:
 
   scan:
     needs: find
-    if: >-
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-      && needs.find.outputs.targets != '[]'
+    if: needs.find.outputs.targets != '[]'
     # The publish job finds the result by this name.
     name: "scan #${{ matrix.target.number }}"
     runs-on: ubuntu-24.04
@@ -90,7 +91,6 @@ jobs:
     needs: [find, scan]
     if: >-
       always()
-      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
       && needs.find.result == 'success' && needs.find.outputs.targets != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
