@@ -171,10 +171,9 @@ def main(argv: list[str] | None = None) -> int:
         return refuse("forgejo_write_unsupported")
     if args.mode == "doctor" and policy.forge != "github":
         return refuse("doctor_forge_unsupported")
-    if args.apply:
-        problem = trusted_context_problem(policy, args.mode)
-        if problem is not None:
-            return refuse("write_refused_outside_trusted_workflow", prefix="", check=problem)
+    if args.apply and not trusted_context(policy, args.mode):
+        return refuse("write_refused_outside_trusted_workflow", prefix="",
+                      check=trusted_context_problem(policy, args.mode))
     try:
         api = (GitHub(policy, apply=args.apply) if policy.forge == "github"
                else Forgejo.from_environment(policy, apply=args.apply))

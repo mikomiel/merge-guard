@@ -163,6 +163,7 @@ def test_a_github_write_outside_the_trusted_context_keeps_its_code(tmp_path, mon
     assert code == cli.EXIT_UNUSABLE
     assert capsys.readouterr().err == (
         "write_refused_outside_trusted_workflow\n"
+        "merge_guard_detail: check=not_github_actions\n"
         + next_line("write_refused_outside_trusted_workflow"))
 
 
