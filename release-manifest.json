@@ -8,7 +8,7 @@
   ],
   "files": {
     "merge_guard/__init__.py": {
-      "sha256": "ec8bbf0814fe647328e28d7b68de66e5501bf2a5abc814ce2ac33503d67457c3",
+      "sha256": "e473fb584bc1ce5dbbd35182594b44a29835dd258252f8a289756c6eab621396",
       "bytes": 499
     },
     "merge_guard/batch.py": {

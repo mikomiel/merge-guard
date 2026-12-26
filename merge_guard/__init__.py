@@ -11,6 +11,6 @@ from . import engine, policy
 
 #: The source version. Release Please owns this value: its release pull request
 #: changes it.
-__version__ = "0.19.0"
+__version__ = "0.20.0"
 
 __all__ = ["__version__", "engine", "policy"]

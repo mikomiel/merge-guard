@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.20.0](https://github.com/mikomiel/merge-guard/compare/v0.19.0...v0.20.0) (2026-12-26)
+
+
+### Features
+
+* let other repositories call the fork scan ([#242](https://github.com/mikomiel/merge-guard/issues/242)) ([edf42b2](https://github.com/mikomiel/merge-guard/commit/edf42b2799017a13e1487cf38673111fe2e4891a)), refs [#237](https://github.com/mikomiel/merge-guard/issues/237)
+* review the dependencies of pull requests from forks before their CI is approved ([#238](https://github.com/mikomiel/merge-guard/issues/238)) ([1324d13](https://github.com/mikomiel/merge-guard/commit/1324d132d5f6a9f73b2929aef06bd24ee08b9e72)), refs [#237](https://github.com/mikomiel/merge-guard/issues/237)
+* run CodeQL on fork pull requests before their CI is approved ([#241](https://github.com/mikomiel/merge-guard/issues/241)) ([d4d7bbe](https://github.com/mikomiel/merge-guard/commit/d4d7bbe16657a00d33e11470753282cedf67eaf0)), refs [#237](https://github.com/mikomiel/merge-guard/issues/237)
+* scan the new commits of a fork pull request for secrets ([#240](https://github.com/mikomiel/merge-guard/issues/240)) ([055495d](https://github.com/mikomiel/merge-guard/commit/055495dd87a42bcb70810a3dabee86e81c005523)), refs [#237](https://github.com/mikomiel/merge-guard/issues/237)
+
+
+### Bug Fixes
+
+* **cli:** fail cleanly with Python 3.11+ message on older Python ([#214](https://github.com/mikomiel/merge-guard/issues/214)) ([44144c5](https://github.com/mikomiel/merge-guard/commit/44144c5d6e7e3019765eb76f86155cd6e76c0039)), refs [#201](https://github.com/mikomiel/merge-guard/issues/201)
+* **cli:** report failing trusted_context check label on --apply refusal ([#233](https://github.com/mikomiel/merge-guard/issues/233)) ([0779cd9](https://github.com/mikomiel/merge-guard/commit/0779cd9e29c686128ddae23adc0d263a4eb3aaf3)), refs [#221](https://github.com/mikomiel/merge-guard/issues/221)
+* **evidence:** reject boolean run IDs and filter foreign run_id rows ([#232](https://github.com/mikomiel/merge-guard/issues/232)) ([9f726f3](https://github.com/mikomiel/merge-guard/commit/9f726f3941cbcb5ea6b8919f768f4ec0d3f709b7))
+* judge only the CodeQL findings that touch a changed line ([#243](https://github.com/mikomiel/merge-guard/issues/243)) ([3400652](https://github.com/mikomiel/merge-guard/commit/3400652be854df7299eec13d2e941753c858d34c)), refs [#237](https://github.com/mikomiel/merge-guard/issues/237)
+
 ## [0.19.0](https://github.com/mikomiel/merge-guard/compare/v0.18.0...v0.19.0) (2026-12-26)
 
 
