@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
 
+from .operations import AnswerUnusable, read_answer
 from .queue_state import (
     STAGING_BRANCH_PREFIX,
     QueueStateError,
@@ -31,7 +32,6 @@ RENOVATE_HOLD_LABELS = {"major": "renovate_major", "premerge": "renovate_premerg
 RENOVATE_LABELS_UNKNOWN = "renovate_labels_unknown"
 AUTHOR_HOLD = "author_hold"
 HOLD_LABELS_UNKNOWN = "hold_labels_unknown"
-MAX_LISTING_BYTES = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -225,26 +225,12 @@ def backpressure_withheld(
     return deep, {n for n in numbers if deep and priorities[n] == effective[n] == PRIORITY_LOW}
 
 
-class _ListingUnusable(Exception):
-    pass
-
-
 def _read_listing(source: str) -> tuple[dict[str, Any], list[int]]:
-    """The listing in ``source`` (``-`` is standard input) and its pull request numbers."""
-    try:
-        if source == "-":
-            data = sys.stdin.buffer.read(MAX_LISTING_BYTES + 1)
-        else:
-            with Path(source).open("rb") as handle:
-                data = handle.read(MAX_LISTING_BYTES + 1)
-        listed = json.loads(data.decode("utf-8")) if len(data) <= MAX_LISTING_BYTES else None
-    except (OSError, ValueError, RecursionError) as exc:
-        raise _ListingUnusable from exc
-    if not isinstance(listed, dict) or listed.get("ok") is not True:
-        raise _ListingUnusable
+    """The listing in ``source`` and its pull request numbers."""
+    listed = read_answer(source)
     pulls = listed.get("pull_requests", [])
     if not isinstance(pulls, list) or not all(type(n) is int and n > 0 for n in pulls):
-        raise _ListingUnusable
+        raise AnswerUnusable
     return listed, sorted(set(pulls))
 
 
@@ -301,8 +287,8 @@ def main(argv: list[str] | None = None) -> int:
         listed, numbers = _read_listing(args.listing)
         state = QueueStore(args.state, repositories=args.repository).read()
         result = _order(queue_row(state, args.source), listed, numbers, QueueRules(args.operator))
-    except (_ListingUnusable, QueueStateError, OSError, RecursionError) as exc:
-        if isinstance(exc, _ListingUnusable):
+    except (AnswerUnusable, QueueStateError, OSError, RecursionError) as exc:
+        if isinstance(exc, AnswerUnusable):
             code = "queue_listing_unusable"
         elif isinstance(exc, QueueStateError):
             code = str(exc)

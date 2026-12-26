@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from merge_guard import operations
 from merge_guard import queue_order as qo
 
 RULES = qo.QueueRules("Operator")
@@ -123,7 +124,7 @@ def test_the_command_marks_and_withholds(tmp_path, capsys, monkeypatch, count, d
 @pytest.mark.parametrize("listing", [
     "{", "[]", '{"ok": false, "pull_requests": []}', '{"ok": true, "pull_requests": 1}',
     '{"ok": true, "pull_requests": ["1"]}', '{"ok": true, "pull_requests": [true]}',
-    "[" * 200_000, " " * (qo.MAX_LISTING_BYTES + 1),
+    "[" * 200_000, " " * (operations.MAX_ANSWER_BYTES + 1),
 ], ids=["not-json", "not-object", "not-ok", "not-list", "text", "bool", "too-deep", "too-large"])
 def test_an_unusable_listing_is_refused(tmp_path, capsys, listing):
     assert show(tmp_path, capsys, listing) == (2, {"error": "queue_listing_unusable"})

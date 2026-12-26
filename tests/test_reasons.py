@@ -38,6 +38,8 @@ NOT_A_CODE = {
     "author_review_reruns", "renovate_consent_stale",
     # Hold reasons of the queue order: docs/queue-order.md has them.
     "author_hold", "hold_labels_unknown", "renovate_labels_unknown", "renovate_major", "renovate_premerge",
+    # The text for CI evidence that the gate could not decide: docs/queue-evidence.md has it.
+    "ci_evidence_unknown",
     # Trusted-context check labels in `merge_guard/engine.py`.
     "event_not_allowed", "not_github_actions", "ref_mismatch",
     "ref_not_protected", "repository_mismatch", "workflow_ref_mismatch",
