@@ -72,12 +72,18 @@ def review_identity(inspected: Mapping[str, Any]) -> list[Any]:
     return [inspected.get("latest_delegated_review_id"), rejection]
 
 
-def park_record(inspected: Mapping[str, Any], reason: str, now: Callable[[], float]) -> dict[str, Any]:
-    """The evidence at the time of the park. A later answer is compared with it."""
-    return {"reason": reason, "head": str(inspected.get("head_sha") or ""),
-            "base": str(inspected.get("base_sha") or ""), "run": run_identity(inspected),
-            "review": review_identity(inspected), "claim_sha": inspected.get("claim_sha"),
-            "since": now()}
+def park_record(inspected: Mapping[str, Any], reason: str, now: Callable[[], float], *,
+                code: str | None = None) -> dict[str, Any]:
+    """The evidence at the time of the park. A later answer is compared with it.
+
+    Give the ``code`` of the result for ``stuck``, and for a ``conflict`` that the forge
+    reported (``PR_NOT_MERGEABLE``): only that conflict can end without a new head.
+    """
+    record = {"reason": reason, "head": str(inspected.get("head_sha") or ""),
+              "base": str(inspected.get("base_sha") or ""), "run": run_identity(inspected),
+              "review": review_identity(inspected), "claim_sha": inspected.get("claim_sha"),
+              "since": now()}
+    return record if code is None else {**record, "code": code}
 
 
 def observed_run(inspected: Mapping[str, Any], previous: list[int | None]) -> list[int | None]:
@@ -187,7 +193,7 @@ def stuck(active: MutableMapping[str, Any], result: Mapping[str, Any], ci_wait: 
     Return the code after ``STUCK_PASS_LIMIT`` passes in a row with it, else ``None``.
     """
     reason = result.get("reason")
-    # A review has its own limits, so its codes restart the count like a CI wait.
+    # A review has its own limits, so codes with these prefixes restart the count like a CI wait.
     if (ci_wait or result["outcome"] != "retained" or not isinstance(reason, str)
             or QUEUE_CODE.fullmatch(reason) is None or reason in STUCK_EXEMPT
             or reason.startswith(("REVIEW_", "PR_REVIEW_"))):
@@ -232,8 +238,12 @@ def park_reason(result: Mapping[str, Any], inspected: Mapping[str, Any]) -> str 
     return None
 
 
-def releases_for_review(parked: Mapping[str, Any], inspected: Mapping[str, Any]) -> bool:
-    """Whether a park is proven clear, so a review can start before the turn."""
+def releases_early(parked: Mapping[str, Any], inspected: Mapping[str, Any]) -> bool:
+    """Whether the cause of a park is proven gone, so the park can end before the turn.
+
+    It ends the park and permits nothing more. The caller still checks that a review can
+    start: the state, the holds, the consent and ``review_ready``.
+    """
     reason = parked["reason"]
     if reason not in REVIEW_AHEAD_RECOVERABLE_PARKS:
         return False
@@ -266,11 +276,11 @@ def releases_for_review(parked: Mapping[str, Any], inspected: Mapping[str, Any])
 def _view(row: Mapping[str, Any], number: int, inspected: Mapping[str, Any]) -> dict[str, Any]:
     parked = row.get("parked", {}).get(str(number))
     if parked is None:
-        return {"parked": None, "owner": None, "changed": False, "releases_for_review": False}
+        return {"parked": None, "owner": None, "changed": False, "releases_early": False}
     details = parked_details(parked, row.get("consented", {}).get(str(number)))
     return {"parked": details["reason"], "owner": details["owner"],
             "changed": parked_changed(parked, inspected),
-            "releases_for_review": releases_for_review(parked, inspected)}
+            "releases_early": releases_early(parked, inspected)}
 
 
 def main(argv: list[str] | None = None) -> int:

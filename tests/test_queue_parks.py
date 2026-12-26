@@ -118,8 +118,8 @@ def test_a_hold_park_is_not_ended_by_parked_changed():
 
 def test_a_forge_conflict_is_released_on_the_same_head_and_another_claim_error_does_not_stop_it():
     forge = record("conflict", code="PR_NOT_MERGEABLE")
-    assert qp.releases_for_review(forge, answer(**READY, mergeable=True))
-    assert qp.releases_for_review(record("ci_failed"), answer(**READY, claim_error="PR_CLAIM_OTHER"))
+    assert qp.releases_early(forge, answer(**READY, mergeable=True))
+    assert qp.releases_early(record("ci_failed"), answer(**READY, claim_error="PR_CLAIM_OTHER"))
 
 
 def test_the_pages_name_what_an_adapter_must_give():
@@ -138,6 +138,7 @@ def test_the_record_the_identities_and_a_forge_conflict():
     assert qp.park_record(inspected, "stuck", lambda: 9) == {
         "reason": "stuck", "head": A, "base": B, "run": [7, 1], "review": [4, "REQUEST_CHANGES"],
         "claim_sha": DIGEST, "since": 9}
+    assert qp.park_record(inspected, "stuck", lambda: 9, code="PR_HEAD_MOVED")["code"] == "PR_HEAD_MOVED"
     assert qp.review_identity({"review_state": "changes_requested"}) == [None, "human_changes_requested"]
     assert qp.observed_run({"ci_run_id": 8}, [7, 1]) == [8, None]
     assert qp.run_regressed(record("stuck"), answer(**OLDER))
@@ -163,7 +164,7 @@ def test_the_record_the_identities_and_a_forge_conflict():
     ("stuck", {**READY, "head_sha": C}, False), ("author_hold", READY, False),
 ])
 def test_the_release_for_an_early_review(reason, changes, released):
-    assert qp.releases_for_review(record(reason), answer(**changes)) is released
+    assert qp.releases_early(record(reason), answer(**changes)) is released
 
 
 def test_the_tenth_pass_with_one_code_is_stuck():
@@ -206,7 +207,7 @@ def test_the_command_shows_one_park(tmp_path, capsys, number, parked, owner, cha
     inspected = json.dumps(answer(ok=True, head_sha=C))
     assert run(tmp_path, capsys, number, inspected) == (0, {
         "from": "example", "pr": number, "parked": parked, "owner": owner, "changed": changed,
-        "releases_for_review": False})
+        "releases_early": False})
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
@@ -225,3 +226,17 @@ def test_the_command_refuses_a_missing_state_directory(tmp_path, capsys):
     assert qp.main(["--state", str(tmp_path / "absent" / "queue.json"), "--repository", "example",
                     "--from", "example", "--pr", "2", "--inspected", str(given)]) == 2
     assert json.loads(capsys.readouterr().out) == {"error": "AUTOMERGE_STATE_DIRECTORY_UNAVAILABLE"}
+
+
+@pytest.mark.parametrize("result, ends", [("PR_NOT_MERGEABLE", True), ("PR_REFRESH_CONFLICT", False)])
+def test_a_forge_conflict_ends_on_the_same_head_only_with_its_recorded_code(result, ends):
+    reason = qp.park_reason({"outcome": "retained", "reason": result}, answer())
+    parked = qp.park_record(answer(), reason, lambda: 5, code=result if ends else None)
+    later = answer(**READY, mergeable=True)
+    assert (reason, qp.parked_changed(parked, later), qp.releases_early(parked, later)) == ("conflict", ends, ends)
+
+
+def test_a_valid_claim_ends_the_park_of_a_claim_whatever_else_blocks():
+    claim = {"claim_error": None, "claim_sha": DIGEST}
+    for blocker in ({}, {"pr_state": "draft"}, {"mergeable": False}):
+        assert qp.releases_early(record("claim_unavailable"), answer(**claim, **blocker))

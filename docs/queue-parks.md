@@ -19,7 +19,7 @@ The parks also read these keys. Each one can be absent.
 | `latest_delegated_review_id` | integer or `null` | the latest delegated review |
 | `claim_sha` | digest or `null` | the claim of the pull request, as 64 lower-case hex digits |
 | `claim_error` | text or `null` | why the claim is not valid |
-| `pr_state` | text | the state of the pull request. `draft`, `closed` and `merged` stop an early release |
+| `pr_state` | text | the state of the pull request. `draft`, `closed` and `merged` stop an early release, except of `claim_unavailable` |
 | `agent_comments_pending` | boolean | new agent comments wait for a review |
 | `agent_comment_review_base` | SHA or `null` | the base for that review |
 
@@ -41,6 +41,9 @@ Only a result with the `outcome` `retained` parks. The first row that fits wins.
 
 The review execution codes are in `REVIEW_EXECUTION_FAILURE_CODES`. Other parts of the queue
 give the other park reasons.
+
+`park_record` makes the record. Give it the `code` for `stuck` (the code that `stuck`
+returned) and for a `conflict` whose result was `PR_NOT_MERGEABLE`. The end of a park uses it.
 
 ## End of a park
 
@@ -79,11 +82,15 @@ record with the review `[null, null]` always reads as changed.
 A claim is valid when `ok` is `true`, `claim_error` is present and `null`, and `claim_sha`
 is a digest.
 
-## Release for an early review
+## Early release
 
-`releases_for_review` says that a review can start before the turn. It applies only to the
-reasons of the owners `author` and `queue`, without the holds. `claim_unavailable` needs a
-valid claim and nothing else.
+`releases_early` says that the cause of a park is gone, so the queue can end the park before
+the turn and look at the pull request for an early review. It does not say that the review
+can start. The caller still checks the state, the holds, the consent and "review ready".
+
+It applies only to the reasons of the owners `author` and `queue`, without the holds.
+`claim_unavailable` ends with a valid claim, also when something else stands in the way: the
+park of a claim says nothing about the rest.
 
 Each other reason needs an answer that is review ready and not regressed, with no draft,
 closed or merged state, no hold, no requested change and no `mergeable` `false`. Its
@@ -120,7 +127,7 @@ Name every repository of the state file with `--repository`, and the row of the 
 with `--from`. `FILE` is the answer of `inspect` for that pull request, as for the
 [CI evidence command](queue-evidence.md#the-command); `-` is standard input.
 
-The output is `{"from", "pr", "parked", "owner", "changed", "releases_for_review"}`.
+The output is `{"from", "pr", "parked", "owner", "changed", "releases_early"}`.
 `parked` is the reason as the queue state shows it. When `N` is not parked, `parked` and
 `owner` are `null` and both answers are `false`.
 
