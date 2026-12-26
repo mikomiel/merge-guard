@@ -40,8 +40,8 @@
       "bytes": 8665
     },
     "merge_guard/forgejo.py": {
-      "sha256": "ebbdd91e8db8395fe008277359dac07a1a79b5b27cde6ca6e7ce41d7075e5617",
-      "bytes": 33752
+      "sha256": "7208f278315b57dd767e8f28f35035ee67c42d79c05be534cf3bb4b56f08d818",
+      "bytes": 34396
     },
     "merge_guard/git_proof.py": {
       "sha256": "a7f23b472800137098fbfe5256983bba16931e7d1a7fb876129e7d978f2aa3b9",
