@@ -4,6 +4,7 @@ Every code with which merge-guard says no, its cause and your next action. Searc
 this page for the code. A test fails when the source has a code that no row names.
 [The output](cli.md#output) describes the JSON of a run and its fields, for
 example `merge_error` and `merge_unproven`.
+The `AUTOMERGE_` codes of the queue state are in [queue-state.md](queue-state.md#error-codes).
 
 ## Where a code appears
 
