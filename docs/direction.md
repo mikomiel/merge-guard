@@ -56,6 +56,11 @@ here changes it.
   and merging come last, after their source is stable ([#99](https://github.com/mikomiel/merge-guard/issues/99)).
   [The order of the queue](queue-order.md), [its reading of the CI evidence](queue-evidence.md) and
   [the rules of a park](queue-parks.md) are here too, each with a read-only command.
+- **Other forges**: the work on the queue is for Forgejo first. The code of the queue names
+  no forge, and it reaches the forge only through [one interface](executor-operations.md), so
+  that a later GitLab adapter can use the same rules. There is no GitLab adapter and no date
+  for one. It must first prove which commit a reviewer approved, because the documented
+  approval answer of GitLab names no commit.
 - **Landing a batch**: whether a later mode merges several pull requests in one step
   is not decided. A trial comes first, and only when the preview shows that batches
   save enough ([#102](https://github.com/mikomiel/merge-guard/issues/102)).
