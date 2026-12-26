@@ -76,18 +76,18 @@ def test_the_case_format_is_documented():
 
 @pytest.mark.parametrize("path", ALL, ids=lambda p: p.name)
 def test_recorded_pull_requests_have_a_body(path):
-	case = load(path)
-	if case["kind"] == "malformed":
-		return
-	for exchange in case["exchanges"]:
-		request = exchange["request"]
-		if request["method"] != "GET":
-			continue
-		parts = request["path"].split("?", 1)[0].split("/")
-		if len(parts) < 2 or parts[-2] != "pulls":
-			continue
-		body = exchange["response"].get("body")
-		pulls = body if isinstance(body, list) else [body]
-		for pull in pulls:
-			assert isinstance(pull, dict) and "body" in pull, path.name
+    case = load(path)
+    if case["kind"] == "malformed":
+        return
+    for exchange in case["exchanges"]:
+        request = exchange["request"]
+        if request["method"] != "GET":
+            continue
+        parts = request["path"].split("?", 1)[0].split("/")
+        if len(parts) < 2 or parts[-2] != "pulls":
+            continue
+        body = exchange["response"].get("body")
+        pulls = body if isinstance(body, list) else [body]
+        for pull in pulls:
+            assert isinstance(pull, dict) and "body" in pull, path.name
 
