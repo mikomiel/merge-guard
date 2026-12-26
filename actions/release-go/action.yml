@@ -1,0 +1,38 @@
+name: release-go
+description: Build static Go programs of a release, prove their version and archive them with their licences.
+inputs:
+  working-directory:
+    description: The directory of the Go module, inside the checkout.
+    required: false
+    default: "."
+  version:
+    description: The version X.Y.Z, without the leading v.
+    required: true
+  packages:
+    description: The main packages, one per line, for example `./cmd/tool`.
+    required: true
+  targets:
+    description: The targets as GOOS/GOARCH, one per line, for example `linux/amd64`.
+    required: true
+  output:
+    description: The directory for the results. It must be outside the checkout.
+    required: true
+  version-variable:
+    description: >-
+      The string variable that the linker sets to the version, for example `main.version`.
+      Needed when the tag vX.Y.Z does not version the module, as for a module in a subdirectory.
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Build, prove the version and archive
+      shell: bash
+      env:
+        GO_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        GO_VERSION: ${{ inputs.version }}
+        GO_PACKAGES: ${{ inputs.packages }}
+        GO_TARGETS: ${{ inputs.targets }}
+        GO_OUTPUT: ${{ inputs.output }}
+        GO_VERSION_VARIABLE: ${{ inputs.version-variable }}
+      run: python3 -I "$GITHUB_ACTION_PATH/release_go.py"
