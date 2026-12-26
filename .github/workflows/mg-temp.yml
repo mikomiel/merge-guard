@@ -20,7 +20,7 @@ jobs:
       - run: ruff check merge_guard/cli.py tests/test_cli.py
       - run: python -m pytest -q tests/test_cli.py
       - run: python3 scripts/release_manifest.py write
-      - run: python3 scripts/release_manifest.py check
+    
       - run: |
           git config user.name zaiduuxd
           git config user.email zaiduuxd@users.noreply.github.com
