@@ -38,7 +38,7 @@ The functions test `blocking_reason` for these codes: `CI_BASE_STALE`, `PR_BASE_
 `full_profile` (`checks/c1`) and `narrowed_profile` (`checks/c2`).
 
 A run has failed when its conclusion is `failure`, `cancelled`, `timed_out`,
-`action_required` or `start_failure` (`TERMINAL_FAILURE_CONCLUSIONS`).
+`action_required`, `startup_failure` or `start_failure` (`TERMINAL_FAILURE_CONCLUSIONS`).
 
 | Function | Result |
 | --- | --- |

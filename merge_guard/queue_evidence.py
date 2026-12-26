@@ -19,9 +19,10 @@ from .queue_order import RENOVATE_LABELS_UNKNOWN
 from .queue_state import CONSENT_REASONS, SHA
 
 #: Run conclusions that mean the run failed. ``evidence.FAILED_JOB_CONCLUSIONS`` differs:
-#: it has two of these and selects job logs, so do not use it here.
+#: it has two of these and selects job logs, so do not use it here. GitHub reports
+#: ``startup_failure``; an adapter can report ``start_failure``, as in ``evidence``.
 TERMINAL_FAILURE_CONCLUSIONS = frozenset(
-    {"failure", "cancelled", "timed_out", "action_required", "start_failure"})
+    {"failure", "cancelled", "timed_out", "action_required", "startup_failure", "start_failure"})
 #: A ``renovate_hold`` that keeps a Renovate pull request out of the next landing.
 RENOVATE_HOLD_REASONS = CONSENT_REASONS | {RENOVATE_LABELS_UNKNOWN, "renovate_consent_missing"}
 

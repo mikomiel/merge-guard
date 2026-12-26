@@ -26,7 +26,7 @@ FULL = {**GREEN, "ci_accepted_profile": "checks/c1"}
     (qe.refresh_eligible, {**STALE, "blocking_reason": "PR_CI_NOT_GREEN"}, False),
     (qe.refresh_eligible, {**STALE, "ci_run_conclusion": "failure"}, False),
     *[(qe.failed_run, {"ci_state": "red", "ci_run_conclusion": c}, True)
-      for c in ("failure", "cancelled", "timed_out", "action_required", "start_failure")],
+      for c in ("failure", "cancelled", "timed_out", "action_required", "startup_failure", "start_failure")],
     (qe.failed_run, {"ci_state": "unavailable", "ci_run_conclusion": "failure"}, True),
     (qe.failed_run, {"ci_state": "pending", "ci_run_conclusion": "failure"}, False),
     (qe.failed_run, {"ci_state": "red", "ci_run_conclusion": "success"}, False),
