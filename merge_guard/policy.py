@@ -190,7 +190,7 @@ def load_policy(data: Any) -> Policy:
         if type(sender) is not int or sender < 1 or sender in (reviewer_id, GITHUB_ACTIONS_USER_ID):
             # Never the reviewer or the shared github-actions[bot] account.
             raise Unusable("policy_request_sender_invalid")
-        if (forge != "github" or base_branch != "main" or reviewer_type != "Bot"
+        if (forge != "github" or reviewer_type != "Bot"
                 or not reviewed_head or exemption
                 or not re.fullmatch(r"[A-Za-z0-9_-]+\.ya?ml", merge_workflow)):
             raise Unusable("policy_request_requires_strict_github")

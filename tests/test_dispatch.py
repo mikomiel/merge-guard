@@ -327,3 +327,50 @@ def test_policy_and_workflow():
     checkout, gate = flow["jobs"]["merge"]["steps"]
     assert checkout["with"] == {"ref": "${{ github.sha }}", "persist-credentials": False}
     assert gate["with"] == {"mode": "merge"}
+
+
+MASTER = replace(RULE, base_branch="master")
+
+
+@pytest.fixture
+def master(job, monkeypatch):
+    """The same request in a repository whose default branch is `master`."""
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/master")
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", "o/r/.github/workflows/merge-request.yml@refs/heads/master")
+    data = json.loads(job.event.read_text())
+    data["repository"]["default_branch"] = "master"
+    job.event.write_text(json.dumps(data))
+    for item in job.history:
+        item["head_branch"] = "master"
+    for item in job.prs:
+        item["base"] = dict(item["base"], ref="master")
+    job.branch_head = lambda branch: {"master": BASE}.get(branch, OTHER)
+    return job
+
+
+def test_a_request_merges_into_a_base_branch_that_is_not_main(master):
+    [decision] = engine.run_merge(master, MASTER, apply=True)
+    assert (decision["reason"], master.merged) == ("eligible", [(2, HEAD)])
+
+
+def test_a_request_refuses_another_default_branch(master):
+    data = json.loads(master.event.read_text())
+    data["repository"]["default_branch"] = "main"
+    master.event.write_text(json.dumps(data))
+    with pytest.raises(ApiError, match="^request_source_refused$"):
+        engine.run_merge(master, MASTER, apply=True)
+    assert not master.merged
+
+
+def test_a_request_refuses_a_run_from_another_branch(master):
+    master.history[1]["head_branch"] = "main"
+    with pytest.raises(ApiError, match="^request_history_unproven$"):
+        engine.run_merge(master, MASTER, apply=True)
+    assert not master.merged
+
+
+def test_a_request_refuses_another_ref(master, monkeypatch):
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    with pytest.raises(ApiError, match="^request_context_required$"):
+        engine.run_merge(master, MASTER, apply=True)
+    assert not master.merged

@@ -44,8 +44,8 @@ status. The merger checks live open state, refs, approval and checks again.
 - **The refs are read once more directly before the merge.** The merge call names the
   head, but not the base branch. A head or base branch that changed before that read stops
   the merge of this pull request. A base branch that changes after it is reported after
-  the merge. An explicit request also checks the tip of `main` and the mergeability in
-  that last read.
+  the merge. An explicit request also checks the tip of the base branch and the
+  mergeability in that last read.
 - **Queue mode runs when the gate publishes.** `merge-guard-merge.yml` is
   triggered by `workflow_run` on `merge-guard review`, and by nothing else
   except the hourly schedule, so one completed gate run yields one merge
@@ -81,6 +81,11 @@ require_reviewed_head = true
 dependency_update_exemption = false
 ```
 
+`base_branch` is the default branch of the repository. It can have another name than
+`main`, for example `master`. After a rename of that branch, the older runs keep the old
+name, and a request that needs one of them as proof is refused. Requests work again when the
+history has a run under the new name at an earlier tip of the base branch.
+
 Keep strict branch protection, including administrators, no bypass, force push
 or deletion. Match all required check names to the policy and bind them to
 Actions. Allow only ordinary paths. Exclude workflows, safeguards and their
@@ -101,7 +106,7 @@ Keep the run name, serialization and workflow history intact. The run name
 identifies the pull request and head; GitHub records the base as the run SHA.
 Only the first run for that tuple may act, even if it failed. The gate reads
 up to 100 runs, requiring consecutive run numbers back to run one or a prior
-main tip. Gaps, exhaustion, reruns and requests older than five minutes from
+base branch tip. Gaps, exhaustion, reruns and requests older than five minutes from
 run creation fail closed. Even a refused dispatch can consume the tuple.
 Do not rename or recreate the workflow to clear history. Verify real App and
 run metadata before relying on this mode. If evidence is unavailable, leave
