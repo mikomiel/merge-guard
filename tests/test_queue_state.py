@@ -1,4 +1,4 @@
-"""The queue state file: what is accepted, what is refused and what the command shows."""
+"""The queue state file: what is accepted and refused, the lock, the write and the command."""
 
 from __future__ import annotations
 
@@ -142,3 +142,136 @@ def test_an_unsafe_or_unreadable_file_is_refused(tmp_path, capsys, spoil, code):
 def test_a_missing_directory_is_refused(tmp_path, capsys):
     assert show(tmp_path / "absent" / "queue.json", capsys)[1] == {
         "error": "AUTOMERGE_STATE_DIRECTORY_UNAVAILABLE"}
+
+
+def store_of(tmp_path, content=None):
+    path = state_file(tmp_path, json.dumps(content or FULL))
+    return qs.QueueStore(path, repositories={"example"})
+
+
+def refusal(code):
+    return pytest.raises(qs.QueueStateError, match=f"^AUTOMERGE_{code}$")
+
+
+@posix
+def test_a_saved_state_is_private_compact_and_read_back(tmp_path):
+    tmp_path.chmod(0o700)
+    store = qs.QueueStore(tmp_path / "queue.json", repositories={"example"})
+    (tmp_path / ".automerge-stale").write_text("left by a killed writer")
+    with store.locked() as state:
+        assert state == qs.empty_state()
+        store.save(FULL)
+    assert store.read() == FULL
+    assert store.path.read_bytes() == json.dumps(FULL, separators=(",", ":"), sort_keys=True).encode()
+    assert store.path.stat().st_mode & 0o777 == 0o600
+    assert sorted(item.name for item in tmp_path.iterdir()) == ["automerge.lock", "queue.json"]
+
+
+@posix
+@pytest.mark.parametrize(("path", "value", "code"), [
+    (("cursor",), -1, "STATE_INVALID"),
+    ((*ROW, "published", "2", 1), "x" * qs.MAX_BYTES, "STATE_FULL"),
+], ids=["invalid", "too-large"])
+def test_a_refused_save_keeps_the_old_file(tmp_path, path, value, code):
+    store = store_of(tmp_path)
+    before = store.path.read_bytes()
+    with refusal(code):
+        store.save(changed(path, value))
+    assert store.path.read_bytes() == before
+
+
+@posix
+def test_a_failed_replace_keeps_the_old_file_and_no_temporary(tmp_path, monkeypatch):
+    store = store_of(tmp_path)
+    before = store.path.read_bytes()
+
+    def fail(*paths):
+        raise OSError("synthetic")
+
+    monkeypatch.setattr(os, "replace", fail)
+    with refusal("STATE_WRITE_FAILED"):
+        store.save(qs.empty_state())
+    assert store.path.read_bytes() == before and list(tmp_path.iterdir()) == [store.path]
+
+
+@posix
+def test_a_second_holder_waits_and_gets_the_lock_after_release(tmp_path):
+    store = store_of(tmp_path)
+    lock = tmp_path / "automerge.lock"
+    now, naps, waits = [0.0], [], []
+
+    def sleep(seconds):
+        naps.append(seconds)
+        now[0] += seconds
+
+    with store.locked():
+        with refusal("PASS_BUSY"), store.locked():
+            pass
+        with refusal("PASS_BUSY"), qs.executor_lock(
+                lock, wait_seconds=2.5, clock=lambda: now[0], sleep=sleep,
+                on_wait=lambda: waits.append(1)):
+            pass
+    assert naps == [1.0, 1.0, 0.5] and waits == [1]
+    with store.locked() as state:
+        assert state == FULL
+
+
+@posix
+@pytest.mark.parametrize(("spoil", "code"), [
+    (lambda lock: lock.chmod(0o640), "STATE_FILE_UNSAFE"),
+    (lambda lock: os.link(lock, lock.with_name("second")), "STATE_FILE_UNSAFE"),
+    (lambda lock: (lock.rename(lock.with_name("real")), lock.symlink_to("real")), "LOCK_UNAVAILABLE"),
+    (lambda lock: lock.parent.chmod(0o750), "STATE_DIRECTORY_UNSAFE"),
+], ids=["group-readable", "hard-link", "symlink", "directory-mode"])
+def test_an_unsafe_lock_is_refused(tmp_path, spoil, code):
+    store = store_of(tmp_path)
+    with store.locked():
+        pass
+    spoil(tmp_path / "automerge.lock")
+    with refusal(code), store.locked():
+        pass
+
+
+def unpark(path, *arguments):
+    return qs.main(["--state", str(path), "--repository", "example", "--repository", "empty",
+                    *arguments])
+
+
+@posix
+@pytest.mark.parametrize("which", [["--unpark", "2", "2", "8"], ["--unpark-all"]], ids=["some", "all"])
+def test_unpark_removes_and_reports_the_records(tmp_path, capsys, which):
+    store = store_of(tmp_path)
+    assert unpark(store.path, "--from", "example", *which) == 0
+    record = FULL["repositories"]["example"]["parked"]["2"]
+    assert json.loads(capsys.readouterr().out) == {"from": "example", "unparked": {"2": record}}
+    assert store.read() == changed(PARKED, DROP)
+
+
+@posix
+@pytest.mark.parametrize("arguments", [["--from", "example", "--unpark", "8"],
+                                       ["--from", "empty", "--unpark-all"]], ids=["number", "row"])
+def test_unpark_without_a_match_writes_no_state(tmp_path, capsys, arguments):
+    store = store_of(tmp_path)
+    before = store.path.read_bytes()
+    assert unpark(store.path, *arguments) == 0
+    assert json.loads(capsys.readouterr().out)["unparked"] == {}
+    assert store.path.read_bytes() == before
+
+
+@posix
+def test_unpark_of_a_busy_queue_exits_1(tmp_path, capsys):
+    store = store_of(tmp_path)
+    with store.locked():
+        assert unpark(store.path, "--from", "example", "--unpark-all") == 1
+    assert json.loads(capsys.readouterr().out) == {"error": "AUTOMERGE_PASS_BUSY"}
+    assert store.read() == FULL
+
+
+@pytest.mark.parametrize("arguments", [
+    ["--unpark", "2"], ["--from", "example"], ["--from", "other", "--unpark-all"],
+    ["--from", "example", "--unpark", "2", "--unpark-all"], ["--from", "example", "--unpark"],
+], ids=["no-from", "no-unpark", "unknown-row", "both", "no-number"])
+def test_wrong_unpark_arguments_are_a_usage_error(tmp_path, arguments):
+    with pytest.raises(SystemExit) as stop:
+        unpark(tmp_path / "queue.json", *arguments)
+    assert stop.value.code == 2
