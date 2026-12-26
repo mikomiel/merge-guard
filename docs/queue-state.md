@@ -1,8 +1,8 @@
 # Queue state of the merge executor
 
-`merge_guard/queue_state.py` defines the state file of a merge queue, validates it and
-shows it. It is a library with one read-only command. No merge mode uses it yet, and the
-interface can still change.
+`merge_guard/queue_state.py` defines the state file of a merge queue, validates it, locks
+it and writes it. It is a library with one command that shows the queue and can unpark a
+pull request. No merge mode uses it yet, and the interface can still change.
 
 The file is a scheduling memory: which pull request has the next turn and why another one
 is parked. The forge, CI and the reviews stay the authority. Nothing in the file permits
@@ -15,7 +15,14 @@ that reads them, with no access for group or others. The file is a regular file 
 link. A missing file is an empty queue. A missing directory is an error.
 
 The reader names its repositories. A row for any other repository refuses the whole file.
-An unknown field also refuses it. File checks need a POSIX system.
+An unknown field also refuses it. File checks, the lock and the write need a POSIX system.
+
+A writer holds an exclusive lock on `automerge.lock` in the directory of the state file.
+This name is fixed, so all executors of one directory use the same lock. The lock file is
+a regular file with one link and mode `0600`, and it belongs to root or to the caller.
+The writer replaces the state file atomically: it syncs a temporary `.automerge-*` file,
+renames it over the old file and syncs the directory. The next lock holder removes a
+temporary file that a stopped writer left.
 
 ## Types
 
@@ -41,18 +48,22 @@ when the first is. An object "by pull request" has the number as its key, as a s
 | `active` | active or `null` | required |
 | `parked` | by pull request: parked | required |
 | `published` | by pull request: `[SHA, text]` | optional |
-| `consented` | by pull request: `[SHA, "renovate_major" or "renovate_premerge"]` | optional |
+| `consented` | by pull request: `[SHA, reason]` | optional |
 | `rejected` | by pull request: `[SHA, number, code]` | optional |
-| `suspects` | by pull request: `[SHA, number, number or null, count]` | optional |
+| `suspects` | by pull request: `[SHA, number, second number, count]` | optional |
 | `held` | 1 to 128 letters, digits or `._:+-` | optional |
 | `review_ahead`, `serial_due` | number | optional |
 | `agent_streak`, `normal_streak` | count | optional |
 | `ticket_streak` | any value | optional |
-| `main_rerun_checked` | `[SHA, "RERUN_NOT_RED" or "RERUN_LIMIT_REACHED"]` | optional |
+| `main_rerun_checked` | `[SHA, result]` | optional |
 | `clear_candidates` | list of different numbers | optional |
 | `author_review_reruns` | by pull request: list of different SHAs | optional |
 | `batch` | batch or `null` | optional |
 | `pending_splits` | up to 16 lists of 1 to 8 different numbers | optional |
+
+In `consented`, the reason is `renovate_major` or `renovate_premerge`. In `suspects`, the
+second number can be `null`. In `main_rerun_checked`, the result is `RERUN_NOT_RED` or
+`RERUN_LIMIT_REACHED`.
 
 ## Active
 
@@ -77,13 +88,14 @@ when the first is. An object "by pull request" has the number as its key, as a s
 | `reason` | a reason from the owner table | required |
 | `head` | SHA | required |
 | `run` | run | required |
-| `review` | `[number or null, verdict or null]` | required |
+| `review` | `[review, verdict]` | required |
 | `base` | SHA | optional |
 | `since` | time | optional |
 | `claim_sha` | digest or `null` | optional |
 | `code` | code | optional |
 
-A verdict is `REQUEST_CHANGES`, `human_changes_requested` or `none`.
+In `review`, the first item is a number or `null`. The verdict is `REQUEST_CHANGES`,
+`human_changes_requested`, `none` or `null`.
 
 ## Batch and member
 
@@ -96,7 +108,10 @@ A verdict is `REQUEST_CHANGES`, `human_changes_requested` or `none`.
 | `run` | run | required |
 | `wait_since` | time | required |
 | `rerun_used` | boolean | required |
-| `progress` | `["CI_RUN_MISSING", "CI_RUN_QUEUED" or "CI_RUN_IN_PROGRESS", time]` | optional |
+| `progress` | `[state, time]` | optional |
+
+In the batch `progress`, the state is `CI_RUN_MISSING`, `CI_RUN_QUEUED` or
+`CI_RUN_IN_PROGRESS`.
 
 | Member field | Type | Presence |
 | --- | --- | --- |
@@ -120,14 +135,20 @@ The owner says who must act before the pull request can move.
 | Code | Cause | Next action |
 | --- | --- | --- |
 | `AUTOMERGE_STATE_INVALID` | The file is too large, is not JSON, breaks the format or has a row for a repository that you did not name | Name every repository of the file. If it is damaged, keep a copy and repair or remove it |
-| `AUTOMERGE_STATE_DIRECTORY_UNAVAILABLE` | The directory does not exist | Check the path |
+| `AUTOMERGE_STATE_DIRECTORY_UNAVAILABLE` | The directory does not exist, or the lock cannot look at it | Check the path and the access |
 | `AUTOMERGE_STATE_DIRECTORY_UNSAFE` | Not a directory, another owner, or access for group or others | Correct the owner and the mode, for example `0700` |
-| `AUTOMERGE_STATE_FILE_UNSAFE` | Not a regular file, another owner, more than one link, access for group or others, or the system refused the read | Correct the file, for example mode `0600` |
+| `AUTOMERGE_STATE_FILE_UNSAFE` | Not a regular file, another owner, more than one link, access for group or others, or the system refused the read. For the lock file, see the file rules | Correct the file, for example mode `0600` |
+| `AUTOMERGE_LOCK_UNAVAILABLE` | The lock file cannot be opened, for example it is a symbolic link | Check the lock file and the access |
+| `AUTOMERGE_PASS_BUSY` | Another process holds the lock | Try again later |
+| `AUTOMERGE_STATE_FULL` | The new state is above 256 KiB. The old file stays | Remove records that you do not need |
+| `AUTOMERGE_STATE_WRITE_FAILED` | The system refused a step of the write. The file can be the old or the new one | Check the disk and the access, then read the queue |
 
 ## The command
 
 ```sh
 python3 -m merge_guard.queue_state --state PATH --repository NAME [--repository NAME ...]
+python3 -m merge_guard.queue_state --state PATH --repository NAME [...] --from NAME --unpark N [N ...]
+python3 -m merge_guard.queue_state --state PATH --repository NAME [...] --from NAME --unpark-all
 ```
 
 It prints one JSON object. For each named repository it shows `active` (`pr`, `head`,
@@ -136,6 +157,13 @@ It prints one JSON object. For each named repository it shows `active` (`pr`, `h
 A park for which the consent is for another head has the reason `renovate_consent_stale`,
 with `consented_head` and `hold_label`.
 
-The exit code is 0. On a refusal it is 2, the output is `{"error": CODE}` and standard
-error has `merge_guard_refused: CODE`. A wrong argument also exits 2, with a usage
-message. The command writes nothing.
+To unpark is to remove the parked record of a pull request. Name every repository of the
+file with `--repository`, and the one row to change with `--from`. The output is
+`{"from": NAME, "unparked": {number: removed record}}`. A number that is not parked is
+not in it. The command writes the file only when it removed a record. Without an unpark
+it writes nothing. An unpark creates the lock file if it is absent.
+
+The exit code is 0 on success, also when nothing matched. It is 1 for
+`AUTOMERGE_PASS_BUSY`, and 2 for every other refusal. On a refusal the output is
+`{"error": CODE}` and standard error has `merge_guard_refused: CODE`. A wrong argument
+also exits 2, with a usage message.
