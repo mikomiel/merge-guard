@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.21.0](https://github.com/mikomiel/merge-guard/compare/v0.20.0...v0.21.0) (2026-12-26)
+
+
+### Features
+
+* add the queue state format and a command that shows it ([#247](https://github.com/mikomiel/merge-guard/issues/247)) ([d4bda70](https://github.com/mikomiel/merge-guard/commit/d4bda7013a805bbbe73f2583ed1edd7ee6508acc)), refs [#99](https://github.com/mikomiel/merge-guard/issues/99)
+* lock and write the queue state, and unpark a pull request ([#249](https://github.com/mikomiel/merge-guard/issues/249)) ([52e5431](https://github.com/mikomiel/merge-guard/commit/52e543161652b3ece91381d7dad34e60b604df08)), refs [#99](https://github.com/mikomiel/merge-guard/issues/99)
+* read the priorities, holds and order of a merge queue ([#250](https://github.com/mikomiel/merge-guard/issues/250)) ([da3d69c](https://github.com/mikomiel/merge-guard/commit/da3d69c530ca647359abab91029aeff70b35fd29)), refs [#99](https://github.com/mikomiel/merge-guard/issues/99)
+* say what the CI evidence of a pull request permits ([#251](https://github.com/mikomiel/merge-guard/issues/251)) ([6b82270](https://github.com/mikomiel/merge-guard/commit/6b822704ade9990547ed49fa7c6bbf7b142ffeaf)), refs [#99](https://github.com/mikomiel/merge-guard/issues/99)
+* say why a merge queue parks a pull request and what ends it ([#252](https://github.com/mikomiel/merge-guard/issues/252)) ([3a153f6](https://github.com/mikomiel/merge-guard/commit/3a153f6040b5dd6323efcd71642886ef2286440d)), refs [#99](https://github.com/mikomiel/merge-guard/issues/99)
+
+
+### Bug Fixes
+
+* **cli:** accept policy files starting with a UTF-8 BOM ([#211](https://github.com/mikomiel/merge-guard/issues/211)) ([222aa53](https://github.com/mikomiel/merge-guard/commit/222aa536065a3cdd2c1b072153960ac85dc28a5e)), refs [#204](https://github.com/mikomiel/merge-guard/issues/204)
+
 ## [0.20.0](https://github.com/mikomiel/merge-guard/compare/v0.19.0...v0.20.0) (2026-12-26)
 
 
