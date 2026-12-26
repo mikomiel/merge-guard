@@ -24,7 +24,8 @@ This name is fixed, so all executors of one directory use the same lock. The loc
 a regular file with one link and mode `0600`, and it belongs to root or to the caller.
 The writer replaces the state file atomically: it syncs a temporary `.automerge-*` file,
 renames it over the old file and syncs the directory. The next lock holder removes a
-temporary file that a stopped writer left.
+temporary file that a stopped writer left. So the state file itself cannot have the name
+`automerge.lock` or a name that starts with `.automerge-`.
 
 ## Types
 
@@ -139,7 +140,7 @@ The owner says who must act before the pull request can move.
 | `AUTOMERGE_STATE_INVALID` | The file is too large, is not JSON, breaks the format or has a row for a repository that you did not name | Name every repository of the file. If it is damaged, keep a copy and repair or remove it |
 | `AUTOMERGE_STATE_DIRECTORY_UNAVAILABLE` | The directory does not exist, or the lock cannot look at it | Check the path and the access |
 | `AUTOMERGE_STATE_DIRECTORY_UNSAFE` | Not a directory, another owner, or access for group or others | Correct the owner and the mode, for example `0700` |
-| `AUTOMERGE_STATE_FILE_UNSAFE` | Not a regular file, another owner, more than one link, access for group or others, or the system refused the read. For the lock file, see the file rules | Correct the file, for example mode `0600` |
+| `AUTOMERGE_STATE_FILE_UNSAFE` | A reserved name, not a regular file, another owner, more than one link, access for group or others, or the system refused the read. For the lock file, see the file rules | Correct the file, for example mode `0600` |
 | `AUTOMERGE_LOCK_UNAVAILABLE` | The lock file cannot be opened, for example it is a symbolic link | Check the lock file and the access |
 | `AUTOMERGE_PASS_BUSY` | Another process holds the lock | Try again later |
 | `AUTOMERGE_STATE_FULL` | The new state is above 256 KiB. The old file stays | Remove records that you do not need |

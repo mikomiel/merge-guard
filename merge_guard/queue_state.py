@@ -292,6 +292,9 @@ class QueueStore:
     """The state of exactly ``repositories``: a row of any other one refuses the whole file."""
 
     def __init__(self, path: Path, *, repositories: Iterable[str]) -> None:
+        # The store replaces or removes files with these names.
+        if path.name == LOCK_FILE_NAME or path.name.startswith(".automerge-"):
+            raise QueueStateError("AUTOMERGE_STATE_FILE_UNSAFE")
         self.path = path
         self.repositories = frozenset(repositories)
 
@@ -371,8 +374,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--from goes with --unpark or --unpark-all, and they need it")
     if changes and args.source not in args.repository:
         parser.error("--from must be one of the --repository names")
-    store = QueueStore(args.state, repositories=args.repository)
     try:
+        store = QueueStore(args.state, repositories=args.repository)
         if changes:
             result = {"from": args.source, "unparked": _unpark(store, args.source, args.unpark)}
         else:
