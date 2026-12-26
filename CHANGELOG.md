@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.19.0](https://github.com/mikomiel/merge-guard/compare/v0.18.0...v0.19.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* the gate no longer merges an approved pull request from a fork. A person merges it. A forge adapter of your own must return head.repo.full_name in the record of a pull request.
+
+### Features
+
+* **actions:** add go-check and release-go ([#235](https://github.com/mikomiel/merge-guard/issues/235)) ([3e031d4](https://github.com/mikomiel/merge-guard/commit/3e031d464fdf07864b9c9b696ad8a18d9330d5d3))
+* leave pull requests from forks for a person to merge ([#219](https://github.com/mikomiel/merge-guard/issues/219)) ([10c8cd4](https://github.com/mikomiel/merge-guard/commit/10c8cd49771f6257f324ecd17c0e9cec2a6981bf))
+* **operations:** define how a merge executor reaches the gate ([#199](https://github.com/mikomiel/merge-guard/issues/199)) ([7611e84](https://github.com/mikomiel/merge-guard/commit/7611e8478e712acc19ea8400b7ee8055ea0a6276))
+
+
+### Bug Fixes
+
+* **cli:** escape unencodable characters in text output ([#212](https://github.com/mikomiel/merge-guard/issues/212)) ([4c55d66](https://github.com/mikomiel/merge-guard/commit/4c55d66add915fccc5666da9d8e2eefd9f33833f)), refs [#203](https://github.com/mikomiel/merge-guard/issues/203)
+* **release:** write the manifest with LF line endings on Windows ([#236](https://github.com/mikomiel/merge-guard/issues/236)) ([91ae5bc](https://github.com/mikomiel/merge-guard/commit/91ae5bca74e476327b7390dfea1a2b07e0eb5418))
+
 ## [0.18.0](https://github.com/mikomiel/merge-guard/compare/v0.17.0...v0.18.0) (2026-12-25)
 
 
