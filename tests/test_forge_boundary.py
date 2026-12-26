@@ -24,7 +24,7 @@ def used(source: str) -> tuple[set[str], set[str]]:
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             paths = [f"{getattr(node, 'module', None) or ''}.{alias.name}" for alias in node.names]
             imported |= {part for path in paths for part in path.split(".")} & ADAPTERS
-        for value in (getattr(node, field, None) for field in ("id", "attr", "arg", "name", "value")):
+        for value in (getattr(node, field, None) for field in ("id", "attr", "arg", "name", "module", "value")):
             if isinstance(value, str) and id(node) not in prose and FORGE.search(value):
                 texts.add(value)
     return imported, texts
@@ -42,4 +42,5 @@ def test_the_check_sees_an_import_and_a_name():
     assert used("from . import github")[0] == {"github"}
     assert used("import merge_guard.github")[0] == {"github"}
     assert used("if api.name == 'gitlab': pass")[1] == {"gitlab"}
+    assert used("from .gitlab import Adapter")[1] == {"gitlab"}
     assert used('"""GitHub"""  # Forgejo') == (set(), set())
