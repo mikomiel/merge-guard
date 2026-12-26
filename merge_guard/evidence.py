@@ -156,6 +156,18 @@ def run_member_rows(jobs: dict[str, Any], run_id: object) -> list[dict[str, Any]
             if isinstance(row, dict) and type(row.get("run_id")) is int and row["run_id"] == run_id]
 
 
+def _rows_of_run(jobs: dict[str, Any], run_id: object) -> list[dict[str, Any]]:
+    """The rows that do not name another run.
+
+    A row without an integer run id stays: it can belong to this run and still wait.
+    """
+    rows = jobs.get("jobs")
+    if not isinstance(rows, list):
+        return []
+    return [row for row in rows if isinstance(row, dict)
+            and (type(row.get("run_id")) is not int or row["run_id"] == run_id)]
+
+
 def _job_ran(job: dict[str, Any]) -> bool:
     conclusion = job.get("conclusion")
     return (job.get("status") == "completed" and isinstance(conclusion, str)
@@ -243,7 +255,7 @@ def _materialization_window_closed(
     listed, now = jobs.get("jobs"), _instant(observed_at)
     if not isinstance(listed, list):
         return False
-    rows = run_member_rows(jobs, run.get("id"))
+    rows = _rows_of_run(jobs, run.get("id"))
     if not rows:
         return (run.get("status") == "completed"
                 and run.get("conclusion") in _SETTLED_RUN_CONCLUSIONS
@@ -262,7 +274,7 @@ def _blocked_aggregate_terminal(
     Forgejo can leave such a job ``blocked`` for ever after an interruption. A blocked
     job has no times, so the last change of the run dates it.
     """
-    rows = run_member_rows(jobs, run.get("id"))
+    rows = _rows_of_run(jobs, run.get("id"))
     blocked = [row.get("forge_status") == "blocked" and row.get("name") in list(job_profiles)
                for row in rows]
     others = [row for row, stuck in zip(rows, blocked, strict=True) if not stuck]
@@ -282,7 +294,7 @@ def _stranded_by_failed_job(run: dict[str, Any], jobs: dict[str, Any]) -> bool:
     if (run.get("forge_status") != "blocked" or not isinstance(listed, list)
             or not all(isinstance(row, dict) for row in listed)):
         return False
-    rows = run_member_rows(jobs, run.get("id"))
+    rows = _rows_of_run(jobs, run.get("id"))
     failed = any(row.get("status") == "completed" and isinstance(row.get("conclusion"), str)
                  and row["conclusion"] in FAILED_JOB_CONCLUSIONS for row in rows)
     return failed and all(row.get("status") == "completed" or row.get("forge_status") == "blocked"
@@ -294,7 +306,7 @@ def _missing_profile(
     required_profile: str, observed_at: str, job_profiles: dict[str, str],
 ) -> dict[str, Any]:
     """The answer for a run whose identity job did not run: late, stuck or absent."""
-    candidates = [row for row in run_member_rows(jobs, run.get("id"))
+    candidates = [row for row in _rows_of_run(jobs, run.get("id"))
                   if row.get("name") in list(job_profiles)
                   and _satisfies(required_profile, job_profiles[row["name"]], job_profiles)]
     waiting = not candidates or any(row.get("status") != "completed" for row in identity)
