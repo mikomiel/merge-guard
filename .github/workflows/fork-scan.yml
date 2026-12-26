@@ -181,7 +181,7 @@ jobs:
           output: ${{ runner.temp }}/sarif
           upload: never
           upload-database: false
-      - name: CodeQL findings in the changed files
+      - name: CodeQL findings that touch a changed line
         if: ${{ steps.codeql.outcome == 'success' }}
         env:
           MERGE_BASE: ${{ steps.fetch.outputs.merge-base }}
