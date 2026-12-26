@@ -96,6 +96,20 @@ def _printable(name: str) -> str:
     return "".join(char if char.isprintable() else ascii(char)[1:-1] for char in name)
 
 
+def _encodable(text: str, stream: Any) -> str:
+    """Escape characters that *stream*'s encoding cannot represent."""
+    encoding = getattr(stream, "encoding", None)
+    if not encoding:
+        return text
+    try:
+        text.encode(encoding)
+    except LookupError:
+        return text
+    except UnicodeEncodeError:
+        return text.encode(encoding, errors="backslashreplace").decode(encoding)
+    return text
+
+
 def explanation(result: dict[str, Any], error: str | None) -> str:
     """The result of ``explain`` for a person."""
     head = f" at {result['head'][:12]}" if result["head"] else ""
@@ -119,8 +133,9 @@ def main(argv: list[str] | None = None) -> int:
 
     def envelope(result: Any, **extra: Any) -> str:
         if args.text:
-            return (checkup(result) if args.mode == "doctor"
+            text = (checkup(result) if args.mode == "doctor"
                     else explanation(result, extra.get("error")))
+            return _encodable(text, sys.stdout)
         return json.dumps({"mode": args.mode, "apply": args.apply, "result": result, **extra},
                           sort_keys=True)
 

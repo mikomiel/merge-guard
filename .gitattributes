@@ -1,0 +1,2 @@
+# The manifest checks compare this file byte for byte with the commit.
+release-manifest.json text eol=lf
