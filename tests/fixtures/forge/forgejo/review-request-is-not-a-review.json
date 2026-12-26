@@ -100,7 +100,8 @@
                 "full_name": "example/widgets"
               }
             },
-            "merge_base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            "merge_base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "flow": 0
           }
         ]
       }
@@ -153,7 +154,8 @@
               "full_name": "example/widgets"
             }
           },
-          "merge_base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          "merge_base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "flow": 0
         }
       }
     },
@@ -290,7 +292,8 @@
               "full_name": "example/widgets"
             }
           },
-          "merge_base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          "merge_base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "flow": 0
         }
       }
     },

@@ -61,7 +61,7 @@ def pull(**over):
         "number": 1, "state": "open", "draft": False, "mergeable": True,
         "mergeable_state": "clean", "changed_files": 1,
         "base": {"ref": "main", "sha": BASE, "repo": {"full_name": "o/r"}},
-        "head": {"sha": HEAD}, "title": "docs: explain the limits", "body": None,
+        "head": {"sha": HEAD, "repo": {"full_name": "o/r"}}, "title": "docs: explain the limits", "body": None,
         "user": {"login": "author"},
     }
     data.update(over)
@@ -521,3 +521,23 @@ def test_a_merge_commit_on_forgejo_requires_only_the_carry_off():
     policy = make_policy(repository={"merge_method": "merge"},
                          review={"carry_unchanged_diff": False})
     assert mg.require_forge(policy, "forgejo").merge_method == "merge"
+
+
+@pytest.mark.parametrize("repo", [
+    {"full_name": "someone/r"}, {"full_name": "o/r-fork"}, None, {}, {"full_name": None}, "o/r",
+], ids=["other", "same owner", "deleted", "unnamed", "null name", "not an object"])
+def test_a_head_outside_the_repository_is_for_a_person_to_merge(repo):
+    assert decide(pr=pull(head={"sha": HEAD, "repo": repo})) == (False, "pull_request_from_fork")
+
+
+def test_a_head_without_a_repository_field_counts_as_a_fork():
+    assert decide(pr=pull(head={"sha": HEAD})) == (False, "pull_request_from_fork")
+
+
+def test_a_head_in_the_repository_is_eligible():
+    assert decide(pr=pull(head={"sha": HEAD, "repo": {"full_name": "o/r"}})) == (True, "eligible")
+
+
+def test_a_fork_without_an_approval_reads_the_review_reason_first():
+    fork = pull(head={"sha": HEAD, "repo": {"full_name": "someone/r"}})
+    assert decide(pr=fork, reviews=[]) == (False, "current_head_approval_required")

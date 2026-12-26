@@ -16,7 +16,9 @@ Records:
   ``body`` (the raw Markdown of the description, or None when it is empty),
   ``mergeable``, ``mergeable_state`` (``clean`` is the only state that can
   merge), ``changed_files``, ``merged``, ``merge_commit_sha``, ``base.ref``,
-  ``base.sha``, ``base.repo.full_name``, ``head.sha``, ``user.login``.
+  ``base.sha``, ``base.repo.full_name``, ``head.sha``, ``head.repo.full_name``
+  (the repository of the head branch; None or absent, as for a deleted fork,
+  counts as a fork, which the gate does not merge), ``user.login``.
 - review: ``id`` (ordered by time), ``user.id``, ``user.login``, ``user.type``
   (``User`` for a person), ``state`` (``APPROVED``, ``CHANGES_REQUESTED``,
   ``DISMISSED``, ``COMMENTED`` or ``PENDING``), ``commit_id`` (None when the

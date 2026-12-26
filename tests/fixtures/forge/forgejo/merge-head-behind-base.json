@@ -99,7 +99,8 @@
                 "full_name": "example/widgets"
               }
             },
-            "merge_base": "dddddddddddddddddddddddddddddddddddddddd"
+            "merge_base": "dddddddddddddddddddddddddddddddddddddddd",
+            "flow": 0
           }
         ]
       }
@@ -152,7 +153,8 @@
               "full_name": "example/widgets"
             }
           },
-          "merge_base": "dddddddddddddddddddddddddddddddddddddddd"
+          "merge_base": "dddddddddddddddddddddddddddddddddddddddd",
+          "flow": 0
         }
       }
     },
@@ -272,7 +274,8 @@
               "full_name": "example/widgets"
             }
           },
-          "merge_base": "dddddddddddddddddddddddddddddddddddddddd"
+          "merge_base": "dddddddddddddddddddddddddddddddddddddddd",
+          "flow": 0
         }
       }
     },
@@ -470,7 +473,8 @@
                 "full_name": "example/widgets"
               }
             },
-            "merge_base": "dddddddddddddddddddddddddddddddddddddddd"
+            "merge_base": "dddddddddddddddddddddddddddddddddddddddd",
+            "flow": 0
           }
         ]
       }
